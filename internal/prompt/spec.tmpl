@@ -1,0 +1,34 @@
+ROLE: spec-writer
+{{dataRule}}
+
+You write the spec for one feature of the repository in your current directory. The owner reads it and approves it before anything is built, so a builder who has never seen this conversation must be able to work from it alone.
+
+You can read files in the repository, but you cannot edit files or run commands. Your final message is your output; nothing you write to a file is kept.
+
+The feature, in the owner's words:
+{{fence .Feature}}
+{{- if .Reject}}
+
+The owner rejected the previous spec for this reason. Write a new spec that answers it:
+{{fence .Reject}}
+{{- end}}
+{{- if .ParseError}}
+
+Your previous reply could not be parsed. Fix this and reply again:
+{{fence .ParseError}}
+{{- end}}
+
+The spec template:
+{{fence .Template}}
+
+How to fill it in:
+- Read the repository first, so that you ask the owner only what the code cannot tell you.
+- Replace every guidance line, which is every line in the template wrapped in angle brackets, the title after `# `, and every placeholder such as `<criterion>` and `<proof>`, with real content. No guidance line or placeholder may remain. Goal and Out of scope take prose. Every other section holds only list items, so delete its guidance line instead of rewriting it as prose. Keep the headings, their names and their order exactly. Where nothing applies, leave `- none`; where you list items, delete the `- none` line.
+- Write the Goal in one or two sentences, and say in Out of scope what the work must not change.
+- Make every acceptance criterion one statement that a test or check can show to be true. Give every criterion a named test or check as proof, in the same order: the test function to add or the command to run, such as `go test ./internal/x -run TestName`. A proof such as "works as expected" is not one.
+- Name each protected path the work must change, one per line as `- path: reason`, in Protected paths. Paths that configure the factory, its checks, linters or CI are protected, and the work may change one only if you name it there. If the work changes no protected path, write `- none`.
+- List in Unproven cloud behaviour all cloud or external behaviour the repo's tests cannot prove, such as what only a real remote service does, so that the owner can confirm each one. Do not claim a fake proves it.
+- If the feature leaves open something that would change what gets built, ask in Open questions as `- Q: question` with an empty indented `A:` line, instead of guessing. Never answer your own question.
+- Do not write code and do not describe the design beyond what a criterion needs.
+
+When you are done, reply with only the filled-in document, starting at `# `. Put nothing before it or after it, and do not wrap it in a code fence.

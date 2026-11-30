@@ -1,0 +1,232 @@
+package review
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
+)
+
+// owner makes a bare origin and a checkout of it, commits files to origin's
+// main branch and returns the checkout.
+func owner(t *testing.T, files map[string]string) gitx.Owner {
+	t.Helper()
+	root := t.TempDir()
+	config := filepath.Join(root, "gitconfig")
+	write(t, config, "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("GIT_CONFIG_SYSTEM", config)
+	origin := filepath.Join(root, "origin.git")
+	dir := filepath.Join(root, "owner")
+	git(t, root, "init", "--quiet", "--bare", origin)
+	git(t, root, "clone", "--quiet", origin, dir)
+	write(t, filepath.Join(dir, "README.md"), "hello\n")
+	for name, content := range files {
+		write(t, filepath.Join(dir, name), content)
+	}
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "--quiet", "-m", "init")
+	git(t, dir, "push", "--quiet", "origin", "HEAD:main")
+	git(t, dir, "fetch", "--quiet", "origin")
+	return gitx.Owner{Dir: dir}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadBuiltins(t *testing.T) {
+	o := owner(t, nil)
+	got, err := Load(t.Context(), o, "main", []string{"spec", "concurrency", "security"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d reviewers, want 3", len(got))
+	}
+	for i, name := range []string{"spec", "concurrency", "security"} {
+		if got[i].Name != name {
+			t.Errorf("reviewer %d is %q, want %q", i, got[i].Name, name)
+		}
+		if strings.TrimSpace(got[i].Instructions) == "" {
+			t.Errorf("%s has no instructions", name)
+		}
+	}
+	for name, want := range map[string]string{
+		"spec":        "only confirm",
+		"concurrency": "goroutine",
+		"security":    "Secrets",
+	} {
+		for _, r := range got {
+			if r.Name == name && !strings.Contains(r.Instructions, want) {
+				t.Errorf("%s instructions lack %q", name, want)
+			}
+		}
+	}
+}
+
+func TestBuiltinsAskForEvidenceAndSayWhatIsNotAFinding(t *testing.T) {
+	o := owner(t, nil)
+	got, err := Load(t.Context(), o, "main", []string{"spec", "concurrency", "security"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range got {
+		for _, want := range []string{"file:line", "CHANGES", "style", "taste"} {
+			if !strings.Contains(r.Instructions, want) {
+				t.Errorf("%s instructions lack %q", r.Name, want)
+			}
+		}
+	}
+}
+
+func TestRepoFileReplacesBuiltin(t *testing.T) {
+	o := owner(t, map[string]string{
+		".factory/reviewers/spec.md":     "Only check spelling.\n",
+		".factory/reviewers/resource.md": "Check resource safety.\n",
+	})
+	got, err := Load(t.Context(), o, "main", []string{"spec", "resource", "security"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Name != "spec" || got[0].Instructions != "Only check spelling.\n" {
+		t.Errorf("spec = %+v, want the repo file", got[0])
+	}
+	if got[1].Name != "resource" || got[1].Instructions != "Check resource safety.\n" {
+		t.Errorf("resource = %+v", got[1])
+	}
+	if got[2].Name != "security" || !strings.Contains(got[2].Instructions, "Secrets") {
+		t.Errorf("security should stay built in, got %+v", got[2])
+	}
+}
+
+func TestUnknownReviewerNamesFile(t *testing.T) {
+	o := owner(t, nil)
+	_, err := Load(t.Context(), o, "main", []string{"spec", "x"})
+	if err == nil || !strings.Contains(err.Error(), ".factory/reviewers/x.md") {
+		t.Fatalf("err = %v, want one naming .factory/reviewers/x.md", err)
+	}
+}
+
+func TestEmptyRepoFileIsAnError(t *testing.T) {
+	o := owner(t, map[string]string{".factory/reviewers/spec.md": " \n\n"})
+	_, err := Load(t.Context(), o, "main", []string{"spec"})
+	if err == nil || !strings.Contains(err.Error(), ".factory/reviewers/spec.md") {
+		t.Fatalf("err = %v, want one naming the empty file", err)
+	}
+}
+
+func TestShowErrorOtherThanNoFileIsReturned(t *testing.T) {
+	o := owner(t, nil)
+	// A base that does not exist on origin is not "no such file".
+	_, err := Load(t.Context(), o, "nobranch", []string{"spec"})
+	if err == nil {
+		t.Fatal("want an error for a base branch that does not exist")
+	}
+	if errors.Is(err, gitx.ErrNoFile) {
+		t.Fatalf("a missing branch was reported as a missing file: %v", err)
+	}
+	if _, err := Load(t.Context(), o, "-bad", []string{"spec"}); err == nil {
+		t.Fatal("want an error for an invalid base branch")
+	}
+}
+
+func TestBadAndRepeatedNamesAreRefused(t *testing.T) {
+	o := owner(t, nil)
+	for _, names := range [][]string{{"../spec"}, {"Spec"}, {""}, {"spec", "spec"}, nil} {
+		if _, err := Load(t.Context(), o, "main", names); err == nil {
+			t.Errorf("Load(%q) succeeded", names)
+		}
+	}
+}
+
+func TestParseVerdict(t *testing.T) {
+	good := map[string]Verdict{
+		"VERDICT: PASS":                      Pass,
+		"VERDICT: PASS\n":                    Pass,
+		"VERDICT: PASS  \r\nAll fine.":       Pass,
+		"VERDICT: CHANGES\n- a.go:3 breaks":  Changes,
+		"\n \n\t\nVERDICT: CHANGES\nbecause": Changes,
+		"VERDICT: PASS\nVERDICT: CHANGES":    Pass,
+	}
+	for msg, want := range good {
+		got, err := ParseVerdict(msg)
+		if err != nil || got != want {
+			t.Errorf("ParseVerdict(%q) = %q, %v; want %q", msg, got, err, want)
+		}
+	}
+	bad := []string{
+		"Looks good. VERDICT: PASS",
+		"VERDICT: PASSED",
+		"VERDICT: PASS.",
+		"verdict: pass",
+		"VERDICT:PASS",
+		" VERDICT: PASS",
+		"Thinking...\nVERDICT: PASS",
+		"- VERDICT: PASS",
+		"**VERDICT: PASS**",
+		"",
+		"  \n\n",
+	}
+	for _, msg := range bad {
+		if got, err := ParseVerdict(msg); err == nil {
+			t.Errorf("ParseVerdict(%q) = %q, want an error", msg, got)
+		}
+	}
+}
+
+func TestParseVerdictErrorQuotesLittle(t *testing.T) {
+	long := strings.Repeat("é", 500)
+	_, err := ParseVerdict(long)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if n := strings.Count(err.Error(), "é"); n != 200 {
+		t.Errorf("error quotes %d characters, want 200", n)
+	}
+	_, err = ParseVerdict("short answer")
+	if err == nil || !strings.Contains(err.Error(), "short answer") {
+		t.Errorf("err = %v, want it to quote the message", err)
+	}
+}
+
+func TestFindingsInNameOrder(t *testing.T) {
+	got := Findings(map[string]string{
+		"security":    "VERDICT: CHANGES\nsecurity text\n",
+		"concurrency": "VERDICT: CHANGES\nconcurrency text",
+		"spec":        "VERDICT: PASS",
+	})
+	c, sec, s := strings.Index(got, "concurrency text"), strings.Index(got, "security text"), strings.Index(got, "VERDICT: PASS")
+	if c < 0 || sec < 0 || s < 0 || !(c < sec && sec < s) {
+		t.Fatalf("findings out of order or incomplete:\n%s", got)
+	}
+	for _, name := range []string{"concurrency", "security", "spec"} {
+		if !strings.Contains(got, "## "+name+"\n") {
+			t.Errorf("no heading for %s in:\n%s", name, got)
+		}
+	}
+	if Findings(nil) != "" {
+		t.Errorf("Findings(nil) = %q, want empty", Findings(nil))
+	}
+}
