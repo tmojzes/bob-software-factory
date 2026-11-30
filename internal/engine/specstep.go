@@ -97,7 +97,7 @@ func (e *Engine) freshClone(ctx context.Context, j job.Job, cfg config.Config) (
 	if err != nil {
 		return "", err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeTree(dir); err != nil {
 		return "", err
 	}
 	_, err = e.Owner.Clone(ctx, dir, cfg.Base, j.Branch)

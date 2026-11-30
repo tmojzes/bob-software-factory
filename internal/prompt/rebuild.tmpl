@@ -2,9 +2,12 @@ ROLE: builder
 {{dataRule}}
 
 {{if .Resumed -}}
-You are continuing the work you did earlier on this branch. This is another pass, to fix what is listed below.
+You are continuing the work you did earlier on this branch.
 {{- else -}}
-Earlier work exists on this branch. Read it first, with `git log --oneline refs/factory/base..HEAD`, then `git show` of the recent commits, and by reading the files they changed, because you have no memory of it. This is another pass, to fix what is listed below.
+Earlier work exists on this branch. Read it first, with `git log --oneline refs/factory/base..HEAD`, then `git show` of the recent commits, and by reading the files they changed, because you have no memory of it.
+{{- end}}
+{{- if or .Findings .Notes}} This is another pass, to fix what is listed below.
+{{- else}} Nothing was found wrong with it, but it may be unfinished. Compare it with the spec and do what is missing.
 {{- end}}
 You are in the repository in your current directory, on the branch that is already checked out. You have all tools.
 

@@ -42,9 +42,9 @@ var errSpecChanged = errors.New("the spec has changed since it was approved")
 // interrupted attempt committed is still on the branch, and the findings and
 // notes are kept until Bob has finished.
 func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
-	clone, err := e.openClone(ctx, h.Job)
+	clone, err := e.openClone(ctx, h.Job.ID)
 	if err != nil {
-		return halt(ctx, h, err)
+		return e.giveUp(ctx, h, err)
 	}
 	specMD, _, err := e.approvedSpec(h.Job)
 	if err != nil {
@@ -64,48 +64,35 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 		}
 		text, err := builderPrompt(ctx, h.Job, cfg, clone, specMD, findings, resume != "")
 		if err != nil {
-			return halt(ctx, h, err)
+			return e.giveUp(ctx, h, err)
 		}
 		res, err := e.callBuilder(ctx, h, cfg, clone, text, resume)
 		if err == nil {
 			return e.built(ctx, h, clone, res.Final)
 		}
 		err = afterFailure(err, failed)
-		switch {
-		case ctx.Err() != nil || !isOwnFault(err):
-			return halt(ctx, h, err)
-		case errors.Is(err, bob.ErrFailed) && failed == nil:
-			failed = err
-		default:
-			return e.stick(h, err.Error(), job.Building)
+		if failed != nil || ctx.Err() != nil || !errors.Is(err, bob.ErrFailed) {
+			return e.giveUp(ctx, h, err)
 		}
-		if clone, err = e.openClone(ctx, h.Job); err != nil {
-			return halt(ctx, h, err)
+		failed = err
+		if clone, err = e.openClone(ctx, h.Job.ID); err != nil {
+			return e.giveUp(ctx, h, err)
 		}
 	}
 }
 
 // openClone returns the job's clone, with nothing of an interrupted step
-// running in it. If that was the check step, which had found the clone clean,
-// what it left there is discarded.
-func (e *Engine) openClone(ctx context.Context, j job.Job) (*gitx.Clone, error) {
-	if err := e.killLeftovers(j.ID); err != nil {
+// running in it.
+func (e *Engine) openClone(ctx context.Context, id int) (*gitx.Clone, error) {
+	if err := e.killLeftovers(id); err != nil {
 		return nil, err
 	}
-	dir, err := e.clonePath(j.ID)
+	dir, err := e.clonePath(id)
 	if err != nil {
 		return nil, err
 	}
 	clone := &gitx.Clone{Dir: dir}
-	if err := clone.RemoveStaleLocks(ctx); err != nil {
-		return nil, err
-	}
-	if j.CleanHead != "" {
-		if err := clone.Restore(ctx, j.Branch, j.CleanHead); err != nil {
-			return nil, err
-		}
-	}
-	return clone, nil
+	return clone, clone.RemoveStaleLocks(ctx)
 }
 
 // approvedSpec returns the spec that was approved, or errSpecChanged.
@@ -141,7 +128,7 @@ func (e *Engine) startRound(h *job.Handle) (findings string, err error) {
 			return "", err
 		}
 	}
-	j.Stage, j.CleanHead = job.Building, ""
+	j.Stage = job.Building
 	forgetResults(j)
 	if err := h.Save(); err != nil {
 		return "", err
@@ -228,17 +215,18 @@ func (e *Engine) built(ctx context.Context, h *job.Handle, clone *gitx.Clone, fi
 	j := &h.Job
 	branch, err := clone.Branch(ctx)
 	if err != nil {
-		return halt(ctx, h, err)
+		return e.giveUp(ctx, h, err)
 	}
 	if branch == j.Branch { // if not, the check step says so
 		if j.Head, err = clone.Head(ctx); err != nil {
-			return halt(ctx, h, err)
+			return e.giveUp(ctx, h, err)
 		}
 	}
-	j.Notes = nil
 	if reason, ok := stuckReason(final); ok {
 		return e.stick(h, reason, job.Building)
 	}
+	// Not before the builder has done what they ask for.
+	j.Notes = nil
 	j.Stage = job.Checking
 	return h.Save()
 }
@@ -268,6 +256,15 @@ func cut(s string, n int) string {
 // forgetResults makes earlier checks and reviews of the job stop counting.
 func forgetResults(j *job.Job) {
 	j.CheckedHead, j.CheckedBase, j.ReviewedHead = "", "", ""
+}
+
+// giveUp ends a step that failed: the job is stuck if that is its own fault,
+// and can continue with the builder.
+func (e *Engine) giveUp(ctx context.Context, h *job.Handle, err error) error {
+	if ctx.Err() == nil && isOwnFault(err) {
+		return e.stick(h, err.Error(), job.Building)
+	}
+	return halt(ctx, h, err)
 }
 
 // halt is what a step returns for what is not the job's fault, or for being

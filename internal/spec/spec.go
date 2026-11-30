@@ -33,7 +33,7 @@ var required = []string{secGoal, secOutOfScope, secCriteria, secProof, secUnprov
 // bullet matches a list item: "- ", "* ", "1. " or "1) ", then the text.
 var bullet = regexp.MustCompile(`^(?:[-*]|\d+[.)])\s+(.*)$`)
 
-// ProtectedPath is a repo path the factory must not edit, and why.
+// ProtectedPath is a protected repo path that the job must change, and why.
 type ProtectedPath struct {
 	Path, Reason string
 }

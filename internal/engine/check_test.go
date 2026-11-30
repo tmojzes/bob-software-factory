@@ -1,0 +1,644 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/fakebin"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/prompt"
+	"github.com/tmojzes/bob-software-factory/internal/spec"
+)
+
+func TestChecksPass(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"test -f work.txt", "echo second"`)
+	f.builder(fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	j := f.steps(h, job.Checking, job.Reviewing)
+	head := f.clone("rev-parse", "HEAD")
+	if j.Head != head || j.CheckedHead != head || j.CheckedBase != git(t, f.owner, "rev-parse", "origin/main") {
+		t.Errorf("job = %+v", j)
+	}
+	if j.Round != 1 || j.RoundsLeft != 3 {
+		t.Errorf("job = %+v", j)
+	}
+	contains(t, readFile(t, f.path(1, "rounds/1/checks/2.log")), "second")
+	if exists(f.path(1, "rounds/1/findings.md")) {
+		t.Error("there are findings")
+	}
+	if !checkedCurrent(h, head) || checkedCurrent(h, strings.Repeat("0", 40)) || checkedCurrent(&job.Handle{}, "") {
+		t.Error("checkedCurrent is wrong")
+	}
+}
+
+func TestRoundFailures(t *testing.T) {
+	for name, c := range map[string]struct {
+		sh, checks string
+		// upstream is what happens to the base branch after the build.
+		upstream func(f *fixture)
+		want     []string
+		// after looks at the job and the clone.
+		after func(t *testing.T, f *fixture, j job.Job)
+	}{
+		"no commits": {sh: "true", want: []string{"no changes", "factory/1-retry-downloads", "commit"}},
+		"commits without changes": {sh: "git commit --quiet --allow-empty -m nothing",
+			want: []string{"no changes"}},
+		"dirty tree": {sh: work + " && echo more >> work.txt && mkdir notes && touch notes/x 'odd name'",
+			want: []string{" M work.txt", "?? notes/", `?? "odd name"`, "Commit or delete"},
+			after: func(t *testing.T, f *fixture, j job.Job) {
+				contains(t, f.clone("status", "--porcelain"), "M work.txt", "?? notes/")
+			}},
+		"another branch": {sh: "git checkout --quiet -b elsewhere && " + work,
+			want: []string{"branch elsewhere", "factory/1-retry-downloads"}},
+		"detached":      {sh: "git checkout --quiet --detach && " + work, want: []string{"detached"}},
+		"unborn branch": {sh: "git checkout --quiet --orphan empty", want: []string{"branch empty"}},
+		"failing checks": {sh: work, checks: `"echo first; exit 3", "echo the other one ran", "kill -9 $$", "no-such-tool-anywhere"`,
+			want: []string{"echo first; exit 3", "exit 3", "PASS", "the other one ran", "killed by a signal", "exit 127"}},
+		"timed out": {sh: work, upstream: func(f *fixture) { f.checks(`"sleep 60"`, "30s", "500ms") }, want: []string{"sleep 60", "timed out"}},
+		"base conflict": {sh: "echo mine > both.txt && echo mine > 'second one.txt' && git add . && git commit --quiet -m mine",
+			upstream: func(f *fixture) {
+				f.upstream("both.txt", "theirs\n")
+				f.upstream("second one.txt", "theirs\n")
+			},
+			want: []string{"both.txt", "second one.txt", "git merge refs/factory/base"},
+			after: func(t *testing.T, f *fixture, j job.Job) {
+				if got := f.clone("status", "--porcelain"); got != "" {
+					t.Errorf("status %q", got)
+				}
+				// What the finding tells the builder to merge is there.
+				f.clone("merge-base", "--is-ancestor", git(t, f.owner, "rev-parse", "origin/main"), "refs/factory/base")
+			}},
+		"check changes a tracked file": {sh: work, checks: `"echo formatted > work.txt"`,
+			want: []string{" M work.txt", "echo formatted > work.txt", "tracked"}},
+		"check commits": {sh: work, checks: `"git commit --quiet --allow-empty -m mine"`, want: []string{"must not commit", "git commit"},
+			after: func(t *testing.T, f *fixture, j job.Job) {
+				if got := f.clone("rev-parse", "HEAD"); got != j.Head {
+					t.Errorf("the check's commit reached the clone: %s, job = %+v", got, j)
+				}
+			}},
+		"unrelated history": {sh: work + " && git checkout --quiet --orphan new && " + work + " && git branch --quiet --force factory/1-retry-downloads && git checkout --quiet factory/1-retry-downloads",
+			want: []string{"no history in common", "refs/factory/base"}},
+		"not as committed": {sh: `printf 'a\r\n' > a.txt && git add . && git commit --quiet -m crlf && echo 'a.txt text' > .gitattributes && git add .gitattributes && git commit --quiet -m text && git update-index --assume-unchanged a.txt`,
+			// The base branch has the file, too, so merging would fail.
+			upstream: func(f *fixture) { f.upstream("a.txt", "theirs\n") },
+			want:     []string{"not as committed", " M a.txt"}},
+		"links": {sh: "mkdir d && ln -s ../../clone/x d/up && ln -s /etc/hosts abs && ln -s d/up chain && ln -s loop loop && git add . && git commit --quiet -m links",
+			want: []string{"d/up -> ../../clone/x", "abs -> /etc/hosts", "chain -> d/up", "loop -> loop", "outside the repository"}},
+		"check switches branches": {sh: work, checks: `"git checkout --quiet -b other"`, want: []string{"must not commit", "branch other"}},
+		"failing check that changes a file": {sh: work, checks: `"echo formatted > work.txt; exit 1"`,
+			want: []string{"FAIL", " M work.txt"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.builder(fakebin.Response{Sh: c.sh})
+			h := f.building(specText("T"))
+			f.steps(h, job.Checking)
+			if c.checks != "" {
+				f.checks(c.checks)
+			}
+			if c.upstream != nil {
+				c.upstream(f)
+			}
+			j := f.steps(h, job.Building)
+			if j.Round != 2 || j.RoundsLeft != 2 || j.CheckedHead != "" || j.StuckReason != "" {
+				t.Errorf("job = %+v", j)
+			}
+			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), c.want...)
+			if c.after != nil {
+				c.after(t, f, j)
+			}
+		})
+	}
+}
+
+func TestUntrackedCheckOutputCleaned(t *testing.T) {
+	f := newFixture(t)
+	// Output of one check is there for the next, but not for the next round,
+	// and it never reaches the clone.
+	f.checks(`"test ! -e coverage.out && mkdir out && touch coverage.out out/x && chmod 500 out", "test -f coverage.out && test -f work.txt && test ! -f fail"`)
+	f.builder(fakebin.Response{Sh: work + " && touch fail && git add fail && git commit --quiet -m fail"}, fakebin.Response{Sh: "git rm --quiet fail && git commit --quiet -m fixed"})
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking, job.Building)
+	if got := f.clone("status", "--porcelain"); got != "" {
+		t.Errorf("status %q", got)
+	}
+	f.steps(h, job.Checking, job.Reviewing)
+	if got := f.clone("status", "--porcelain"); got != "" {
+		t.Errorf("status %q", got)
+	}
+	// Nor is its read-only directory in anyone's way.
+	if err := f.engine.Drop(t.Context(), 1); !errors.Is(err, job.ErrBusy) {
+		t.Fatal(err)
+	}
+	h.Release()
+	if err := f.engine.Drop(t.Context(), 1); err != nil || exists(f.path(1, "verify")) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestChecksSeeMergedBase(t *testing.T) {
+	f := newFixture(t)
+	f.builder(fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	built := f.steps(h, job.Checking).Head
+	stale := f.config()
+	f.upstream("theirs.txt", "x")
+	f.checks(`"test -f theirs.txt", "test -f work.txt"`)
+	if err := f.engine.checkStep(t.Context(), h, stale); err != nil {
+		t.Fatal(err)
+	}
+	j := f.job(1)
+	if j.Stage != job.Reviewing {
+		t.Fatalf("job = %+v", j)
+	}
+	head := f.clone("rev-parse", "HEAD")
+	if head == built || j.Head != head || j.CheckedHead != head || j.CheckedBase != git(t, f.other, "rev-parse", "HEAD") {
+		t.Errorf("built %s, HEAD %s, job = %+v", built, head, j)
+	}
+	contains(t, readFile(t, f.path(1, "rounds/1/checks/checks.json")), "theirs.txt")
+
+	// The config is the one on the commit that was merged.
+	f.upstream(".factory.yml", strings.Replace(testConfig, `["true"]`, `["false"]`, 1))
+	if _, err := f.engine.loadConfig(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := f.engine.configAt(t.Context(), j.CheckedBase, "main"); err != nil || len(cfg.Checks) != 2 {
+		t.Errorf("cfg = %+v, %v", cfg, err)
+	}
+	if _, err := f.engine.configAt(t.Context(), j.CheckedBase, "develop"); err == nil {
+		t.Error("the config of another base branch was accepted")
+	}
+}
+
+func TestRoundsExhausted(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"echo the reason; false"`, "rounds: 3", "rounds: 2")
+	f.builder(fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	j := f.steps(h, job.Checking, job.Building, job.Checking, job.Building, job.Checking, job.Stuck)
+	if n := len(fakebin.Calls(t)); n != 3 {
+		t.Errorf("%d builder calls, want 3", n)
+	}
+	if j.Next != job.Building || j.Round != 3 || j.RoundsLeft != 0 {
+		t.Errorf("job = %+v", j)
+	}
+	contains(t, j.StuckReason, "rounds", f.path(1, "rounds/3/findings.md"), "FAIL `echo the reason; false`")
+	contains(t, readFile(t, f.path(1, "stuck.md")), j.StuckReason, "Stage: checking")
+
+	// When it continues, the builder gets those findings, and they are kept.
+	h.Job.Stage, h.Job.Next, h.Job.RoundsLeft = job.Building, "", 2
+	h.Job.Notes = []string{"the owner's note"}
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	j = f.steps(h, job.Checking)
+	findings := readFile(t, f.path(1, "rounds/3/findings.md"))
+	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, true, []string{"Taskfile.yml"}); fakebin.Calls(t)[3].Prompt != want {
+		t.Errorf("prompt = %q", fakebin.Calls(t)[3].Prompt)
+	}
+	if j.Round != 4 || j.RoundsLeft != 2 || len(j.Notes) != 0 {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestProtectedPath(t *testing.T) {
+	const taskfile = "echo weak > Taskfile.yml && git commit --quiet -am weak"
+	setup := func(t *testing.T, specMD, sh string) (*fixture, *job.Handle) {
+		f := newFixture(t)
+		f.upstream("Taskfile.yml", "strong")
+		f.checks(`"touch ../checks-ran"`)
+		f.builder(fakebin.Response{Sh: sh})
+		return f, f.building(specMD)
+	}
+	for name, c := range map[string]struct{ sh, path string }{
+		"Taskfile":             {taskfile, "Taskfile.yml"},
+		"config":               {`echo 'checks: ["true"]' > .factory.yml && git commit --quiet -am weak`, ".factory.yml"},
+		"renamed over":         {"echo weak > w && git add w && git commit --quiet -m w && git mv -f w Taskfile.yml && git commit --quiet -m over", "Taskfile.yml"},
+		"new in the directory": {"mkdir -p .factory/reviewers && echo x > .factory/reviewers/spec.md && git add . && git commit --quiet -m new", ".factory/reviewers/spec.md"},
+		"record of base moved": {taskfile + " && git update-ref refs/factory/base HEAD && " + work, "Taskfile.yml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := setup(t, naming("docs/"), c.sh)
+			j := f.steps(h, job.Checking, job.Stuck)
+			if j.Next != job.Building || j.RoundsLeft != 3 || j.CheckedHead != "" {
+				t.Errorf("job = %+v", j)
+			}
+			if !strings.HasSuffix(j.StuckReason, ": "+c.path) || !strings.Contains(j.StuckReason, "protected") {
+				t.Errorf("reason %q", j.StuckReason)
+			}
+			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "    "+c.path, "git checkout")
+			if exists(f.path(1, "checks-ran")) || exists(f.path(1, "rounds/1/checks")) {
+				t.Error("a check ran")
+			}
+		})
+	}
+	for name, c := range map[string]struct{ spec, sh string }{
+		"named": {naming("taskfile.yml"), taskfile},
+		// Only what the branch changes in the end counts.
+		"undone later": {specText("T"), taskfile + " && git revert --no-edit HEAD && " + work},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := setup(t, c.spec, c.sh)
+			f.steps(h, job.Checking, job.Reviewing)
+			if !exists(f.path(1, "checks-ran")) {
+				t.Error("no check ran")
+			}
+		})
+	}
+}
+
+func TestNotNamed(t *testing.T) {
+	for _, c := range []struct {
+		named string
+		path  string
+		want  bool
+	}{
+		{"Taskfile.yml", "Taskfile.yml", true},
+		{"TASKFILE.yml", "taskfile.YML", true},
+		{"Taskfile.yml", "sub/Taskfile.yml", false},
+		{"Taskfile.yml", "Taskfile.yml/x", false},
+		{"Taskfile", "Taskfile.yml", false},
+		{".factory/", ".factory/reviewers/spec.md", true},
+		{".Factory/Reviewers/", ".factory/reviewers/spec.md", true},
+		{".factory/reviewers/", ".factory/reviewers-x/spec.md", false},
+		{".factory/", ".factory.yml", false},
+		{".factory/", ".factory", false},
+		{".factory", ".factory/x", false},
+	} {
+		left := notNamed([]string{"other", c.path}, []spec.ProtectedPath{{Path: "unrelated"}, {Path: c.named}})
+		want := []string{"other", c.path}
+		if c.want {
+			want = want[:1]
+		}
+		if !slices.Equal(left, want) {
+			t.Errorf("named %s, changed %s: left %q", c.named, c.path, left)
+		}
+	}
+}
+
+func TestProtectedPathUndoneAfterRework(t *testing.T) {
+	f := newFixture(t)
+	f.upstream("Taskfile.yml", "strong\n")
+	f.builder(
+		fakebin.Response{Sh: work + " && echo weak > Taskfile.yml && git commit --quiet -am weak"},
+		fakebin.Response{Sh: "git checkout --quiet refs/factory/base -- Taskfile.yml && git commit --quiet -m undo"})
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking, job.Stuck)
+	f.upstream("later.txt", "x")
+	h.Job.Stage, h.Job.Next = job.Building, ""
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	f.steps(h, job.Checking, job.Reviewing)
+	contains(t, fakebin.Calls(t)[1].Prompt, "protected paths were changed", "    Taskfile.yml")
+}
+
+func TestWeakenedConfigOnBranch(t *testing.T) {
+	const weak = `printf 'base: main\nchecks: [\"true\"]\nprotected: []\n' > `
+	for name, c := range map[string]struct{ sh, named string }{
+		"config":              {weak + ".factory.yml && git commit --quiet -am weak", ".factory.yml"},
+		"config renamed over": {weak + "w && git add w && git commit --quiet -m w && git mv -f w .factory.yml && git commit --quiet -m over", ".factory.yml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.checks(`"echo the checks of base; false"`)
+			f.builder(fakebin.Response{Sh: c.sh})
+			h := f.building(naming(c.named))
+			f.steps(h, job.Checking, job.Building)
+			contains(t, f.clone("show", "HEAD:.factory.yml"), `checks: ["true"]`)
+			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "the checks of base")
+		})
+	}
+	// What the branch's config protects does not count either.
+	t.Run("config and Taskfile", func(t *testing.T) {
+		f := newFixture(t)
+		f.upstream("Taskfile.yml", "strong")
+		f.builder(fakebin.Response{Sh: weak + ".factory.yml && echo weak > Taskfile.yml && git commit --quiet -am weak"})
+		h := f.building(naming(".factory.yml"))
+		j := f.steps(h, job.Checking, job.Stuck)
+		if !strings.HasSuffix(j.StuckReason, ": Taskfile.yml") {
+			t.Errorf("reason %q", j.StuckReason)
+		}
+	})
+	// Nor does a Taskfile that only lies in the clone: it is not checked.
+	t.Run("Taskfile hidden from git", func(t *testing.T) {
+		f := newFixture(t)
+		f.upstream("Taskfile.yml", "strong")
+		f.checks(`"grep strong Taskfile.yml"`)
+		f.builder(fakebin.Response{Sh: work + " && git update-index --assume-unchanged Taskfile.yml && echo weak > Taskfile.yml"})
+		h := f.building(specText("T"))
+		f.steps(h, job.Checking, job.Reviewing)
+	})
+}
+
+// hang is a check that litters the first time and then hangs.
+const hang = `"test ! -e junk", "test -e ../ran || { touch ../ran; echo x > work.txt; touch junk; mkdir ro; touch ro/x; chmod 500 ro; git commit --quiet -am mine; git checkout --quiet -b other; touch .git/index.lock ../started; sleep 60; }"`
+
+func TestInterruptedChecksAreRepeated(t *testing.T) {
+	f := newFixture(t)
+	f.checks(hang)
+	f.builder(fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking)
+	f.upstream("theirs.txt", "x")
+	built := f.clone("rev-parse", "HEAD")
+	if err := f.engine.checkStep(cancelWhen(t, f.path(1, "started")), h, f.config()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if j := f.job(1); j.Stage != job.Checking || j.RoundsLeft != 3 || j.CheckedHead != "" {
+		t.Errorf("job = %+v", j)
+	}
+	if f.clone("rev-parse", "HEAD") != built || f.clone("status", "--porcelain") != "" {
+		t.Error("the clone has changed")
+	}
+	if !exists(f.path(1, "verify/junk")) {
+		t.Fatal("nothing is left of the interrupted step, so this test proves nothing")
+	}
+	writeFile(t, f.path(1, "clone/.git/index.lock"), "")
+	ended := f.orphan(1, "checks.pid")
+	j := f.steps(h, job.Reviewing)
+	if !ended() {
+		t.Error("the interrupted check is still running")
+	}
+	if j.RoundsLeft != 3 || j.CheckedHead != git(t, f.path(1, "verify"), "rev-parse", j.Branch) {
+		t.Errorf("job = %+v", j)
+	}
+	// One merge on top of what the builder left, and nothing of the check's.
+	if got := git(t, f.path(1, "verify"), "rev-parse", "HEAD^1"); got != built {
+		t.Errorf("parent %s, want %s", got, built)
+	}
+	if !exists(f.path(1, "verify/theirs.txt")) || exists(f.path(1, "verify/junk")) {
+		t.Error("the checkout is not the merge result")
+	}
+}
+
+func TestCrashBeforeVerdictIsSaved(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"test ! -e leftover", "touch leftover"`)
+	f.builder(fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking)
+	before := f.job(1)
+	j := f.steps(h, job.Reviewing)
+	if !exists(f.path(1, "verify/leftover")) {
+		t.Fatal("the checks did not run in the checkout")
+	}
+	// As if it had been killed before it saved that.
+	h.Job = before
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if again := f.steps(h, job.Reviewing); again.CheckedHead != j.CheckedHead || again.Round != 1 {
+		t.Errorf("job = %+v", again)
+	}
+}
+
+// refuseFastForward is a check that keeps the clone as the builder left it.
+const refuseFastForward = `touch ../clone/theirs.txt`
+
+func TestPushedCommitsAreKept(t *testing.T) {
+	setup := func(t *testing.T, second string) (*fixture, *job.Handle, string) {
+		f := newFixture(t)
+		f.checks(`"` + refuseFastForward + `"`)
+		f.builder(fakebin.Response{Sh: work}, fakebin.Response{Sh: "rm theirs.txt && " + second})
+		h := f.building(specText("T"))
+		f.steps(h, job.Checking)
+		f.upstream("theirs.txt", "theirs")
+		j := f.steps(h, job.Reviewing)
+		if got := f.clone("rev-parse", "HEAD"); got == j.CheckedHead {
+			t.Fatal("the clone was fast-forwarded, so this test proves nothing")
+		}
+		contains(t, f.out.String(), "stays without the merged base")
+		// Published, and sent back with more to do.
+		if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch); err != nil {
+			t.Fatal(err)
+		}
+		h.Job = j
+		h.Job.PushedHead, h.Job.Stage = j.CheckedHead, job.Building
+		if err := h.Save(); err != nil {
+			t.Fatal(err)
+		}
+		f.steps(h, job.Checking)
+		return f, h, j.CheckedHead
+	}
+	t.Run("merged", func(t *testing.T) {
+		f, h, pushed := setup(t, work)
+		j := f.steps(h, job.Reviewing)
+		git(t, f.path(1, "verify"), "merge-base", "--is-ancestor", pushed, j.CheckedHead)
+		if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("conflict", func(t *testing.T) {
+		f, h, pushed := setup(t, "echo mine > theirs.txt && git add . && git commit --quiet -m mine")
+		f.steps(h, job.Building)
+		contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), "pushed before", pushed, "git merge refs/factory/pushed", "    theirs.txt")
+		if got := f.clone("rev-parse", "refs/factory/pushed"); got != pushed {
+			t.Errorf("refs/factory/pushed is %s, want %s", got, pushed)
+		}
+	})
+}
+
+func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
+	for name, sh := range map[string]string{
+		"no repository": "rm -rf .git",
+		"bad config":    work + " && echo '[' > .git/config",
+		"no branch":     "git update-ref -d HEAD",
+		"no status":     work + " && echo x > .git/index",
+		"no refs":       work + " && rm -rf .git/refs/factory .git/packed-refs && mkdir -p .git/refs/factory/base/x && touch .git/refs/factory/base/x/y",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.builder(fakebin.Response{Sh: sh})
+			h := f.building(specText("T"))
+			if err := f.step(h); err != nil {
+				t.Fatal(err)
+			}
+			if f.job(1).Stage == job.Checking {
+				if err := f.step(h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			j := f.job(1)
+			if j.Stage != job.Stuck || j.Next != job.Building || !strings.Contains(j.StuckReason, "clone cannot be used") {
+				t.Errorf("job = %+v", j)
+			}
+		})
+	}
+}
+
+func TestFindingsOfInterruptedFailureDoNotStay(t *testing.T) {
+	f := newFixture(t)
+	f.builder(fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking)
+	// Killed between writing the findings and saving the stage.
+	writeFile(t, f.path(1, "rounds/1/findings.md"), "old")
+	j := f.steps(h, job.Reviewing)
+	if exists(f.path(1, "rounds/1/findings.md")) || j.Round != 1 {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestFailRoundWritesFindingsBeforeStage(t *testing.T) {
+	f := newFixture(t)
+	h := f.building(specText("T"))
+	h.Job.Round, h.Job.Stage = 1, job.Checking
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// A directory in its place makes findings.md impossible to write.
+	writeFile(t, f.path(1, "rounds/1/findings.md/x"), "x")
+	if err := f.engine.failRound(h, "why"); err == nil || isOwnFault(err) {
+		t.Errorf("err = %v", err)
+	}
+	if j := f.job(1); j.Stage != job.Checking || j.Round != 1 || j.RoundsLeft != 3 {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestFailRoundForgetsResults(t *testing.T) {
+	f := newFixture(t)
+	h := f.building(specText("T"))
+	h.Job.Round, h.Job.CheckedHead, h.Job.CheckedBase, h.Job.ReviewedHead = 1, "a", "b", "a"
+	if err := f.engine.failRound(h, "why"); err != nil {
+		t.Fatal(err)
+	}
+	if j := f.job(1); j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" || j.Round != 2 || j.RoundsLeft != 2 {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestChecksThatCannotRunHalt(t *testing.T) {
+	for name, c := range map[string]struct {
+		prepare func(f *fixture)
+		want    string
+	}{
+		"broken config": {func(f *fixture) { f.upstream(".factory.yml", "base: main\n") }, "at least one check"},
+		"no origin":     {func(f *fixture) { os.RemoveAll(f.origin) }, "git"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.builder(fakebin.Response{Sh: work})
+			h := f.building(specText("T"))
+			cfg := f.config()
+			f.steps(h, job.Checking)
+			c.prepare(f)
+			err := f.engine.checkStep(t.Context(), h, cfg)
+			if err == nil || isOwnFault(err) {
+				t.Fatalf("err = %v", err)
+			}
+			contains(t, err.Error(), "job 1", c.want)
+			if j := f.job(1); j.Stage != job.Checking || j.CheckedHead != "" || j.RoundsLeft != 3 {
+				t.Errorf("job = %+v", j)
+			}
+			if exists(f.path(1, "rounds/1/findings.md")) || exists(f.path(1, "stuck.md")) {
+				t.Error("the job is blamed for it")
+			}
+		})
+	}
+}
+
+func TestWhatIsInThePlaceOfTheResultsIsRemoved(t *testing.T) {
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "1.log"), "precious")
+	for name, plant := range map[string]func(path string) error{
+		"file":        func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"link":        func(path string) error { return os.Symlink(outside, path) },
+		"directories": func(path string) error { return os.MkdirAll(filepath.Join(path, "1.log", "x"), 0o700) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.builder(fakebin.Response{Sh: work})
+			h := f.building(specText("T"))
+			f.steps(h, job.Checking)
+			if err := plant(f.path(1, "rounds/1/checks")); err != nil {
+				t.Fatal(err)
+			}
+			f.steps(h, job.Reviewing)
+			if got := readFile(t, f.path(1, "rounds/1/checks/checks.json")); !strings.Contains(got, `"true"`) {
+				t.Errorf("checks.json = %s", got)
+			}
+			if readFile(t, filepath.Join(outside, "1.log")) != "precious" {
+				t.Error("a file elsewhere was changed")
+			}
+		})
+	}
+}
+
+func TestEarlierResultsStopCounting(t *testing.T) {
+	f := newFixture(t)
+	f.builder(fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	results := func(stage job.Stage) {
+		h.Job.Stage, h.Job.CheckedHead, h.Job.CheckedBase, h.Job.ReviewedHead = stage, "a", "b", "a"
+		if err := h.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results(job.Building)
+	if j := f.steps(h, job.Checking); j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {
+		t.Errorf("after a build: job = %+v", j)
+	}
+	results(job.Checking)
+	f.upstream(".factory.yml", "base: main\n")
+	if err := f.step(h); err == nil {
+		t.Fatal("no error")
+	}
+	if j := f.job(1); j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {
+		t.Errorf("after checks that did not run: job = %+v", j)
+	}
+}
+
+func TestAllRan(t *testing.T) {
+	pass := func(commands ...string) (outcomes []check.Outcome) {
+		for _, c := range commands {
+			outcomes = append(outcomes, check.Outcome{Command: c})
+		}
+		return outcomes
+	}
+	checks := []string{"a", "b"}
+	if err := allRan(pass("a", "b"), checks); err != nil {
+		t.Error(err)
+	}
+	for _, outcomes := range [][]check.Outcome{nil, pass("a"), pass("b", "a"), pass("a", "b", "b"), pass("a", "c")} {
+		if allRan(outcomes, checks) == nil {
+			t.Errorf("%+v passes for %q", outcomes, checks)
+		}
+	}
+	if allRan(nil, nil) == nil {
+		t.Error("no checks pass")
+	}
+}
+
+func TestFindingsAreBounded(t *testing.T) {
+	var list []string
+	for i := range 250 {
+		list = append(list, fmt.Sprintf("file-%d\nx", i))
+	}
+	text := lines(quoted(list))
+	if n := strings.Count(text, "\n"); n != 101 {
+		t.Errorf("%d lines", n)
+	}
+	contains(t, text, `    "file-0\nx"`, "150 more")
+
+	short := excerpt(strings.Repeat("\n"+strings.Repeat("ü", 500)+"\n", 50))
+	got := strings.Split(short, "\n")
+	if len(got) != 11 || len([]rune(got[0])) != 200 || got[10] != "..." {
+		t.Errorf("excerpt = %q", short)
+	}
+	if got := excerpt("one\n\ntwo\n"); got != "one\ntwo" {
+		t.Errorf("excerpt = %q", got)
+	}
+	if !slices.Equal(quoted([]string{"plain ü.txt", `odd"`}), []string{"plain ü.txt", `"odd\""`}) {
+		t.Error("quoted is wrong")
+	}
+}

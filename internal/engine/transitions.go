@@ -115,8 +115,10 @@ func (e *Engine) Drop(ctx context.Context, id int) error {
 	if err := h.Save(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(clone); err != nil {
-		return fmt.Errorf("job %d is dropped, but its clone is not removed: %w", id, err)
+	for _, dir := range []string{clone, e.path(id, verifyDir)} {
+		if err := removeTree(dir); err != nil {
+			return fmt.Errorf("job %d is dropped, but its clone is not removed: %w", id, err)
+		}
 	}
 	e.say("job %d: dropped", id)
 	return nil

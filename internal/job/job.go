@@ -46,13 +46,13 @@ type Job struct {
 	BuilderCost float64
 	Branch      string
 	Head        string
-	// CleanHead is set while the checks run: the commit the builder left,
-	// with a clean tree. Anything else in the clone is then not its work.
-	CleanHead string
 	// CheckedHead is the commit that passed the checks, and CheckedBase the
 	// commit of the base branch that is merged into it.
 	CheckedHead string
 	CheckedBase string
+	// PushedHead is the commit that was last pushed. Later ones descend from
+	// it, because nothing is ever force-pushed.
+	PushedHead string
 	// ReviewedHead is the Head the reviewers last approved.
 	ReviewedHead string
 	PRURL        string

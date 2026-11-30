@@ -1,5 +1,21 @@
 // Package engine moves jobs from one stage to the next. Ordinary code decides
 // what happens; Bob only writes specs, code and reviews.
+//
+// # What is trusted
+//
+// A builder controls all of its job's clone. Nothing in there may ever lead
+// to a pass without proof: not its configuration, hooks, attributes, index,
+// object store or refs, and not files that are ignored, untracked or in an
+// embedded repository. So the program takes only commits from the clone, and
+// merges the base branch, looks for protected paths and runs the checks in a
+// repository of its own, the job's verify directory, made afresh each time.
+// What is published is the commit that passed there.
+//
+// Out of scope is a builder that writes outside its clone, since the owner
+// chose to run it without isolation, and so is committed code or a check
+// script that reads a path outside its checkout. That is in the diff, which
+// the reviewers and the owner read. Committed symbolic links are not a way
+// out of the checkout: the job may not add one that leads there.
 package engine
 
 import (
@@ -54,6 +70,8 @@ const (
 	specFile  = "spec.md"
 	stuckFile = "stuck.md"
 	cloneDir  = "clone"
+	// verifyDir is the program's own repository, to verify the job in.
+	verifyDir = "verify"
 	// pidSuffix is how the PID file of every step ends. Each lies directly in
 	// the job's directory, never in a directory below it: see killLeftovers.
 	pidSuffix = ".pid"
@@ -68,6 +86,9 @@ var (
 	errBudget = errors.New("the job's cost budget is used up")
 	// errNoSpec means Bob's final message is not a spec.
 	errNoSpec = errors.New("the reply is not a valid spec")
+	// errBobTimeout means that Bob ran longer than a step may. A timeout of
+	// anything else is not the job's fault, or says itself that it is.
+	errBobTimeout = errors.New("bob was stopped")
 )
 
 func (e *Engine) path(id int, name string) string {
@@ -141,15 +162,25 @@ func (e *Engine) baseConfig(base string, data []byte, err error) (config.Config,
 // It changes the job, so it is not for concurrent use on one handle. To run n
 // calls at once, get all n requests from withinLimits with a share of n
 // first, so that they divide the same snapshot of the budget. Then run Bob on
-// them concurrently, and call addCost from the one goroutine that owns the
+// them concurrently, with callBob, and call addCost from the one goroutine that owns the
 // handle as the results arrive.
 func (e *Engine) runBob(ctx context.Context, h *job.Handle, r bob.Request, cfg config.Config, share int) (bob.Result, error) {
 	r, err := withinLimits(h.Job, r, cfg.Limits, share)
 	if err != nil {
 		return bob.Result{}, err
 	}
-	res, err := e.Bob.Run(ctx, r)
+	res, err := e.callBob(ctx, r)
 	return res, withSaveError(err, addCost(h, res.Cost))
+}
+
+// callBob runs Bob, and makes it plain in the error if it was Bob that took
+// too long.
+func (e *Engine) callBob(ctx context.Context, r bob.Request) (bob.Result, error) {
+	res, err := e.Bob.Run(ctx, r)
+	if ctx.Err() == nil && errors.Is(err, proc.ErrTimeout) {
+		err = fmt.Errorf("%w: %w", errBobTimeout, err)
+	}
+	return res, err
 }
 
 // withinLimits returns r with the limits of one step, or errBudget. share is
@@ -182,8 +213,8 @@ func addCost(h *job.Handle, cost float64) error {
 	return h.Save()
 }
 
-// isOwnFault tells whether a step of Bob's failed for a reason that is the
-// job's own. Anything else, such as a missing key or a full disk, would hit
+// isOwnFault tells whether a step failed for a reason that is the job's own:
+// Bob's, or what is in the job's clone. Anything else, such as a missing key or a full disk, would hit
 // other jobs too. The caller checks for cancellation first, and does not join
 // the error of one attempt with that of another: one own fault among them
 // would hide the rest.
@@ -191,7 +222,7 @@ func isOwnFault(err error) bool {
 	if errors.Is(err, bob.ErrUnavailable) {
 		return false
 	}
-	for _, own := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, bob.ErrFailed, proc.ErrTimeout, errBudget, errNoSpec} {
+	for _, own := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, bob.ErrFailed, errBobTimeout, errBudget, errNoSpec, gitx.ErrClone} {
 		if errors.Is(err, own) {
 			return true
 		}
@@ -298,6 +329,22 @@ func (e *Engine) killLeftovers(id int) error {
 		}
 	}
 	return nil
+}
+
+// removeTree removes a directory, also one with directories in it that a
+// check or a builder has made read-only.
+func removeTree(dir string) error {
+	err := os.RemoveAll(dir)
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() {
+			os.Chmod(path, 0o700)
+		}
+		return nil // RemoveAll tells what is wrong
+	})
+	return os.RemoveAll(dir)
 }
 
 // writeAtomic replaces a file of a job, readable by the owner only. The

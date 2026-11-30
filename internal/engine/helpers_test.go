@@ -20,6 +20,7 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/forge"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
 func TestMain(m *testing.M) {
@@ -331,4 +332,105 @@ func contains(t *testing.T, text string, want ...string) {
 			t.Errorf("no %q in:\n%s", w, text)
 		}
 	}
+}
+
+// work is what a builder does in its clone: one commit of one file.
+const work = "echo work >> work.txt && git add work.txt && git commit --quiet -m work"
+
+// builder makes the fake bob answer builder calls in order.
+func (f *fixture) builder(responses ...fakebin.Response) {
+	f.t.Helper()
+	fakebin.Script(f.t, []fakebin.Rule{{Match: "ROLE: builder", Responses: responses}})
+}
+
+// checks replaces the checks of the base branch, and more of the config.
+func (f *fixture) checks(list string, replace ...string) {
+	f.t.Helper()
+	text := strings.Replace(testConfig, `["true"]`, "["+list+"]", 1)
+	f.upstream(".factory.yml", strings.NewReplacer(replace...).Replace(text))
+	f.cfg = nil
+}
+
+// building adds a job whose spec is approved and that is about to be built.
+func (f *fixture) building(specMD string) *job.Handle {
+	f.t.Helper()
+	j := f.specReady(specMD)
+	h := f.acquire(j.ID)
+	cfg := f.config()
+	f.giveClone(j)
+	h.Job.Stage, h.Job.SpecHash = job.Building, spec.Hash([]byte(specMD))
+	h.Job.RoundsLeft, h.Job.CostBudget = cfg.Limits.Rounds, cfg.Limits.JobCost
+	if err := h.Save(); err != nil {
+		f.t.Fatal(err)
+	}
+	return h
+}
+
+// giveClone gives the job its clone. Making one takes many git commands, so
+// if the base branch is as it was in the template, it is copied.
+func (f *fixture) giveClone(j job.Job) {
+	f.t.Helper()
+	dir := f.path(j.ID, "clone")
+	clone := func(dst string) {
+		if _, err := f.engine.Owner.Clone(f.t.Context(), dst, "main", j.Branch); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if git(f.t, f.owner, "rev-list", "--count", "origin/main") != "1" || j.ID != 1 {
+		clone(dir)
+		return
+	}
+	kept := filepath.Join(template.dir, "clone")
+	if !exists(kept) {
+		clone(kept)
+	}
+	if err := os.CopyFS(dir, os.DirFS(kept)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// config is the config of the base branch, read again if checks has changed it.
+func (f *fixture) config() config.Config {
+	f.t.Helper()
+	if f.cfg == nil {
+		cfg, err := f.engine.loadConfig(f.t.Context())
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		f.cfg = &cfg
+	}
+	return *f.cfg
+}
+
+// step runs the step of the job's stage, with the job as it was saved.
+func (f *fixture) step(h *job.Handle) error {
+	f.t.Helper()
+	h.Job = f.job(h.Job.ID)
+	if h.Job.Stage == job.Building {
+		return f.engine.buildStep(f.t.Context(), h, f.config())
+	}
+	return f.engine.checkStep(f.t.Context(), h, f.config())
+}
+
+// steps runs steps that must succeed and end in the stages given.
+func (f *fixture) steps(h *job.Handle, want ...job.Stage) job.Job {
+	f.t.Helper()
+	for i, stage := range want {
+		if err := f.step(h); err != nil {
+			f.t.Fatalf("step %d: %v", i+1, err)
+		}
+		if got := f.job(h.Job.ID); got.Stage != stage {
+			f.t.Fatalf("step %d: stage %s, want %s (%s)", i+1, got.Stage, stage, got.StuckReason)
+		}
+	}
+	return f.job(h.Job.ID)
+}
+
+func (f *fixture) clone(args ...string) string {
+	f.t.Helper()
+	return git(f.t, f.path(1, "clone"), args...)
+}
+
+func naming(path string) string {
+	return strings.Replace(specText("T"), "## Protected paths\n- none", "## Protected paths\n- "+path+": the job is about it", 1)
 }

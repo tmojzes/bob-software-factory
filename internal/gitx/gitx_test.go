@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,9 +24,20 @@ import (
 
 const job = "factory/1-add-thing"
 
+var gitExecPath = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("git", "--exec-path").Output()
+	return strings.TrimSpace(string(out)), err
+})
+
 // hermetic keeps the developer's git configuration out of the test.
 func hermetic(t *testing.T) {
 	t.Helper()
+	// The git on PATH may be a wrapper that takes long to start.
+	execPath, err := gitExecPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", execPath+string(os.PathListSeparator)+os.Getenv("PATH"))
 	home := t.TempDir()
 	global := filepath.Join(home, "global.gitconfig")
 	system := filepath.Join(home, "system.gitconfig")
@@ -170,14 +180,10 @@ func commit(t *testing.T, dir, path, content string) {
 	git(t, dir, "commit", "--quiet", "-m", "change "+strconv.Quote(path))
 }
 
-func wantNoMerge(t *testing.T, c *Clone) {
-	t.Helper()
-	if status := git(t, c.Dir, "status", "--porcelain"); status != "" {
-		t.Errorf("tree is not clean:\n%s", status)
-	}
-	if _, err := os.Stat(filepath.Join(c.Dir, ".git", "MERGE_HEAD")); err == nil {
-		t.Error("a merge is in progress")
-	}
+// push pushes what the clone has.
+func (f *fixture) push(c *Clone) error {
+	f.t.Helper()
+	return f.owner.Push(f.t.Context(), c.Dir, git(f.t, c.Dir, "rev-parse", "HEAD"), job)
 }
 
 func TestRepoIDAndOriginHost(t *testing.T) {
@@ -239,7 +245,7 @@ func TestErrorsHideCredentials(t *testing.T) {
 	wantHidden := func(url string) {
 		t.Helper()
 		fetchErr := f.owner.Fetch(ctx, "main")
-		pushErr := f.owner.Push(ctx, c, job)
+		pushErr := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job)
 		_, hostErr := f.owner.OriginHost(ctx)
 		_, idErr := f.owner.RepoID(ctx)
 		all := fmt.Sprint(f.owner.Reachable(ctx), fetchErr, pushErr, hostErr, idErr)
@@ -400,7 +406,7 @@ func TestCloneFromLinkedWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(t, c.Dir, "a.txt", "a\n")
-	if err := (Owner{Dir: linked}).Push(t.Context(), c, job); err != nil {
+	if err := (Owner{Dir: linked}).Push(t.Context(), c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -413,7 +419,7 @@ func TestCloneRelativeOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(t, c.Dir, "a.txt", "a\n")
-	if err := (Owner{Dir: "owner"}).Push(t.Context(), c, job); err != nil {
+	if err := (Owner{Dir: "owner"}).Push(t.Context(), c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -453,14 +459,17 @@ func TestCloneReplacesPartialClone(t *testing.T) {
 
 func TestBadNamesAreRefused(t *testing.T) {
 	f := newFixture(t)
-	c := f.clone()
+	c, v := f.clone(), f.checkout()
+	head := git(t, c.Dir, "rev-parse", "HEAD")
 	ctx := t.Context()
 	for _, name := range []string{"", "-f", "--upload-pack=touch x", "a:refs/heads/main", "a b", "a..b", "a@{1}", "+a*"} {
 		_, showErr := f.owner.Show(ctx, name, ".factory.yml")
 		_, baseErr := f.owner.Clone(ctx, filepath.Join(f.root, "x"), name, job)
 		_, branchErr := f.owner.Clone(ctx, filepath.Join(f.root, "x"), "main", name)
-		_, _, syncErr := c.SyncBase(ctx, f.owner, name)
-		for i, err := range []error{f.owner.Fetch(ctx, name), showErr, baseErr, branchErr, syncErr, f.owner.Push(ctx, c, name)} {
+		_, fetchErr := v.FetchBase(ctx, f.owner, name)
+		_, jobErr := v.FetchJob(ctx, c, name)
+		for i, err := range []error{f.owner.Fetch(ctx, name), showErr, baseErr, branchErr, fetchErr, jobErr,
+			v.Start(ctx, name, head), f.owner.Push(ctx, c.Dir, head, name)} {
 			if err == nil || !strings.Contains(err.Error(), "invalid branch name") {
 				t.Errorf("%q: call %d: %v", name, i, err)
 			}
@@ -500,248 +509,35 @@ func TestOwnerCheckoutUntouched(t *testing.T) {
 	git(t, c.Dir, "tag", "job-tag")
 	f.upstream("c.txt", "c\n")
 	f.fetch()
-	if _, conflicts, err := c.SyncBase(t.Context(), f.owner, "main"); conflicts != nil || err != nil {
-		t.Fatal(conflicts, err)
+	v, _ := f.merged(c)
+	head, err := v.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := f.owner.Push(t.Context(), c, job); err != nil {
+	if err := f.owner.Push(t.Context(), v.Dir, head, job); err != nil {
 		t.Fatal(err)
 	}
 	if after := state(); after != before {
 		t.Errorf("before:\n%s\nafter:\n%s", before, after)
 	}
-	head, err := c.Head(t.Context())
-	if got := git(t, f.origin, "rev-parse", "refs/heads/"+job); err != nil || got != head {
-		t.Errorf("pushed %s, want %s (%v)", got, head, err)
+	if got := git(t, f.origin, "rev-parse", "refs/heads/"+job); got != head {
+		t.Errorf("pushed %s, want %s", got, head)
 	}
 	if tags := git(t, f.origin, "tag"); tags != "v1" {
 		t.Errorf("origin tags: %q", tags)
 	}
 }
 
-func TestSyncBase(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-
-	f.upstream("a.txt", "a\n")
-	f.fetch()
-	if _, conflicts, err := c.SyncBase(t.Context(), f.owner, "main"); conflicts != nil || err != nil {
-		t.Fatal(conflicts, err)
-	}
-	if ahead, err := c.CommitsAhead(t.Context()); err != nil || ahead != 0 {
-		t.Errorf("after a fast-forward: %d ahead, %v", ahead, err)
-	}
-
-	// Owners may have configured either of these; neither may decide
-	// whether a base that moved can be merged.
-	git(t, f.root, "config", "--global", "merge.ff", "only")
-	git(t, f.root, "config", "--global", "core.editor", "false")
-	commit(t, c.Dir, "b.txt", "b\n")
-	f.upstream("c.txt", "c\n")
-	f.fetch()
-	writeFile(t, filepath.Join(c.Dir, "untracked.txt"), "kept\n")
-	for range 2 {
-		if _, conflicts, err := c.SyncBase(t.Context(), f.owner, "main"); conflicts != nil || err != nil {
-			t.Fatal(conflicts, err)
-		}
-		if ahead, err := c.CommitsAhead(t.Context()); err != nil || ahead != 2 {
-			t.Errorf("after a merge: %d ahead, %v", ahead, err)
-		}
-	}
-	for _, name := range []string{"a.txt", "b.txt", "c.txt", "untracked.txt"} {
-		readFile(t, filepath.Join(c.Dir, name))
-	}
-	if got := git(t, c.Dir, "log", "-1", "--format=%s"); got != "Merge branch 'main'" {
-		t.Errorf("merge message %q", got)
-	}
-}
-
-func TestSyncBaseConflict(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	commit(t, c.Dir, "a.txt", "ours\n")
-	commit(t, c.Dir, "removed-there.txt", "x\n")
-	head := git(t, c.Dir, "rev-parse", "HEAD")
-	f.upstream("a.txt", "theirs\n")
-	f.upstream("removed-there.txt/now-a-dir", "x\n")
-	f.fetch()
-	// A recorded resolution must not turn the conflict into something else.
-	git(t, f.root, "config", "--global", "rerere.enabled", "true")
-	git(t, f.root, "config", "--global", "rerere.autoUpdate", "true")
-	for range 2 {
-		base, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if err != nil || len(conflicts) != 2 || conflicts[0] != "a.txt" || !strings.HasPrefix(conflicts[1], "removed-there.txt") {
-			t.Fatalf("conflicts=%q, %v", conflicts, err)
-		}
-		if want := git(t, f.owner.Dir, "rev-parse", "origin/main"); base != want {
-			t.Errorf("base %q, want %s", base, want)
-		}
-		wantNoMerge(t, c)
-	}
-	if got := git(t, c.Dir, "rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD moved from %s to %s", head, got)
-	}
-}
-
-func TestSyncBaseReusedResolutionIsStillConflict(t *testing.T) {
-	f := newFixture(t)
-	git(t, f.root, "config", "--global", "rerere.enabled", "true")
-	git(t, f.root, "config", "--global", "rerere.autoUpdate", "true")
-	c := f.clone()
-	commit(t, c.Dir, "a.txt", "ours\n")
-	f.upstream("a.txt", "theirs\n")
-	f.fetch()
-	if _, conflicts, err := c.SyncBase(t.Context(), f.owner, "main"); conflicts == nil || err != nil {
-		t.Fatal(conflicts, err)
-	}
-	// The builder resolves it, then throws the merge away.
-	cmd := exec.Command("git", "merge", "refs/factory/base")
-	cmd.Dir = c.Dir
-	if cmd.Run() == nil {
-		t.Fatal("expected a conflict")
-	}
-	commit(t, c.Dir, "a.txt", "both\n")
-	git(t, c.Dir, "reset", "--quiet", "--hard", "HEAD^")
-
-	_, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-	if !slices.Equal(conflicts, []string{"a.txt"}) || err != nil {
-		t.Fatalf("conflicts=%q, %v", conflicts, err)
-	}
-	wantNoMerge(t, c)
-}
-
-func TestSyncBaseFailure(t *testing.T) {
-	setup := func(t *testing.T) (*fixture, *Clone) {
-		f := newFixture(t)
-		c := f.clone()
-		commit(t, c.Dir, "b.txt", "b\n")
-		f.upstream("a.txt", "a\n")
-		f.fetch()
-		return f, c
-	}
-	t.Run("hook refuses", func(t *testing.T) {
-		f, c := setup(t)
-		hooks := filepath.Join(f.root, "hooks")
-		git(t, f.root, "config", "--global", "core.hooksPath", hooks)
-		writeScript(t, filepath.Join(hooks, "pre-merge-commit"), "echo not today >&2; exit 1\n")
-		_, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if conflicts != nil || err == nil || !strings.Contains(err.Error(), "not today") {
-			t.Errorf("conflicts=%v, %v", conflicts, err)
-		}
-		wantNoMerge(t, c)
-	})
-	t.Run("untracked file in the way", func(t *testing.T) {
-		f, c := setup(t)
-		writeFile(t, filepath.Join(c.Dir, "a.txt"), "mine\n")
-		_, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if conflicts != nil || err == nil {
-			t.Errorf("conflicts=%v, %v", conflicts, err)
-		}
-		if got := readFile(t, filepath.Join(c.Dir, "a.txt")); got != "mine\n" {
-			t.Errorf("untracked file is now %q", got)
-		}
-	})
-	t.Run("uncommitted changes are kept", func(t *testing.T) {
-		f, c := setup(t)
-		writeFile(t, filepath.Join(c.Dir, "b.txt"), "edited\n")
-		_, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if conflicts != nil || err == nil || !strings.Contains(err.Error(), "b.txt") {
-			t.Errorf("conflicts=%v, %v", conflicts, err)
-		}
-		if got := readFile(t, filepath.Join(c.Dir, "b.txt")); got != "edited\n" {
-			t.Errorf("b.txt is now %q", got)
-		}
-	})
-	t.Run("merge left in progress", func(t *testing.T) {
-		f, c := setup(t)
-		git(t, c.Dir, "fetch", "--quiet", f.origin, "main")
-		git(t, c.Dir, "merge", "--quiet", "--no-ff", "--no-commit", "--strategy=ours", "FETCH_HEAD")
-		_, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if conflicts != nil || err == nil {
-			t.Errorf("conflicts=%v, %v", conflicts, err)
-		}
-		wantNoMerge(t, c)
-	})
-	t.Run("cancelled", func(t *testing.T) {
-		f, c := setup(t)
-		started := filepath.Join(f.root, "started")
-		signer := filepath.Join(f.root, "signer")
-		writeScript(t, signer, "echo $$ >'"+started+"'; exec sleep 60\n")
-		git(t, f.root, "config", "--global", "commit.gpgSign", "true")
-		git(t, f.root, "config", "--global", "gpg.program", signer)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go func() {
-			for ctx.Err() == nil {
-				if _, err := os.Stat(started); err == nil {
-					cancel()
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-		}()
-		_, conflicts, err := c.SyncBase(ctx, f.owner, "main")
-		if conflicts != nil || !errors.Is(err, context.Canceled) || errors.Is(err, proc.ErrTimeout) {
-			t.Errorf("conflicts=%v, %v", conflicts, err)
-		}
-		wantNoMerge(t, c)
-	})
-}
-
-func TestTreeState(t *testing.T) {
-	f := newFixture(t)
-	f.upstream(".gitignore", "*.cache\n")
-	f.fetch()
-	c := f.clone()
-	ctx := t.Context()
-	// A builder's own settings must not hide anything.
-	git(t, c.Dir, "config", "status.showUntrackedFiles", "no")
-	check := func(dirty, tracked string) {
-		t.Helper()
-		if got, err := c.Dirty(ctx); err != nil || got != dirty {
-			t.Errorf("Dirty %q, %v; want %q", got, err, dirty)
-		}
-		if got, err := c.TrackedChanges(ctx); err != nil || got != tracked {
-			t.Errorf("TrackedChanges %q, %v; want %q", got, err, tracked)
-		}
-	}
-	writeFile(t, filepath.Join(c.Dir, "x.cache"), "")
-	check("", "")
-
-	writeFile(t, filepath.Join(c.Dir, "coverage.out"), "")
-	writeFile(t, filepath.Join(c.Dir, "out", "deep", "file"), "")
-	git(t, c.Dir, "init", "--quiet", filepath.Join(c.Dir, "nested"))
-	writeFile(t, filepath.Join(c.Dir, "nested", "file"), "")
-	check("?? coverage.out\n?? nested/\n?? out/", "")
-
-	if err := c.CleanUntracked(ctx); err != nil {
-		t.Fatal(err)
-	}
-	check("", "")
-	if _, err := os.Stat(filepath.Join(c.Dir, "x.cache")); err != nil {
-		t.Errorf("ignored file: %v", err)
-	}
-
-	writeFile(t, filepath.Join(c.Dir, "Taskfile.yml"), "edited\n")
-	check(" M Taskfile.yml", " M Taskfile.yml")
-	if err := c.CleanUntracked(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, filepath.Join(c.Dir, "Taskfile.yml")); got != "edited\n" {
-		t.Errorf("CleanUntracked changed a tracked file to %q", got)
-	}
-	git(t, c.Dir, "add", "Taskfile.yml")
-	check("M  Taskfile.yml", "M  Taskfile.yml")
-}
-
-// Clone commands discard files, so they must never act on a repository
-// that merely contains the clone's directory.
 func TestCloneNeverUsesEnclosingRepo(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(f.owner.Dir, "jobs", "1")
 	writeFile(t, filepath.Join(dir, "keep"), "x")
-	if err := (&Clone{Dir: dir}).CleanUntracked(t.Context()); err == nil {
-		t.Error("no error")
+	if head, err := (&Clone{Dir: dir}).Head(t.Context()); !errors.Is(err, ErrClone) {
+		t.Errorf("clone: %q, %v", head, err)
 	}
-	readFile(t, filepath.Join(dir, "keep"))
+	if head, err := (&Checkout{Dir: dir}).Head(t.Context()); err == nil || errors.Is(err, ErrClone) {
+		t.Errorf("checkout: %q, %v", head, err)
+	}
 }
 
 func TestBranchOfDetachedHead(t *testing.T) {
@@ -757,84 +553,17 @@ func TestBranchOfDetachedHead(t *testing.T) {
 	}
 }
 
-func TestChangedPathsSeesRenameSource(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	git(t, f.root, "config", "--global", "diff.renames", "copies")
-	base := git(t, c.Dir, "rev-parse", "HEAD")
-	if paths, err := c.ChangedPaths(t.Context(), base); err != nil || len(paths) != 0 {
-		t.Errorf("nothing changed, got %q, %v", paths, err)
-	}
-	git(t, c.Dir, "mv", "Taskfile.yml", "Moved.yml")
-	git(t, c.Dir, "commit", "--quiet", "-m", "rename")
-	odd := []string{"with space.txt", "new\nline.txt", "ünï\"code\t.txt"}
-	for _, name := range odd {
-		commit(t, c.Dir, name, "x\n")
-	}
-	f.upstream("theirs.txt", "not ours\n")
-	f.fetch()
-	base, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-	if conflicts != nil || err != nil {
-		t.Fatal(conflicts, err)
-	}
-
-	paths, err := c.ChangedPaths(t.Context(), base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := append([]string{"Moved.yml", "Taskfile.yml"}, odd...)
-	slices.Sort(want)
-	slices.Sort(paths)
-	if !slices.Equal(paths, want) {
-		t.Errorf("got %q, want %q", paths, want)
-	}
-}
-
-func TestDiff(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	base := git(t, c.Dir, "rev-parse", "HEAD")
-	git(t, f.root, "config", "--global", "color.ui", "always")
-	git(t, f.root, "config", "--global", "diff.external", "false")
-	t.Setenv("GIT_EXTERNAL_DIFF", "false")
-	git(t, c.Dir, "mv", "Taskfile.yml", "Moved.yml")
-	git(t, c.Dir, "commit", "--quiet", "-m", "rename")
-	commit(t, c.Dir, "-a*.txt", "starred\n")
-	commit(t, c.Dir, "-ab.txt", "plain\n")
-
-	all, err := c.Diff(t.Context(), base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"deleted file mode", "+++ b/Moved.yml\n", "\n-version: 3\n", "\n+version: 3\n", "\n+starred\n", "\n+plain\n"} {
-		if !strings.Contains(all, want) {
-			t.Errorf("no %q in:\n%s", want, all)
-		}
-	}
-	some, err := c.Diff(t.Context(), base, "-a*.txt", "Taskfile.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(some, "+starred\n") || !strings.Contains(some, "-version: 3\n") ||
-		strings.Contains(some, "plain") || strings.Contains(some, "Moved.yml") {
-		t.Errorf("got:\n%s", some)
-	}
-	if ahead, err := c.CommitsAhead(t.Context()); err != nil || ahead != 3 {
-		t.Errorf("%d commits ahead, %v", ahead, err)
-	}
-}
-
 func TestPushNeverForces(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
 	// Configuration that forces a push must not matter.
 	git(t, f.owner.Dir, "config", "remote.origin.push", "+refs/factory/jobs/*:refs/heads/*")
 	commit(t, c.Dir, "a.txt", "a\n")
-	if err := f.owner.Push(t.Context(), c, job); err != nil {
+	if err := f.push(c); err != nil {
 		t.Fatal(err)
 	}
 	commit(t, c.Dir, "a.txt", "more\n")
-	if err := f.owner.Push(t.Context(), c, job); err != nil {
+	if err := f.push(c); err != nil {
 		t.Fatalf("fast-forward: %v", err)
 	}
 
@@ -845,7 +574,7 @@ func TestPushNeverForces(t *testing.T) {
 	remote := git(t, f.origin, "rev-parse", job)
 	wantRefused := func(what string) {
 		t.Helper()
-		if err := f.owner.Push(t.Context(), c, job); err == nil || !strings.Contains(err.Error(), "git push") {
+		if err := f.push(c); err == nil || !strings.Contains(err.Error(), "git push") {
 			t.Errorf("%s: %v", what, err)
 		}
 		if got := git(t, f.origin, "rev-parse", job); got != remote {
@@ -901,7 +630,7 @@ func TestPushHooksSeeTheJob(t *testing.T) {
 			git(t, c.Dir, "update-index", "--chmod=+x", "tools/hooks/pre-push")
 			git(t, c.Dir, "commit", "--quiet", "-m", "executable")
 			files, trees := snapshot(t, f.owner.Dir), git(t, f.owner.Dir, "worktree", "list")
-			if err := f.owner.Push(t.Context(), c, job); err != nil {
+			if err := f.push(c); err != nil {
 				t.Fatal(err)
 			}
 			if after := snapshot(t, f.owner.Dir); !maps.Equal(files, after) {
@@ -946,7 +675,7 @@ func TestFailedPushLeavesNothing(t *testing.T) {
 	}
 	t.Run("rejected", func(t *testing.T) {
 		f, c, wantUnchanged := setup(t, "echo not today >&2; exit 1\n")
-		if err := f.owner.Push(t.Context(), c, job); err == nil || !strings.Contains(err.Error(), "not today") {
+		if err := f.push(c); err == nil || !strings.Contains(err.Error(), "not today") {
 			t.Errorf("got %v", err)
 		}
 		wantUnchanged()
@@ -964,7 +693,7 @@ func TestFailedPushLeavesNothing(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 		}()
-		if err := f.owner.Push(ctx, c, job); !errors.Is(err, context.Canceled) {
+		if err := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job); !errors.Is(err, context.Canceled) {
 			t.Errorf("got %v", err)
 		}
 		wantUnchanged()
@@ -974,7 +703,7 @@ func TestFailedPushLeavesNothing(t *testing.T) {
 		old := pushTimeout
 		pushTimeout = time.Second
 		t.Cleanup(func() { pushTimeout = old })
-		if err := f.owner.Push(t.Context(), c, job); !errors.Is(err, proc.ErrTimeout) || !strings.Contains(err.Error(), "git push") {
+		if err := f.push(c); !errors.Is(err, proc.ErrTimeout) || !strings.Contains(err.Error(), "git push") {
 			t.Errorf("got %v", err)
 		}
 		wantUnchanged()
@@ -988,7 +717,7 @@ func TestPushUsesItsOwnTimeout(t *testing.T) {
 	old := gitTimeout
 	gitTimeout = 2 * time.Second
 	t.Cleanup(func() { gitTimeout = old })
-	if err := f.owner.Push(t.Context(), c, job); err != nil {
+	if err := f.push(c); err != nil {
 		t.Error(err)
 	}
 }
@@ -1017,7 +746,7 @@ func TestPushAfterKilledPush(t *testing.T) {
 			tree := c.Dir + pushSuffix
 			git(t, f.owner.Dir, "worktree", "add", "--quiet", "--detach", tree)
 			damage(t, f, tree)
-			if err := f.owner.Push(t.Context(), c, job); err != nil {
+			if err := f.push(c); err != nil {
 				t.Fatal(err)
 			}
 			if after := git(t, f.owner.Dir, "worktree", "list"); after != trees {
@@ -1077,8 +806,9 @@ func TestCloneTakesOwnersIdentity(t *testing.T) {
 	commit(t, c.Dir, "b.txt", "b\n")
 	f.upstream("a.txt", "a\n")
 	f.fetch()
-	if _, conflicts, err := c.SyncBase(t.Context(), f.owner, "main"); conflicts != nil || err != nil {
-		t.Fatal(conflicts, err)
+	v, _ := f.merged(c)
+	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
+		t.Fatal(err)
 	}
 	want(map[string]string{
 		"user.name":                 "New Name",
@@ -1086,7 +816,7 @@ func TestCloneTakesOwnersIdentity(t *testing.T) {
 		"user.signingKey":           "",
 		"gpg.ssh.defaultKeyCommand": "cmd",
 	})
-	merge := git(t, c.Dir, "cat-file", "commit", "HEAD")
+	merge := git(t, v.Dir, "cat-file", "commit", "HEAD")
 	if !strings.Contains(merge, "author New Name <work@example.com>") || !strings.Contains(merge, "fake signature") {
 		t.Errorf("merge commit:\n%s", merge)
 	}
@@ -1096,24 +826,30 @@ func TestRemoveStaleLocks(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
 	commit(t, c.Dir, "b.txt", "b\n")
-	f.upstream("a.txt", "a\n")
-	f.fetch()
-	for _, lock := range []string{"index.lock", "HEAD.lock", "config.lock", "refs/factory/base.lock", "refs/heads/" + job + ".lock"} {
+	for i, lock := range []string{"index.lock", "HEAD.lock", "config.lock", "refs/factory/base.lock", "refs/heads/" + job + ".lock"} {
 		path := filepath.Join(c.Dir, ".git", lock)
 		writeFile(t, path, "")
 		git(t, f.owner.Dir, "config", "user.name", lock) // for config.lock
-		if _, _, err := c.SyncBase(t.Context(), f.owner, "main"); err == nil {
-			t.Errorf("%s: no error, so this test proves nothing", lock)
+		f.upstream("a.txt", lock)
+		f.fetch()
+		v, _ := f.merged(c)
+		head := git(t, v.Dir, "rev-parse", "HEAD")
+		update := func() error {
+			if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
+				return err
+			}
+			return c.FastForward(t.Context(), v, head)
+		}
+		if err := update(); !errors.Is(err, ErrClone) {
+			t.Errorf("%s: err = %v, so this test proves nothing", lock, err)
 		}
 		if err := c.RemoveStaleLocks(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if _, conflicts, err := c.SyncBase(t.Context(), f.owner, "main"); conflicts != nil || err != nil {
-			t.Errorf("%s: conflicts=%v, %v", lock, conflicts, err)
+		if err := update(); err != nil {
+			t.Errorf("%s: %v", lock, err)
 		}
-		git(t, c.Dir, "reset", "--quiet", "--hard", "HEAD^")
-		f.upstream("a.txt", lock)
-		f.fetch()
+		commit(t, c.Dir, "b.txt", strconv.Itoa(i))
 	}
 
 	// Only lock files go, and only from the clone's own repository.
@@ -1132,207 +868,19 @@ func TestRemoveStaleLocks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(f.owner.Dir, ".git"), filepath.Join(impostor, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&Clone{Dir: impostor}).RemoveStaleLocks(t.Context()); err == nil {
-		t.Error("symlinked .git: no error")
+	if err := (&Clone{Dir: impostor}).RemoveStaleLocks(t.Context()); !errors.Is(err, ErrClone) {
+		t.Errorf("symlinked .git: %v", err)
 	}
-	readFile(t, ownerLock)
-}
-
-// The builder controls the clone's repository. None of this may hide what
-// the branch changes.
-func TestChangesCannotBeHidden(t *testing.T) {
-	setup := func(t *testing.T) (f *fixture, c *Clone, base string) {
-		f = newFixture(t)
-		c = f.clone()
-		base = git(t, c.Dir, "rev-parse", "HEAD")
-		commit(t, c.Dir, "Taskfile.yml", "weakened\n")
-		return f, c, base
-	}
-	wantSeen := func(t *testing.T, c *Clone, base string) {
-		t.Helper()
-		paths, err := c.ChangedPaths(t.Context(), base)
-		if err != nil || !slices.Equal(paths, []string{"Taskfile.yml"}) {
-			t.Errorf("changed paths %q, %v", paths, err)
-		}
-		if diff, err := c.Diff(t.Context(), base, "Taskfile.yml"); err != nil || !strings.Contains(diff, "+weakened\n") {
-			t.Errorf("diff %q, %v", diff, err)
-		}
-	}
-	t.Run("replaced tree", func(t *testing.T) {
-		_, c, base := setup(t)
-		git(t, c.Dir, "replace", "HEAD^{tree}", "refs/factory/base^{tree}")
-		wantSeen(t, c, base)
-	})
-	t.Run("moved base", func(t *testing.T) {
-		f, c, _ := setup(t)
-		git(t, c.Dir, "update-ref", "refs/factory/base", "HEAD")
-		base, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if conflicts != nil || err != nil {
-			t.Fatal(conflicts, err)
-		}
-		wantSeen(t, c, base)
-		// Also if that happens only after the merge.
-		git(t, c.Dir, "update-ref", "refs/factory/base", "HEAD")
-		wantSeen(t, c, base)
-	})
-	t.Run("base fetched from elsewhere", func(t *testing.T) {
-		f, c, _ := setup(t)
-		git(t, c.Dir, "update-ref", "refs/remotes/origin/main", "HEAD")
-		common := git(t, f.owner.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-		git(t, c.Dir, "config", "url."+c.Dir+".insteadOf", common)
-		if _, conflicts, err := c.SyncBase(t.Context(), f.owner, "main"); conflicts != nil || err == nil {
-			t.Errorf("conflicts=%v, %v", conflicts, err)
-		}
-	})
-	t.Run("base grafted onto the branch", func(t *testing.T) {
-		_, c, base := setup(t)
-		head := git(t, c.Dir, "rev-parse", "HEAD")
-		writeFile(t, filepath.Join(c.Dir, ".git", "info", "grafts"), head+"\n"+base+" "+head+"\n")
-		if got := git(t, c.Dir, "-c", "advice.graftFileDeprecated=false", "diff", "--name-only", base+"...HEAD"); got != "" {
-			t.Fatalf("the graft hides nothing from a merge base: %q", got)
-		}
-		wantSeen(t, c, base)
-	})
-	t.Run("shallow branch", func(t *testing.T) {
-		_, c, base := setup(t)
-		writeFile(t, filepath.Join(c.Dir, ".git", "shallow"), git(t, c.Dir, "rev-parse", "HEAD")+"\n")
-		wantSeen(t, c, base)
-	})
-	t.Run("graft that makes the base look merged", func(t *testing.T) {
-		f, c, _ := setup(t)
-		f.upstream("theirs.txt", "x\n")
-		f.fetch()
-		git(t, c.Dir, "fetch", "--quiet", f.origin, "main")
-		head := git(t, c.Dir, "rev-parse", "HEAD")
-		writeFile(t, filepath.Join(c.Dir, ".git", "info", "grafts"), head+" "+git(t, c.Dir, "rev-parse", "FETCH_HEAD")+"\n")
-		base, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if conflicts != nil || err != nil {
-			t.Fatal(conflicts, err)
-		}
-		paths, err := c.ChangedPaths(t.Context(), base)
-		if err != nil || !slices.Contains(paths, "Taskfile.yml") {
-			t.Errorf("changed paths %q, %v", paths, err)
-		}
-	})
-	t.Run("base that is not a commit", func(t *testing.T) {
-		_, c, base := setup(t)
-		for _, name := range []string{"", "HEAD", "refs/factory/base", "--cached", base[:12]} {
-			if _, err := c.ChangedPaths(t.Context(), name); err == nil {
-				t.Errorf("ChangedPaths accepts %q", name)
-			}
-			if _, err := c.Diff(t.Context(), name); err == nil {
-				t.Errorf("Diff accepts %q", name)
-			}
-		}
-	})
-}
-
-// A check runs on the files as they are, so a file that git was told not to
-// look at must not pass for what is committed.
-func TestTreeStateSeesHiddenChanges(t *testing.T) {
-	for name, hide := range map[string]func(t *testing.T, dir string){
-		"assume-unchanged": func(t *testing.T, dir string) { git(t, dir, "update-index", "--assume-unchanged", "Taskfile.yml") },
-		"skip-worktree":    func(t *testing.T, dir string) { git(t, dir, "update-index", "--skip-worktree", "Taskfile.yml") },
-		"both": func(t *testing.T, dir string) {
-			git(t, dir, "update-index", "--assume-unchanged", "Taskfile.yml")
-			git(t, dir, "update-index", "--skip-worktree", "Taskfile.yml")
-		},
-		"fsmonitor": func(t *testing.T, dir string) {
-			monitor := filepath.Join(dir, ".git", "monitor")
-			writeScript(t, monitor, "printf 'token\\0'\n")
-			git(t, dir, "config", "core.fsmonitor", monitor)
-			git(t, dir, "update-index", "--fsmonitor")
-			git(t, dir, "status")
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			c := f.clone()
-			hide(t, c.Dir)
-			writeFile(t, filepath.Join(c.Dir, "Taskfile.yml"), "weakened\n")
-			if got := git(t, c.Dir, "status", "--porcelain"); got != "" {
-				t.Fatalf("not hidden from git status: %q", got)
-			}
-			for what, state := range map[string]func(context.Context) (string, error){"Dirty": c.Dirty, "TrackedChanges": c.TrackedChanges} {
-				if got, err := state(t.Context()); err != nil || !strings.Contains(got, "Taskfile.yml") {
-					t.Errorf("%s = %q, %v", what, got, err)
-				}
-			}
-		})
-	}
-}
-
-func TestDirtySeesUnfinishedMerge(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	commit(t, c.Dir, "b.txt", "b\n")
-	git(t, c.Dir, "branch", "other", "HEAD^")
-	git(t, c.Dir, "checkout", "--quiet", "other")
-	commit(t, c.Dir, "a.txt", "a\n")
-	git(t, c.Dir, "checkout", "--quiet", job)
-	git(t, c.Dir, "merge", "--quiet", "--no-ff", "--no-commit", "--strategy=ours", "other")
-	if got := git(t, c.Dir, "status", "--porcelain"); got != "" {
-		t.Fatalf("status %q", got)
-	}
-	if got, err := c.Dirty(t.Context()); err != nil || !strings.Contains(got, "MERGE_HEAD") {
-		t.Errorf("Dirty = %q, %v", got, err)
-	}
-}
-
-func TestRestore(t *testing.T) {
-	f := newFixture(t)
-	f.upstream(".gitignore", "*.cache\n")
-	f.fetch()
-	c := f.clone()
-	commit(t, c.Dir, "a.txt", "ours\n")
-	want := git(t, c.Dir, "rev-parse", "HEAD")
-	restored := func(t *testing.T) {
-		t.Helper()
-		if err := c.Restore(t.Context(), job, want); err != nil {
+	for _, missing := range []string{".git", ".git/refs"} {
+		c := &Clone{Dir: filepath.Join(f.root, "broken")}
+		if err := os.MkdirAll(filepath.Join(c.Dir, filepath.Dir(missing)), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if got := git(t, c.Dir, "rev-parse", "HEAD"); got != want {
-			t.Errorf("HEAD is %s, want %s", got, want)
+		if err := c.RemoveStaleLocks(t.Context()); !errors.Is(err, ErrClone) {
+			t.Errorf("no %s: %v", missing, err)
 		}
-		if branch, err := c.Branch(t.Context()); err != nil || branch != job {
-			t.Errorf("branch %q, %v", branch, err)
-		}
-		if got := readFile(t, filepath.Join(c.Dir, "a.txt")); got != "ours\n" {
-			t.Errorf("a.txt is %q", got)
-		}
-		wantNoMerge(t, c)
 	}
-	t.Run("unchanged", restored)
-	t.Run("what a killed check leaves", func(t *testing.T) {
-		writeFile(t, filepath.Join(c.Dir, "x.cache"), "kept")
-		writeFile(t, filepath.Join(c.Dir, "a.txt"), "edited\n")
-		writeFile(t, filepath.Join(c.Dir, "out", "coverage"), "x")
-		git(t, c.Dir, "add", "a.txt")
-		restored(t)
-		readFile(t, filepath.Join(c.Dir, "x.cache"))
-	})
-	t.Run("commits and another branch", func(t *testing.T) {
-		git(t, c.Dir, "checkout", "--quiet", "-b", "elsewhere")
-		commit(t, c.Dir, "a.txt", "more\n")
-		git(t, c.Dir, "branch", "--force", job, "elsewhere")
-		restored(t)
-	})
-	t.Run("merge in progress", func(t *testing.T) {
-		git(t, c.Dir, "checkout", "--quiet", "-b", "theirs", "HEAD^")
-		commit(t, c.Dir, "a.txt", "theirs\n")
-		git(t, c.Dir, "checkout", "--quiet", job)
-		cmd := exec.Command("git", "merge", "theirs")
-		cmd.Dir = c.Dir
-		if cmd.Run() == nil {
-			t.Fatal("expected a conflict")
-		}
-		restored(t)
-	})
-	t.Run("bad names", func(t *testing.T) {
-		if c.Restore(t.Context(), "-f", want) == nil || c.Restore(t.Context(), job, "HEAD") == nil {
-			t.Error("no error")
-		}
-	})
+	readFile(t, ownerLock)
 }
 
 func TestShowAtReadsThatCommit(t *testing.T) {
@@ -1425,15 +973,15 @@ func TestGitNeverPrompts(t *testing.T) {
 		path, wantKilled := prompt(t, f)
 		git(t, f.root, "config", "--global", "commit.gpgSign", "true")
 		git(t, f.root, "config", "--global", "gpg.program", path)
+		v, base := f.started(c)
 		shortTimeout(t)
 		start := time.Now()
-		_, conflicts, err := c.SyncBase(t.Context(), f.owner, "main")
-		if conflicts != nil {
-			t.Error("reported as a conflict")
+		conflicts, err := v.Merge(t.Context(), base, "Merge branch 'main'")
+		if conflicts != nil || errors.Is(err, ErrClone) {
+			t.Errorf("conflicts %q, %v", conflicts, err)
 		}
 		wantTimeout(t, start, err, "merge")
 		wantKilled()
-		wantNoMerge(t, c)
 	})
 }
 
