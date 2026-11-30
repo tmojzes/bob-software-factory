@@ -14,7 +14,9 @@ type Facts struct {
 	// CostCumulativeOnResume: session_costs of a resumed task includes the earlier runs.
 	CostCumulativeOnResume bool
 	// MaxCostCumulativeOnResume: --max-cost is compared with that cumulative cost.
-	// Established from Bob's code, not observed.
+	// Established from Bob's code, not observed. The comparison is not a hard
+	// cap either: Bob makes it only when a task would take another turn, so a
+	// task can overspend by one turn.
 	MaxCostCumulativeOnResume bool
 	// CostReadable: the final result event carries stats.session_costs.
 	CostReadable bool
@@ -38,7 +40,8 @@ func CurrentFacts() Facts {
 }
 
 // SetFactsForTest replaces the facts for one test and restores the previous
-// ones when the test ends.
+// ones when the test ends. The facts are the same for the whole process, so
+// it is not for tests that call t.Parallel.
 func SetFactsForTest(t testing.TB, f Facts) {
 	t.Helper()
 	mu.Lock()
