@@ -54,7 +54,8 @@ const (
 	specFile  = "spec.md"
 	stuckFile = "stuck.md"
 	cloneDir  = "clone"
-	// pidSuffix is how the PID file of every step ends.
+	// pidSuffix is how the PID file of every step ends. Each lies directly in
+	// the job's directory, never in a directory below it: see killLeftovers.
 	pidSuffix = ".pid"
 )
 
@@ -137,7 +138,12 @@ func (e *Engine) runBob(ctx context.Context, h *job.Handle, r bob.Request, cfg c
 		return bob.Result{}, err
 	}
 	res, err := e.Bob.Run(ctx, r)
-	return res, errors.Join(err, addCost(h, res.Cost))
+	saveErr := addCost(h, res.Cost)
+	if saveErr != nil && isOwnFault(err) {
+		// A cost that is not recorded is not the job's fault.
+		return res, fmt.Errorf("%w (after %v)", saveErr, err)
+	}
+	return res, errors.Join(err, saveErr)
 }
 
 // withinLimits returns r with the limits of one step, or errBudget. share is
@@ -172,7 +178,9 @@ func addCost(h *job.Handle, cost float64) error {
 
 // isOwnFault tells whether a step of Bob's failed for a reason that is the
 // job's own. Anything else, such as a missing key or a full disk, would hit
-// other jobs too. The caller checks for cancellation first.
+// other jobs too. The caller checks for cancellation first, and does not join
+// the error of one attempt with that of another: one own fault among them
+// would hide the rest.
 func isOwnFault(err error) bool {
 	if errors.Is(err, bob.ErrUnavailable) {
 		return false
@@ -221,6 +229,16 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 	return b.String()
 }
 
+// removeStuckFile removes stuck.md. The caller has saved a stage that is not
+// stuck, so that a stuck job always has the file.
+func (e *Engine) removeStuckFile(id int) error {
+	err := os.Remove(e.path(id, stuckFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // specCurrent tells whether spec.md is the spec that was approved. If not,
 // the caller moves the job back to spec-ready.
 func (e *Engine) specCurrent(ctx context.Context, h *job.Handle) (bool, error) {
@@ -261,7 +279,9 @@ func (e *Engine) clonePath(id int) (string, error) {
 	return path, nil
 }
 
-// killLeftovers ends what a killed factory left running for the job.
+// killLeftovers ends what a killed factory left running for the job. It looks
+// for PID files directly in the job's directory, so that is where every step
+// keeps its own. Below it, in the clone, such a file could be anyone's.
 func (e *Engine) killLeftovers(id int) error {
 	entries, err := os.ReadDir(e.Store.Dir(id))
 	if err != nil {

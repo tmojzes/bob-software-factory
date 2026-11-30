@@ -122,7 +122,13 @@ func (e *Engine) draftSpec(ctx context.Context, h *job.Handle, cfg config.Config
 			continue
 		}
 		if err != nil {
-			return "", spec.Spec{}, errors.Join(failed, err)
+			if failed != nil && isOwnFault(err) {
+				err = errors.Join(failed, err)
+			} else if failed != nil {
+				// As text, so that the job is not blamed for err.
+				err = fmt.Errorf("%w (after %v)", err, failed)
+			}
+			return "", spec.Spec{}, err
 		}
 		md := spec.Extract(res.Final)
 		parsed, err := spec.Parse(md)
@@ -145,6 +151,9 @@ func (e *Engine) saveSpec(h *job.Handle, md string, questions int) error {
 	}
 	h.Job.Stage, h.Job.RejectReason = job.SpecReady, ""
 	if err := h.Save(); err != nil {
+		return err
+	}
+	if err := e.removeStuckFile(h.Job.ID); err != nil {
 		return err
 	}
 	e.say("job %d: the spec is ready (open questions: %d): %s", h.Job.ID, questions, path)

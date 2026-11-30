@@ -262,6 +262,89 @@ func TestBobUnavailableRestoresStage(t *testing.T) {
 	})
 }
 
+// breakSaving is a shell script, run in a job's clone, that makes every later
+// Save of the job fail.
+const breakSaving = "mv ../job.json ../job.saved && mkdir ../job.json"
+
+func TestFaultThatIsNotTheJobsHaltsOnRetry(t *testing.T) {
+	// The event log cannot be opened for the second call.
+	breakLog := "rm ../spec-events.jsonl && mkdir ../spec-events.jsonl"
+	for name, first := range map[string]fakebin.Response{
+		"after an invalid reply": {Sh: breakLog, Final: "no", Cost: 0.5},
+		"after a failure":        {Sh: breakLog, NoResult: true, Exit: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.script(first, fakebin.Response{Final: specText("T")})
+			f.add("first")
+			f.add("second")
+			err := f.engine.WriteSpecs(t.Context())
+			if err == nil || isOwnFault(err) {
+				t.Fatalf("err = %v", err)
+			}
+			contains(t, err.Error(), "spec-events.jsonl")
+			if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Queued || !near(f.job(1).Cost, first.Cost) {
+				t.Errorf("jobs = %+v, %+v", f.job(1), f.job(2))
+			}
+			if exists(f.path(1, "stuck.md")) {
+				t.Error("there is a stuck.md")
+			}
+			if n := len(fakebin.Calls(t)); n != 1 {
+				t.Errorf("%d calls, want 1", n)
+			}
+		})
+	}
+}
+
+func TestSaveFailureHaltsBeforeAnotherCall(t *testing.T) {
+	f := newFixture(t)
+	f.script(fakebin.Response{Sh: breakSaving, Stderr: "what Bob said", NoResult: true, Exit: 1}, fakebin.Response{Final: specText("T")})
+	f.add("first")
+	err := f.engine.WriteSpecs(t.Context())
+	if err == nil || isOwnFault(err) {
+		t.Fatalf("err = %v", err)
+	}
+	contains(t, err.Error(), "job.json", "what Bob said")
+	if n := len(fakebin.Calls(t)); n != 1 {
+		t.Errorf("%d calls, want 1: the cost of the first is not recorded", n)
+	}
+	if exists(f.path(1, "stuck.md")) {
+		t.Error("there is a stuck.md")
+	}
+}
+
+func TestSaveFailureKeepsBobsOutage(t *testing.T) {
+	f := newFixture(t)
+	f.script(fakebin.Response{Sh: breakSaving, Stderr: noKey, NoResult: true, Exit: 1})
+	f.add("first")
+	err := f.engine.WriteSpecs(t.Context())
+	if !errors.Is(err, bob.ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	contains(t, err.Error(), "job.json")
+}
+
+func TestSpecReadyRemovesStuckFile(t *testing.T) {
+	f := newFixture(t)
+	f.script(fakebin.Response{Final: specText("T")})
+	f.add("feature")
+	writeFile(t, f.path(1, "stuck.md"), "from before the rework")
+	h := f.acquire(1)
+	h.Release() // so that it cannot be saved
+	if err := f.engine.saveSpec(h, specText("T"), 0); err == nil {
+		t.Fatal("no error")
+	}
+	if !exists(f.path(1, "stuck.md")) {
+		t.Error("stuck.md was removed before the stage was saved")
+	}
+	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.job(1).Stage != job.SpecReady || exists(f.path(1, "stuck.md")) {
+		t.Errorf("job = %+v, stuck.md exists: %v", f.job(1), exists(f.path(1, "stuck.md")))
+	}
+}
+
 func TestSpecCancelled(t *testing.T) {
 	f := newFixture(t)
 	f.script(fakebin.Response{Sh: "touch ../started", Sleep: time.Minute})

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"strings"
 
@@ -50,9 +49,6 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 		return err
 	}
 
-	if err := os.Remove(e.path(id, stuckFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	h.Job.Stage, h.Job.SpecHash = job.Approved, hash
 	h.Job.StuckReason, h.Job.Next = "", ""
 	h.Job.CheckedHead, h.Job.ReviewedHead = "", ""
@@ -60,6 +56,9 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	h.Job.CostBudget = h.Job.Cost + cfg.Limits.JobCost
 	if err := h.Save(); err != nil {
 		return err
+	}
+	if err := e.removeStuckFile(id); err != nil {
+		return fmt.Errorf("job %d is approved, but: %w", id, err)
 	}
 	e.say("job %d: approved", id)
 	return nil

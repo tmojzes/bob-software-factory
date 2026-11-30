@@ -146,6 +146,26 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 	}
 }
 
+func TestApproveKeepsStuckFileUntilSaved(t *testing.T) {
+	f := newFixture(t)
+	j := f.specReady(specText("T"))
+	writeFile(t, f.path(j.ID, "stuck.md"), "stuck")
+	// A hook of the fetch makes saving fail after the job was read.
+	hook := filepath.Join(f.owner, ".git", "hooks", "reference-transaction")
+	file := f.path(j.ID, "job.json")
+	writeFile(t, hook, "#!/bin/sh\n[ -d '"+file+"' ] || { rm '"+file+"' && mkdir '"+file+"'; }\n")
+	if err := os.Chmod(hook, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.upstream("new.txt", "something to fetch")
+	if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), "job.json") {
+		t.Errorf("err = %v", err)
+	}
+	if !exists(f.path(j.ID, "stuck.md")) {
+		t.Error("stuck.md was removed before the stage was saved")
+	}
+}
+
 func TestApproveStuckThatWasNeverApproved(t *testing.T) {
 	f := newFixture(t)
 	j := f.specReady(specText("T"))
