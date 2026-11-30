@@ -1,0 +1,304 @@
+// Package engine moves jobs from one stage to the next. Ordinary code decides
+// what happens; Bob only writes specs, code and reviews.
+package engine
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/tmojzes/bob-software-factory/internal/bob"
+	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/forge"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/proc"
+	"github.com/tmojzes/bob-software-factory/internal/spec"
+)
+
+// Bob runs Bob Shell.
+type Bob interface {
+	Run(context.Context, bob.Request) (bob.Result, error)
+}
+
+// Forge is where pull requests are.
+type Forge interface {
+	Upsert(ctx context.Context, p forge.PR) (string, error)
+	State(ctx context.Context, dir, prURL string) (string, error)
+	Comment(ctx context.Context, dir, prURL, text string) error
+	Feedback(ctx context.Context, dir, prURL string) (string, error)
+	Available(ctx context.Context, host string) error
+}
+
+// Engine works on the jobs of one repo.
+type Engine struct {
+	Store *job.Store
+	Owner gitx.Owner
+	Bob   Bob
+	Forge Forge
+	// Out gets a line for each thing that happens to a job.
+	Out io.Writer
+}
+
+// The files and directories of a job, in its directory.
+const (
+	specFile  = "spec.md"
+	stuckFile = "stuck.md"
+	cloneDir  = "clone"
+	// pidSuffix is how the PID file of every step ends.
+	pidSuffix = ".pid"
+)
+
+// defaultBase is the base branch of a repo whose working copy names none, as
+// in package config.
+const defaultBase = "main"
+
+var (
+	// errBudget means the job has spent all it may.
+	errBudget = errors.New("the job's cost budget is used up")
+	// errNoSpec means Bob's final message is not a spec.
+	errNoSpec = errors.New("the reply is not a valid spec")
+)
+
+func (e *Engine) path(id int, name string) string {
+	return filepath.Join(e.Store.Dir(id), name)
+}
+
+func (e *Engine) say(format string, args ...any) {
+	fmt.Fprintf(e.Out, format+"\n", args...)
+}
+
+// acquire takes the job. The caller defers its Release, which also keeps the
+// handle, and with it the lock, from being garbage collected.
+func (e *Engine) acquire(id int) (*job.Handle, error) {
+	h, err := e.Store.Acquire(id)
+	if err != nil {
+		return nil, fmt.Errorf("job %d: %w", id, err)
+	}
+	return h, nil
+}
+
+// loadConfig fetches the base branch and reads the config on it. The owner's
+// working copy only says which branch that is.
+func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
+	local := filepath.Join(e.Owner.Dir, config.Filename)
+	data, err := os.ReadFile(local)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return config.Config{}, err
+	}
+	var named struct{ Base string }
+	if err := yaml.Unmarshal(data, &named); err != nil {
+		return config.Config{}, fmt.Errorf("%s: %w", local, err)
+	}
+	base := cmp.Or(named.Base, defaultBase)
+
+	if err := e.Owner.Fetch(ctx, base); err != nil {
+		return config.Config{}, err
+	}
+	data, err = e.Owner.Show(ctx, base, config.Filename)
+	if errors.Is(err, gitx.ErrNoFile) {
+		return config.Config{}, fmt.Errorf("origin/%s has no %s: commit and push it to the base branch %s", base, config.Filename, base)
+	}
+	if err != nil {
+		return config.Config{}, err
+	}
+	cfg, err := config.Parse(data)
+	if err != nil {
+		return config.Config{}, fmt.Errorf("%s on origin/%s: %w", config.Filename, base, err)
+	}
+	if cfg.Base != base {
+		return config.Config{}, fmt.Errorf("the base branch is %s according to %s, but %s according to %s on origin/%s: make them agree",
+			base, local, cfg.Base, config.Filename, base)
+	}
+	return cfg, nil
+}
+
+// runBob runs Bob within the limits and adds what it cost to the job, also
+// when Bob failed. A job with nothing left to spend is errBudget, and Bob is
+// not called.
+//
+// It changes the job, so it is not for concurrent use on one handle. To run n
+// calls at once, get all n requests from withinLimits with a share of n
+// first, so that they divide the same snapshot of the budget. Then run Bob on
+// them concurrently, and call addCost from the one goroutine that owns the
+// handle as the results arrive.
+func (e *Engine) runBob(ctx context.Context, h *job.Handle, r bob.Request, cfg config.Config, share int) (bob.Result, error) {
+	r, err := withinLimits(h.Job, r, cfg.Limits, share)
+	if err != nil {
+		return bob.Result{}, err
+	}
+	res, err := e.Bob.Run(ctx, r)
+	return res, errors.Join(err, addCost(h, res.Cost))
+}
+
+// withinLimits returns r with the limits of one step, or errBudget. share is
+// how many calls may run at once; each gets an equal part of what is left of
+// the job's budget.
+func withinLimits(j job.Job, r bob.Request, limits config.Limits, share int) (bob.Request, error) {
+	r.Timeout = limits.StepTimeout
+	r.MaxTurns = limits.StepTurns
+	r.MaxCost = limits.StepCost
+	if !bob.CurrentFacts().CostReadable {
+		return r, nil
+	}
+	budget := j.CostBudget
+	if budget == 0 && (j.Stage == job.Queued || j.Stage == job.Specing) {
+		// Approval sets the budget.
+		budget = limits.JobCost
+	}
+	// Bob takes six decimals, and reads zero as no limit.
+	part := math.Round((budget-j.Cost)/float64(share)*1e6) / 1e6
+	if part <= 0 {
+		return bob.Request{}, fmt.Errorf("%w: %.2f of %.2f", errBudget, j.Cost, budget)
+	}
+	r.MaxCost = min(r.MaxCost, part)
+	return r, nil
+}
+
+// addCost records what a call of Bob cost.
+func addCost(h *job.Handle, cost float64) error {
+	h.Job.Cost += cost
+	return h.Save()
+}
+
+// isOwnFault tells whether a step of Bob's failed for a reason that is the
+// job's own. Anything else, such as a missing key or a full disk, would hit
+// other jobs too. The caller checks for cancellation first.
+func isOwnFault(err error) bool {
+	if errors.Is(err, bob.ErrUnavailable) {
+		return false
+	}
+	for _, own := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, bob.ErrFailed, proc.ErrTimeout, errBudget, errNoSpec} {
+		if errors.Is(err, own) {
+			return true
+		}
+	}
+	return false
+}
+
+// stick makes the job stuck: it tells the owner why and what to do about it
+// in stuck.md, then saves the stage. next is where rework continues.
+func (e *Engine) stick(h *job.Handle, reason string, next job.Stage) error {
+	if err := writeAtomic(e.path(h.Job.ID, stuckFile), e.stuckText(h.Job, reason, next)); err != nil {
+		return err
+	}
+	h.Job.Stage, h.Job.Next, h.Job.StuckReason = job.Stuck, next, reason
+	if err := h.Save(); err != nil {
+		return err
+	}
+	first, _, _ := strings.Cut(reason, "\n")
+	e.say("job %d: stuck: %s", h.Job.ID, first)
+	return nil
+}
+
+func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
+	// What continues the job once it has been reworked or approved.
+	proceed := "factory run"
+	if next == job.Queued {
+		proceed = "factory spec"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Job %d is stuck: %s\n\nStage: %s\n\n## Why\n\n%s\n\n", j.ID, job.Title(j.Feature), j.Stage, strings.TrimSpace(reason))
+	fmt.Fprintf(&b, "## What you can do\n\n")
+	fmt.Fprintf(&b, "- See the job's files, which are in %s: `factory show %d`\n", e.Store.Dir(j.ID), j.ID)
+	fmt.Fprintf(&b, "- Try again from stage %s: `factory rework %d`, then `%s`\n", next, j.ID, proceed)
+	if next == job.Building {
+		fmt.Fprintf(&b, "- Try again and tell the builder what to do: `factory rework %d \"<note>\"`, then `%s`\n", j.ID, proceed)
+	}
+	if j.SpecHash != "" {
+		fmt.Fprintf(&b, "- Change the spec: edit %s, then `factory approve %d`, then `factory run`\n", e.path(j.ID, specFile), j.ID)
+	}
+	fmt.Fprintf(&b, "- Give up on the job: `factory drop %d`\n", j.ID)
+	return b.String()
+}
+
+// specCurrent tells whether spec.md is the spec that was approved. If not,
+// the caller moves the job back to spec-ready.
+func (e *Engine) specCurrent(ctx context.Context, h *job.Handle) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	data, err := os.ReadFile(e.path(h.Job.ID, specFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := spec.Parse(string(data)); err != nil {
+		return false, nil
+	}
+	return spec.Hash(data) == h.Job.SpecHash, nil
+}
+
+// clonePath is the job's clone. It is an error if that is not a place in the
+// job's directory, since it gets removed.
+func (e *Engine) clonePath(id int) (string, error) {
+	path := e.path(id, cloneDir)
+	real, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dir, err := filepath.EvalSymlinks(e.Store.Dir(id))
+	if err != nil {
+		return "", err
+	}
+	if real != filepath.Join(dir, cloneDir) {
+		return "", fmt.Errorf("%s is a link to %s; remove the link", path, real)
+	}
+	return path, nil
+}
+
+// killLeftovers ends what a killed factory left running for the job.
+func (e *Engine) killLeftovers(id int) error {
+	entries, err := os.ReadDir(e.Store.Dir(id))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), pidSuffix) {
+			continue
+		}
+		if err := proc.KillStale(e.path(id, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeAtomic replaces a file of a job, readable by the owner only. The
+// rename becomes durable with the job's next Save, which syncs the directory.
+func writeAtomic(path, content string) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+	}()
+	if _, err := tmp.WriteString(content); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

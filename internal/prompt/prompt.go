@@ -58,29 +58,36 @@ func render(name string, data any) string {
 
 // Spec asks Bob to fill in tmpl for feature. rejectReason and parseError
 // are empty on a first attempt; they carry the owner's reason for rejecting
-// the last spec, or why the last reply did not parse.
-func Spec(feature, tmpl, rejectReason, parseError string) string {
-	return render("spec.tmpl", struct{ Feature, Template, Reject, ParseError string }{
-		feature, tmpl, rejectReason, parseError,
+// the last spec, or why the last reply did not parse. protected is the
+// repository's configured list, so that Bob can name the paths a job must
+// change.
+func Spec(feature, tmpl, rejectReason, parseError string, protected []string) string {
+	return render("spec.tmpl", struct{ Feature, Template, Reject, ParseError, Protected string }{
+		feature, tmpl, rejectReason, parseError, lines(protected),
 	})
 }
 
 // Build asks Bob to implement specMD on the branch that is checked out.
-func Build(specMD string) string {
-	return render("build.tmpl", struct{ Spec string }{specMD})
+// protected is the repository's configured list.
+func Build(specMD string, protected []string) string {
+	return render("build.tmpl", struct{ Spec, Protected string }{specMD, lines(protected)})
 }
 
 // Rebuild asks the builder for another pass. findings holds the reviewers'
 // messages and notes anything else to fix, such as a merge conflict, failed
 // checks or review comments. resumed says whether Bob continues the task that
 // made the earlier work. If not, the prompt tells it to read that work first.
-func Rebuild(specMD, findings string, notes []string, resumed bool) string {
+// protected is the repository's configured list.
+func Rebuild(specMD, findings string, notes []string, resumed bool, protected []string) string {
 	return render("rebuild.tmpl", struct {
 		Spec, Findings string
 		Notes          []string
 		Resumed        bool
-	}{specMD, findings, notes, resumed})
+		Protected      string
+	}{specMD, findings, notes, resumed, lines(protected)})
 }
+
+func lines(list []string) string { return strings.Join(list, "\n") }
 
 // Review asks reviewer r to judge a change. A diff beyond maxDiff bytes is cut
 // at a line, and the prompt says so.

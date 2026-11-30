@@ -57,6 +57,10 @@ type task struct {
 
 const exitFake = 99
 
+// unmatchedFile is where calls that no rule matches are recorded, for the
+// test that scripted the fake.
+const unmatchedFile = "unmatched"
+
 func main() {
 	code, err := run()
 	if err != nil {
@@ -200,6 +204,9 @@ func begin(state string, rules []rule, c call, resume string) (plan, error) {
 		}
 	}
 	if index < 0 {
+		if err := appendJSON(filepath.Join(state, unmatchedFile), firstLine(c.Prompt)); err != nil {
+			return plan{}, err
+		}
 		return plan{}, fmt.Errorf("no rule matches the prompt %q", firstLine(c.Prompt))
 	}
 	responses := rules[index].Responses

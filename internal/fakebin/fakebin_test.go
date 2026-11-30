@@ -170,16 +170,52 @@ func evalDir(t testing.TB, dir string) string {
 	return d
 }
 
+// recorder is a testing.TB that keeps the errors instead of failing.
+type recorder struct {
+	testing.TB
+	errors []string
+}
+
+func (r *recorder) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
 func TestFakeBobFailsWithoutMatchingRule(t *testing.T) {
 	Build(t)
-	Script(t, []Rule{{Match: "ROLE: a"}})
-	run := runBob(t, t.TempDir(), "ROLE: nobody")
-	if run.exit != 99 || !strings.Contains(run.stderr, "no rule matches") || len(run.events) != 0 {
-		t.Errorf("exit %d, stderr %q, events %v", run.exit, run.stderr, run.events)
+	var rec *recorder
+	t.Run("the test that scripts the fake", func(t *testing.T) {
+		rec = &recorder{TB: t}
+		Script(rec, []Rule{{Match: "ROLE: a"}})
+		run := runBob(t, t.TempDir(), "ROLE: nobody\nsecond line")
+		if run.exit != 99 || !strings.Contains(run.stderr, "no rule matches") || len(run.events) != 0 {
+			t.Errorf("exit %d, stderr %q, events %v", run.exit, run.stderr, run.events)
+		}
+		// The call is still recorded, so a test can see what was asked.
+		if calls := Calls(t); len(calls) != 1 || calls[0].Prompt != "ROLE: nobody\nsecond line" {
+			t.Errorf("calls = %+v", calls)
+		}
+		// A test may script the fake again; the first script still counts.
+		Script(rec, []Rule{{Match: ""}})
+		runBob(t, t.TempDir(), "ROLE: a")
+	})
+	// A test that expects Bob to fail must not pass because of this call.
+	if len(rec.errors) != 1 || !strings.Contains(rec.errors[0], "ROLE: nobody") {
+		t.Errorf("errors of the test = %q", rec.errors)
 	}
-	// The call is still recorded, so a test can see what was asked.
-	if calls := Calls(t); len(calls) != 1 || calls[0].Prompt != "ROLE: nobody" {
-		t.Errorf("calls = %+v", calls)
+}
+
+func TestScriptAcceptsMatchingCalls(t *testing.T) {
+	Build(t)
+	var rec *recorder
+	t.Run("the test that scripts the fakes", func(t *testing.T) {
+		rec = &recorder{TB: t}
+		Script(rec, []Rule{{Match: "ROLE: a", Responses: []Response{{Exit: 1}}}})
+		GHScript(rec, []GHRule{{Match: "pr", Responses: []GHResponse{{Exit: 1}}}})
+		runBob(t, t.TempDir(), "ROLE: a")
+		runGH(t, t.TempDir(), "", factoryEnvironment, "pr", "list")
+	})
+	if len(rec.errors) != 0 {
+		t.Errorf("errors of the test = %q", rec.errors)
 	}
 }
 

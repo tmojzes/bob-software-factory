@@ -1,5 +1,5 @@
 // Package fakebin builds the fake programs that tests put on PATH in place of
-// the real bob (and, later, gh), and scripts what they answer.
+// the real bob and gh, and scripts what they answer.
 //
 // A test calls Build, then Script. Both use t.Setenv, so they cannot be used
 // in a test that calls t.Parallel, or in its subtests.
@@ -25,10 +25,15 @@ const (
 	envState  = "FAKEBIN_STATE"
 )
 
+// unmatchedFile is where a fake records, in its state directory, the calls
+// that no rule matched. It must match the constant in both main.go files.
+const unmatchedFile = "unmatched"
+
 // Rule answers the calls whose prompt contains Match. Its Responses are
 // handed out in order, one per call, and the last one repeats. The first rule
 // that matches wins, and a call that no rule matches fails with exit status
-// 99. A rule without responses answers with an empty success.
+// 99 and makes the test that scripted the fake fail. A rule without responses
+// answers with an empty success.
 type Rule struct {
 	Match     string
 	Responses []Response
@@ -230,8 +235,25 @@ func Script(t testing.TB, rules []Rule) {
 	if err := os.WriteFile(script, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	state := t.TempDir()
 	t.Setenv(envScript, script)
-	t.Setenv(envState, t.TempDir())
+	t.Setenv(envState, state)
+	reportUnmatched(t, "bob", state)
+}
+
+// reportUnmatched makes t fail at its end if the fake recorded a call that no
+// rule matched: to its caller that looks like any failure of the program, so
+// a test that expects one would pass by accident.
+func reportUnmatched(t testing.TB, tool, state string) {
+	t.Helper()
+	t.Cleanup(func() {
+		b, err := os.ReadFile(filepath.Join(state, unmatchedFile))
+		if err == nil {
+			t.Errorf("no rule of the fake %s matches:\n%s", tool, b)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("fake %s: %v", tool, err)
+		}
+	})
 }
 
 // Calls returns the calls the fake bob has received in t, in the order it

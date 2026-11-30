@@ -1,0 +1,314 @@
+package engine
+
+import (
+	"bytes"
+	"encoding/json"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/tmojzes/bob-software-factory/internal/bob"
+	"github.com/tmojzes/bob-software-factory/internal/fakebin"
+	"github.com/tmojzes/bob-software-factory/internal/forge"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+)
+
+func TestMain(m *testing.M) {
+	code := fakebin.Run(m)
+	os.RemoveAll(template.dir)
+	os.Exit(code)
+}
+
+// template is the repositories of a fixture, to copy for each test, since
+// making them takes many git commands.
+var template struct {
+	once sync.Once
+	dir  string
+}
+
+const testConfig = `base: main
+checks: ["true"]
+protected: [Taskfile.yml]
+limits: { rounds: 3, step-timeout: 30s, step-cost: 5, step-turns: 77, job-cost: 20 }
+`
+
+// fixture is a bare origin, the owner's checkout of it, another developer's
+// checkout to change the origin with, a store, and an engine on top that uses
+// the fake bob and the fake gh. Both fakes refuse every call until the test
+// scripts them.
+type fixture struct {
+	t                    *testing.T
+	origin, owner, other string
+	store                *job.Store
+	engine               *Engine
+	out                  *bytes.Buffer
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	// Before hermetic, so that the Go build cache is where it always is.
+	fakebin.Build(t)
+	fakebin.Script(t, nil)
+	fakebin.GHScript(t, nil)
+	hermetic(t)
+
+	template.once.Do(func() {
+		dir, err := os.MkdirTemp("", "engine-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		template.dir = dir
+		f := fixtureAt(t, dir)
+		git(t, dir, "init", "--quiet", "--bare", f.origin)
+		git(t, dir, "clone", "--quiet", f.origin, f.other)
+		f.upstream(".factory.yml", testConfig)
+		git(t, dir, "clone", "--quiet", f.origin, f.owner)
+	})
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(template.dir)); err != nil {
+		t.Fatal(err)
+	}
+	f := fixtureAt(t, root)
+	for _, dir := range []string{f.owner, f.other} {
+		config := filepath.Join(dir, ".git", "config")
+		writeFile(t, config, strings.ReplaceAll(readFile(t, config), template.dir, root))
+	}
+
+	store, err := job.Open(filepath.Join(root, "state"), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store = store
+	f.out = &bytes.Buffer{}
+	f.engine = &Engine{Store: store, Owner: gitx.Owner{Dir: f.owner}, Bob: bob.Runner{}, Forge: forge.GH{}, Out: f.out}
+	return f
+}
+
+func fixtureAt(t *testing.T, root string) *fixture {
+	return &fixture{
+		t:      t,
+		origin: filepath.Join(root, "origin.git"),
+		owner:  filepath.Join(root, "owner"),
+		other:  filepath.Join(root, "other"),
+	}
+}
+
+// hermetic keeps the developer's git configuration out of the test.
+func hermetic(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	global := filepath.Join(home, "global.gitconfig")
+	system := filepath.Join(home, "system.gitconfig")
+	writeFile(t, global, "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n\ttemplateDir =\n")
+	writeFile(t, system, "")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_SYSTEM", system)
+	for _, name := range []string{
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_ASKPASS",
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+	} {
+		t.Setenv(name, "") // restores the variable after the test
+		os.Unsetenv(name)
+	}
+}
+
+// upstream commits a file to the origin's main branch.
+func (f *fixture) upstream(path, content string) {
+	f.t.Helper()
+	writeFile(f.t, filepath.Join(f.other, path), content)
+	git(f.t, f.other, "add", "--", path)
+	git(f.t, f.other, "commit", "--quiet", "-m", "change "+path)
+	git(f.t, f.other, "push", "--quiet", "origin", "HEAD:main")
+}
+
+// script makes the fake bob answer spec-writer calls in order.
+func (f *fixture) script(responses ...fakebin.Response) {
+	f.t.Helper()
+	fakebin.Script(f.t, []fakebin.Rule{{Match: "ROLE: spec-writer", Responses: responses}})
+}
+
+func (f *fixture) add(feature string) job.Job {
+	f.t.Helper()
+	j, err := f.store.Add(feature)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return j
+}
+
+func (f *fixture) job(id int) job.Job {
+	f.t.Helper()
+	j, err := f.store.Get(id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return j
+}
+
+// change edits a job as another step would have left it.
+func (f *fixture) change(id int, edit func(j *job.Job)) {
+	f.t.Helper()
+	h := f.acquire(id)
+	defer h.Release()
+	edit(&h.Job)
+	if err := h.Save(); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// acquire returns the job's handle, released at the end of the test at latest.
+func (f *fixture) acquire(id int) *job.Handle {
+	f.t.Helper()
+	h, err := f.store.Acquire(id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(h.Release)
+	return h
+}
+
+// path is a path in the job's directory.
+func (f *fixture) path(id int, name string) string {
+	return filepath.Join(f.store.Dir(id), name)
+}
+
+// specReady adds a job with the spec, as if Bob had written it.
+func (f *fixture) specReady(spec string) job.Job {
+	f.t.Helper()
+	j := f.add("retry downloads")
+	writeFile(f.t, f.path(j.ID, "spec.md"), spec)
+	f.change(j.ID, func(j *job.Job) { j.Stage = job.SpecReady })
+	return f.job(j.ID)
+}
+
+// orphan starts a process group and records it in a PID file of the job, as a
+// factory that was killed leaves one behind. ended waits for it to end.
+func (f *fixture) orphan(id int, pidFile string) (ended func() bool) {
+	f.t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	before := time.Now()
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(done)
+	}()
+	f.t.Cleanup(func() {
+		cmd.Process.Kill()
+		<-done
+	})
+	record, err := json.Marshal(map[string]any{"pgid": cmd.Process.Pid, "startedAfter": before, "startedBefore": time.Now()})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	writeFile(f.t, f.path(id, pidFile), string(record))
+	return func() bool {
+		select {
+		case <-done:
+			return true
+		case <-time.After(5 * time.Second):
+			return false
+		}
+	}
+}
+
+// specText is a valid spec without open questions.
+func specText(title string) string {
+	return "# " + title + `
+
+## Goal
+Downloads are retried.
+
+## Out of scope
+- none
+
+## Acceptance criteria
+1. A failed download is retried.
+
+## Proof
+1. go test ./... -run TestRetry
+
+## Unproven cloud behaviour
+- none
+
+## Protected paths
+- none
+
+## Open questions
+- none
+`
+}
+
+// withQuestion is a spec whose open question has no answer.
+func withQuestion(title string) string {
+	return strings.Replace(specText(title), "## Open questions\n- none", "## Open questions\n- Q: How often?\n  A:", 1)
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+// arg is the value of a flag in a call of the fake bob, or "".
+func arg(c fakebin.Call, name string) string {
+	i := slices.Index(c.Args, name)
+	if i < 0 || i+1 >= len(c.Args) {
+		return ""
+	}
+	return c.Args[i+1]
+}
+
+// contains fails the test for each want that is not in text.
+func contains(t *testing.T, text string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			t.Errorf("no %q in:\n%s", w, text)
+		}
+	}
+}

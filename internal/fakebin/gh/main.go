@@ -60,6 +60,10 @@ var factoryEnv = map[string]string{
 
 const exitFake = 99
 
+// unmatchedFile is where calls that no rule matches are recorded, for the
+// test that scripted the fake.
+const unmatchedFile = "unmatched"
+
 func main() {
 	code, err := run()
 	if err != nil {
@@ -175,6 +179,9 @@ func begin(state string, rules []rule, c call) (response, error) {
 			return response{}, err
 		}
 		return responses[min(n, len(responses)-1)], nil
+	}
+	if err := appendJSON(filepath.Join(state, unmatchedFile), joined); err != nil {
+		return response{}, err
 	}
 	return response{}, fmt.Errorf("no rule matches the call %q", joined)
 }

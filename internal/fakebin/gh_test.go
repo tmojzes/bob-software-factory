@@ -126,10 +126,6 @@ func TestFakeGHFailsLoudly(t *testing.T) {
 	GHScript(t, []GHRule{{Match: "pr list", Responses: []GHResponse{{Stdout: "fine"}}}})
 	dir := t.TempDir()
 
-	got := runGH(t, dir, "", factoryEnvironment, "pr", "merge", "1")
-	if got.exit != 99 || !strings.Contains(got.stderr, "no rule matches") || !strings.Contains(got.stderr, "pr merge 1") {
-		t.Errorf("unknown call = %+v", got)
-	}
 	// Each promise the factory makes about the environment is enforced.
 	for _, missing := range []string{"GH_HOST", "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER", "NO_COLOR"} {
 		var env []string
@@ -154,6 +150,22 @@ func TestFakeGHFailsLoudly(t *testing.T) {
 	}
 	if got := runGH(t, dir, "", factoryEnvironment, "pr", "list"); got.exit != 0 || got.stdout != "fine" {
 		t.Errorf("good call = %+v", got)
+	}
+}
+
+func TestFakeGHFailsWithoutMatchingRule(t *testing.T) {
+	Build(t)
+	var rec *recorder
+	t.Run("the test that scripts the fake", func(t *testing.T) {
+		rec = &recorder{TB: t}
+		GHScript(rec, []GHRule{{Match: "pr list"}})
+		got := runGH(t, t.TempDir(), "", factoryEnvironment, "pr", "merge", "1")
+		if got.exit != 99 || !strings.Contains(got.stderr, "no rule matches") || !strings.Contains(got.stderr, "pr merge 1") {
+			t.Errorf("unknown call = %+v", got)
+		}
+	})
+	if len(rec.errors) != 1 || !strings.Contains(rec.errors[0], "pr merge 1") {
+		t.Errorf("errors of the test = %q", rec.errors)
 	}
 }
 

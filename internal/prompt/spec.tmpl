@@ -21,12 +21,14 @@ Your previous reply could not be parsed. Fix this and reply again:
 The spec template:
 {{fence .Template}}
 
+{{template "protected-paths" .Protected}}
+
 How to fill it in:
 - Read the repository first, so that you ask the owner only what the code cannot tell you.
 - Replace every guidance line, which is every line in the template wrapped in angle brackets, the title after `# `, and every placeholder such as `<criterion>` and `<proof>`, with real content. No guidance line or placeholder may remain. Goal and Out of scope take prose. Every other section holds only list items, so delete its guidance line instead of rewriting it as prose. Keep the headings, their names and their order exactly. Where nothing applies, leave `- none`; where you list items, delete the `- none` line.
 - Write the Goal in one or two sentences, and say in Out of scope what the work must not change.
 - Make every acceptance criterion one statement that a test or check can show to be true. Give every criterion a named test or check as proof, in the same order: the test function to add or the command to run, such as `go test ./internal/x -run TestName`. A proof such as "works as expected" is not one.
-- Name each protected path the work must change, one per line as `- path: reason`, in Protected paths. Paths that configure the factory, its checks, linters or CI are protected, and the work may change one only if you name it there. If the work changes no protected path, write `- none`.
+- Name each protected path the work must change, one per line as `- path: reason`, in Protected paths. The work may change a protected path, as described above, only if you name it there: an exact path, or a directory ending in `/`, and never a pattern. If the work changes no protected path, write `- none`.
 - List in Unproven cloud behaviour all cloud or external behaviour the repo's tests cannot prove, such as what only a real remote service does, so that the owner can confirm each one. Do not claim a fake proves it.
 - If the feature leaves open something that would change what gets built, ask in Open questions as `- Q: question` with an empty indented `A:` line, instead of guessing. Never answer your own question.
 - Do not write code and do not describe the design beyond what a criterion needs.

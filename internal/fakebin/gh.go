@@ -18,8 +18,8 @@ const (
 // GHRule answers the calls of the fake gh whose arguments, joined by single
 // spaces, contain Match. Its Responses are handed out in order, one per call,
 // and the last one repeats. The first rule that matches wins, and a call that
-// no rule matches fails with exit status 99. A rule without responses answers
-// with an empty success.
+// no rule matches fails with exit status 99 and makes the test that scripted
+// the fake fail. A rule without responses answers with an empty success.
 //
 // The fake also fails with status 99, after recording the call, when
 // GH_PROMPT_DISABLED, GH_NO_UPDATE_NOTIFIER and NO_COLOR are not 1, when
@@ -61,8 +61,10 @@ func GHScript(t testing.TB, rules []GHRule) {
 	if err := os.WriteFile(script, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	state := t.TempDir()
 	t.Setenv(envGHScript, script)
-	t.Setenv(envGHState, t.TempDir())
+	t.Setenv(envGHState, state)
+	reportUnmatched(t, "gh", state)
 }
 
 // GHCalls returns the calls the fake gh has received in t, in the order it
