@@ -337,3 +337,93 @@ func TestFakeBobSh(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", run.exit, run.stderr)
 	}
 }
+
+func TestMain(m *testing.M) { os.Exit(Run(m)) }
+
+// resolvesInside fails the test unless the bob that PATH finds is the fake
+// in dir.
+func resolvesInside(t testing.TB, dir string) {
+	t.Helper()
+	found, err := exec.LookPath("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := evalDir(t, filepath.Dir(found)), evalDir(t, dir); got != want {
+		t.Fatalf("bob resolves to %s, want the fake in %s", found, dir)
+	}
+}
+
+func TestBuildDoesNotDependOnHome(t *testing.T) {
+	var first string
+	t.Run("first test points HOME and the caches elsewhere", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		first = Build(t)
+		resolvesInside(t, first)
+	})
+	// HOME is back, and the temporary directory the first test used is gone.
+	second := Build(t)
+	if second != first {
+		t.Errorf("Build gave %s, then %s", first, second)
+	}
+	resolvesInside(t, second)
+}
+
+func TestBuildRebuildsWhatWentMissing(t *testing.T) {
+	dir := Build(t)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if again := Build(t); again != dir {
+		t.Fatalf("Build gave %s, then %s", dir, again)
+	}
+	resolvesInside(t, dir)
+	// Not just present: it must run.
+	Script(t, []Rule{{Match: "x", Responses: []Response{{Final: "rebuilt"}}}})
+	if got := runBob(t, t.TempDir(), "x").finalText(); got != "rebuilt" {
+		t.Errorf("final = %q", got)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "bob")); err != nil {
+		t.Fatal(err)
+	}
+	Build(t)
+	resolvesInside(t, dir)
+}
+
+func TestBuildIsNotShadowedByAnotherBob(t *testing.T) {
+	decoys := t.TempDir()
+	writeFile(t, filepath.Join(decoys, "bob"), []byte("#!/bin/sh\nexit 0\n"))
+	if err := os.Chmod(filepath.Join(decoys, "bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", decoys)
+	resolvesInside(t, Build(t))
+}
+
+func TestVerifyNamesWhatIsWrong(t *testing.T) {
+	dir := Build(t)
+	if err := verify(dir, []string{"bob"}); err != nil {
+		t.Fatalf("verify of the built fakes: %v", err)
+	}
+	if err := verify(t.TempDir(), []string{"bob"}); err == nil {
+		t.Error("an empty directory passed")
+	}
+	if err := verify(dir, []string{"bob", "gh"}); err == nil || !strings.Contains(err.Error(), "gh") {
+		t.Errorf("a missing program passed: %v", err)
+	}
+	// PATH that does not lead to the fakes first.
+	t.Setenv("PATH", t.TempDir())
+	if err := verify(dir, []string{"bob"}); err == nil {
+		t.Error("PATH without the fakes passed")
+	}
+	other := t.TempDir()
+	writeFile(t, filepath.Join(other, "bob"), []byte("#!/bin/sh\n"))
+	if err := os.Chmod(filepath.Join(other, "bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", other+string(os.PathListSeparator)+dir)
+	if err := verify(dir, []string{"bob"}); err == nil {
+		t.Error("a bob earlier on PATH passed")
+	}
+}

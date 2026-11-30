@@ -7,8 +7,6 @@ package fakebin
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,105 +70,149 @@ type Call struct {
 }
 
 var (
-	buildOnce sync.Once
-	buildDir  string
-	buildErr  error
+	buildMu sync.Mutex
+	// buildDir is where the fakes are, once there is one. It is chosen once
+	// per process and kept, so that it does not move with TMPDIR or HOME.
+	buildDir string
 )
 
 // Build compiles the fakes once per test process, puts their directory at the
-// front of PATH for t and returns it. The compiled programs are kept in the
-// user's cache directory, named by a hash of their source, so that other test
-// processes and later runs reuse them.
+// front of PATH for t and returns it. It checks, on every call and for every
+// program in this package, that the program is there and that PATH finds it
+// first, so a test can never run the real bob or gh; whatever went missing is
+// compiled again.
+//
+// The directory is removed by Run, so the TestMain of a package that uses
+// Build should be `os.Exit(fakebin.Run(m))`. Without it the directory stays
+// in the temporary directory.
 func Build(t testing.TB) (dir string) {
 	t.Helper()
-	buildOnce.Do(func() { buildDir, buildErr = build() })
-	if buildErr != nil {
-		t.Fatalf("building the fakes: %v", buildErr)
+	dir, err := ensureBuilt()
+	if err != nil {
+		t.Fatalf("building the fakes: %v", err)
 	}
-	t.Setenv("PATH", buildDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return buildDir
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	tools, err := programs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(dir, tools); err != nil {
+		t.Fatalf("the fakes are not in use: %v", err)
+	}
+	return dir
 }
 
-// build compiles every program under this package's directory.
-func build() (string, error) {
+// Run runs the tests of m, then removes the directory of the fakes, and
+// returns the exit status for os.Exit.
+func Run(m *testing.M) int {
+	code := m.Run()
+	buildMu.Lock()
+	defer buildMu.Unlock()
+	if buildDir != "" {
+		os.RemoveAll(buildDir)
+	}
+	return code
+}
+
+// sourceDir is the directory of this package's source, where the fakes live.
+func sourceDir() (string, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		return "", errors.New("cannot find the source of fakebin")
 	}
-	src := filepath.Dir(file)
+	return filepath.Dir(file), nil
+}
+
+// programs lists the fakes: every directory next to this file with a main.go.
+func programs() ([]string, error) {
+	src, err := sourceDir()
+	if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(src)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	// The hash covers the sources and the Go version, so that the cache never
-	// holds a stale program.
-	sum := sha256.New()
-	fmt.Fprintln(sum, runtime.Version())
 	var tools []string
 	for _, e := range entries {
-		code, err := os.ReadFile(filepath.Join(src, e.Name(), "main.go"))
-		if err != nil {
-			continue
+		if _, err := os.Stat(filepath.Join(src, e.Name(), "main.go")); err == nil {
+			tools = append(tools, e.Name())
 		}
-		tools = append(tools, e.Name())
-		fmt.Fprintf(sum, "%s %d\n%s", e.Name(), len(code), code)
 	}
 	if len(tools) == 0 {
-		return "", errors.New("no fakes found next to " + file)
+		return nil, errors.New("no fakes found in " + src)
 	}
-	hash := hex.EncodeToString(sum.Sum(nil))[:16]
+	return tools, nil
+}
 
-	base, err := os.UserCacheDir()
-	if err != nil {
-		// No cache: build for this process only.
-		dir, err := os.MkdirTemp("", "fakebin-")
-		if err != nil {
-			return "", err
-		}
-		return dir, compile(src, tools, dir)
-	}
-	root := filepath.Join(base, "bob-software-factory", "fakebin")
-	final := filepath.Join(root, hash)
-	if built(final, tools) {
-		return final, nil
-	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return "", err
-	}
-	tmp, err := os.MkdirTemp(root, hash+".tmp-")
+// ensureBuilt compiles each fake that is not in buildDir, creating the
+// directory first if there is none.
+func ensureBuilt() (string, error) {
+	buildMu.Lock()
+	defer buildMu.Unlock()
+	src, err := sourceDir()
 	if err != nil {
 		return "", err
 	}
-	if err := compile(src, tools, tmp); err != nil {
-		os.RemoveAll(tmp)
+	tools, err := programs()
+	if err != nil {
 		return "", err
 	}
-	// Another process may have built it meanwhile; then its copy does.
-	if err := os.Rename(tmp, final); err != nil {
-		os.RemoveAll(tmp)
-		if !built(final, tools) {
+	if buildDir == "" {
+		if buildDir, err = os.MkdirTemp("", "fakebin-"); err != nil {
 			return "", err
 		}
 	}
-	return final, nil
-}
-
-func built(dir string, tools []string) bool {
-	for _, tool := range tools {
-		if _, err := os.Stat(filepath.Join(dir, tool)); err != nil {
-			return false
-		}
+	if err := os.MkdirAll(buildDir, 0o700); err != nil {
+		return "", err
 	}
-	return true
-}
-
-func compile(src string, tools []string, dir string) error {
 	for _, tool := range tools {
-		cmd := exec.Command("go", "build", "-o", filepath.Join(dir, tool), ".")
+		if usable(filepath.Join(buildDir, tool)) == nil {
+			continue
+		}
+		cmd := exec.Command("go", "build", "-o", filepath.Join(buildDir, tool), ".")
 		cmd.Dir = filepath.Join(src, tool)
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("go build %s: %w\n%s", tool, err, out)
+			return "", fmt.Errorf("go build %s: %w\n%s", tool, err, out)
+		}
+	}
+	return buildDir, nil
+}
+
+// usable checks that path is a program that can be run.
+func usable(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o100 == 0 {
+		return fmt.Errorf("%s is not an executable file", path)
+	}
+	return nil
+}
+
+// verify checks that every tool is in dir and that the program PATH finds
+// under its name is that one.
+func verify(dir string, tools []string) error {
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	for _, tool := range tools {
+		if err := usable(filepath.Join(dir, tool)); err != nil {
+			return fmt.Errorf("fake %s: %w", tool, err)
+		}
+		found, err := exec.LookPath(tool)
+		if err != nil {
+			return fmt.Errorf("PATH does not lead to the fake %s: %w", tool, err)
+		}
+		got, err := filepath.EvalSymlinks(filepath.Dir(found))
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("PATH finds %s, not the fake in %s", found, dir)
 		}
 	}
 	return nil

@@ -48,8 +48,8 @@ type Request struct {
 	// ReadOnly takes away Bob's tools for editing, running commands and more,
 	// which leaves it able to read.
 	ReadOnly bool
-	// MaxCost is the most this run should spend, in Bobcoins, and must be
-	// positive, because Bob may read zero as unlimited. It is not a hard
+	// MaxCost is the most this run should spend, in Bobcoins, and must be at
+	// least 0.000001 (Bob's precision), because Bob may read zero as unlimited. It is not a hard
 	// cap: Bob tests it only when the task would take another turn, so a task
 	// can overspend by one turn, and one that finishes in the turn that
 	// crosses it ends as a success with its real cost.
@@ -86,8 +86,12 @@ const readOnlyGroups = "edit,execute,mcp,browser,subagent,subtask,mode"
 // environment is what Bob uses; it is never logged, and where it would appear
 // in the log, the result or an error, it is replaced by [redacted].
 func (Runner) Run(ctx context.Context, r Request) (Result, error) {
-	if !(r.MaxCost > 0) || math.IsInf(r.MaxCost, 0) {
-		return Result{}, fmt.Errorf("bob: MaxCost must be positive, got %v (Bob may read zero as unlimited)", r.MaxCost)
+	// Bob reads a --max-cost of 0 as no cap and takes six decimals, so what
+	// matters is the value it will be given: a residue like 5e-17 from
+	// subtracting costs rounds to 0.
+	maxCost := round6(r.MaxCost)
+	if !(maxCost > 0) || math.IsInf(maxCost, 0) {
+		return Result{}, fmt.Errorf("bob: MaxCost must be at least 0.000001, got %v (Bob may read zero as unlimited)", r.MaxCost)
 	}
 	if r.MaxTurns <= 0 {
 		return Result{}, fmt.Errorf("bob: MaxTurns must be positive, got %d (Bob may read zero as unlimited)", r.MaxTurns)
@@ -97,11 +101,10 @@ func (Runner) Run(ctx context.Context, r Request) (Result, error) {
 	}
 
 	facts := CurrentFacts()
-	limit := r.MaxCost
+	limit := maxCost
 	if r.Resume != "" && facts.MaxCostCumulativeOnResume {
-		limit += r.PriorCost
+		limit = round6(limit + r.PriorCost)
 	}
-	limit = round6(limit)
 	args := []string{"bob", "run", "--format", "stream-json", "--trust", "--command-security",
 		"--max-cost", strconv.FormatFloat(limit, 'f', -1, 64), "--max-turns", strconv.Itoa(r.MaxTurns)}
 	if r.ReadOnly {
@@ -269,9 +272,15 @@ func (p parsed) classify(res proc.Result, limit float64, redact func(string) str
 	}
 	details := redact(why.String())
 
-	// Only Bob's own output counts: a tool prints ECONNREFUSED too.
+	// Only Bob's own output counts: a tool prints ECONNREFUSED too. A run
+	// that ended with a result and an error event is judged by that event;
+	// stderr noise from a retry does not turn its limit into an outage.
+	stderr := res.Stderr
+	if p.haveResult && p.severe {
+		stderr = ""
+	}
 	for _, pattern := range unavailablePatterns {
-		if strings.Contains(res.Stderr, pattern) || slices.ContainsFunc(p.errors, func(m string) bool { return strings.Contains(m, pattern) }) {
+		if strings.Contains(stderr, pattern) || slices.ContainsFunc(p.errors, func(m string) bool { return strings.Contains(m, pattern) }) {
 			return fmt.Errorf("%w: output has %q%s", ErrUnavailable, pattern, details)
 		}
 	}

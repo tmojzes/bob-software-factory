@@ -18,6 +18,8 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 )
 
+func TestMain(m *testing.M) { os.Exit(fakebin.Run(m)) }
+
 // everything is a rule that answers every prompt with the responses.
 func everything(responses ...fakebin.Response) []fakebin.Rule {
 	return []fakebin.Rule{{Match: "", Responses: responses}}
@@ -158,20 +160,24 @@ func TestCostLimitDespiteSuccess(t *testing.T) {
 	// Bob's text is translated, so the wording of the error plays no part: what
 	// counts is whether this call's budget is used up.
 	for _, tc := range []struct {
-		name  string
-		event string
-		cost  float64
-		want  error
+		name   string
+		event  string
+		stderr string
+		cost   float64
+		want   error
 	}{
-		{"english cost limit", "The task reached the cost limit of 1 (spent: 1.2).", 1.2, ErrCostLimit},
-		{"translated cost limit", "Die Aufgabe hat das Kostenlimit von 1 erreicht.", 1.2, ErrCostLimit},
-		{"exactly at the cap", "limit", 1, ErrCostLimit},
-		{"english turn limit", "The task reached the maximum of 200 turns.", 0.3, ErrTurnLimit},
-		{"translated turn limit", "La tarea alcanzo el maximo de 200 turnos.", 0.3, ErrTurnLimit},
-		{"turn limit wording at the cost cap", "The task reached the maximum of 200 turns.", 1.5, ErrCostLimit},
+		{name: "english cost limit", event: "The task reached the cost limit of 1 (spent: 1.2).", cost: 1.2, want: ErrCostLimit},
+		{name: "translated cost limit", event: "Die Aufgabe hat das Kostenlimit von 1 erreicht.", cost: 1.2, want: ErrCostLimit},
+		{name: "exactly at the cap", event: "limit", cost: 1, want: ErrCostLimit},
+		{name: "english turn limit", event: "The task reached the maximum of 200 turns.", cost: 0.3, want: ErrTurnLimit},
+		{name: "translated turn limit", event: "La tarea alcanzo el maximo de 200 turnos.", cost: 0.3, want: ErrTurnLimit},
+		{name: "turn limit wording at the cost cap", event: "The task reached the maximum of 200 turns.", cost: 1.5, want: ErrCostLimit},
+		// Noise on stderr does not turn a limit into an outage.
+		{name: "turn limit with noisy stderr", event: "The task reached the maximum of 200 turns.", stderr: "retrying after ETIMEDOUT\n", cost: 0.3, want: ErrTurnLimit},
+		{name: "cost limit with noisy stderr", event: "The task reached the cost limit.", stderr: "retrying after ETIMEDOUT\n", cost: 9, want: ErrCostLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup(t, everything(fakebin.Response{Final: "partial", ErrorEvent: tc.event, Cost: tc.cost}))
+			setup(t, everything(fakebin.Response{Final: "partial", ErrorEvent: tc.event, Stderr: tc.stderr, Cost: tc.cost}))
 			req := request(t)
 			req.MaxCost = 1
 			res, err := (Runner{}).Run(context.Background(), req)
@@ -372,8 +378,12 @@ func TestRequestMustBeBounded(t *testing.T) {
 		"zero max cost":     func(r *Request) { r.MaxCost = 0 },
 		"negative max cost": func(r *Request) { r.MaxCost = -1 },
 		"NaN max cost":      func(r *Request) { r.MaxCost = math.NaN() },
-		"zero max turns":    func(r *Request) { r.MaxTurns = 0 },
-		"negative prior":    func(r *Request) { r.PriorCost = -1 },
+		// Bob reads a --max-cost of 0 as no cap, and costs have six decimals.
+		"rounds to zero":           func(r *Request) { r.MaxCost = 5e-17 },
+		"just below 5e-7":          func(r *Request) { r.MaxCost = 4.9e-7 },
+		"rounds to zero on resume": func(r *Request) { r.MaxCost, r.Resume, r.PriorCost = 5e-17, "task-1", 1 },
+		"zero max turns":           func(r *Request) { r.MaxTurns = 0 },
+		"negative prior":           func(r *Request) { r.PriorCost = -1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			setup(t, everything(fakebin.Response{Final: "x"}))
