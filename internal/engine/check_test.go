@@ -453,10 +453,12 @@ func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 		"bad config":    work + " && echo '[' > .git/config",
 		"no branch":     "git update-ref -d HEAD",
 		"no status":     work + " && echo x > .git/index",
+		"unreadable":    work + " && chmod 000 .",
 		"no refs":       work + " && rm -rf .git/refs/factory .git/packed-refs && mkdir -p .git/refs/factory/base/x && touch .git/refs/factory/base/x/y",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
+			t.Cleanup(func() { os.Chmod(f.path(1, "clone"), 0o700) })
 			f.builder(fakebin.Response{Sh: sh})
 			h := f.building(specText("T"))
 			if err := f.step(h); err != nil {
@@ -472,6 +474,47 @@ func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 				t.Errorf("job = %+v", j)
 			}
 		})
+	}
+}
+
+func TestChecksThatBreakTheirCheckout(t *testing.T) {
+	for name, checks := range map[string]string{
+		"no repository":    `"rm -rf .git"`,
+		"bad config":       `"echo '[' > .git/config"`,
+		"bad index":        `"echo x > .git/index"`,
+		"orphan branch":    `"git checkout --quiet --orphan x"`,
+		"other worktree":   `"git config core.worktree /nonexistent"`,
+		"no directory":     `"rm -rf \"$PWD\""`,
+		"unreadable":       `"chmod 000 ."`,
+		"and then another": `"rm -rf \"$PWD\"", "true"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			t.Cleanup(func() { os.Chmod(f.path(1, "verify"), 0o700) })
+			f.checks(checks)
+			f.builder(fakebin.Response{Sh: work})
+			h := f.building(specText("T"))
+			f.steps(h, job.Checking, job.Building)
+			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "must not change the checkout or its repository", strings.Fields(strings.Trim(checks, `"`))[0])
+			// The next round starts from a new one.
+			f.checks(`"true"`)
+			f.builder(fakebin.Response{Sh: work})
+			f.steps(h, job.Checking, job.Reviewing)
+		})
+	}
+}
+
+func TestDirectoryRenameIsNoObstacle(t *testing.T) {
+	f := newFixture(t)
+	f.upstream("d/a", "the first file\nwith its lines\nto be recognised\n")
+	f.upstream("d/b", "another file\nwhose lines\nare different\n")
+	f.builder(fakebin.Response{Sh: "mkdir e f && git mv d/a e/a && git mv d/b f/b && git commit --quiet -m split"})
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking)
+	f.upstream("d/c", "new\n")
+	f.steps(h, job.Reviewing)
+	if !exists(f.path(1, "verify/d/c")) || exists(f.path(1, "verify/d/a")) {
+		t.Error("that is not the merge result")
 	}
 }
 

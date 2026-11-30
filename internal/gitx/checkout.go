@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Checkout is a repository of the program's own, to verify a job in. It takes
@@ -33,6 +36,7 @@ const checkoutConfig = `[core]
 	recurse = false
 [merge]
 	verifySignatures = false
+	directoryRenames = false
 [fetch]
 	fsckObjects = true
 [transfer]
@@ -100,8 +104,11 @@ func (v *Checkout) FetchJob(ctx context.Context, c *Clone, branch string) (strin
 	if err != nil {
 		return "", err
 	}
+	if err := checkContained(filepath.Join(dir, ".git")); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrClone, err)
+	}
 	r := v.repo()
-	r.ofClone = true
+	r.fault, r.hangs = ErrClone, ErrClone
 	if err := r.fetch(ctx, filepath.Join(dir, ".git"), "refs/heads/"+branch, jobRef); err != nil {
 		return "", err
 	}
@@ -141,13 +148,10 @@ func (v *Checkout) Start(ctx context.Context, branch, commit string) error {
 	if err := checkCommit(commit); err != nil {
 		return err
 	}
-	res, err := v.repo().run(ctx, "checkout", "--quiet", "--no-track", "-B", branch, commit, "--")
-	if err != nil || res.ExitCode == 0 {
-		return err
-	}
 	r := v.repo()
-	r.ofClone = true
-	return r.failure(res, "checkout")
+	r.fault = ErrClone
+	_, err := r.output(ctx, "checkout", "--quiet", "--no-track", "-B", branch, commit, "--")
+	return err
 }
 
 // Related tells whether HEAD and commit have any history in common.
@@ -175,10 +179,19 @@ func (v *Checkout) ask(ctx context.Context, commit string, args ...string) (bool
 	return res.ExitCode == 0, nil
 }
 
+// Conflict is why a merge is not possible.
+type Conflict struct {
+	// Paths are the files that have a conflict. There may be none, as for a
+	// directory that was split.
+	Paths []string
+	// Output is what git says about it.
+	Output string
+}
+
 // Merge merges commit into HEAD, unless HEAD contains it already. message is
-// for the merge commit. A conflict is not an error: conflicts are the files
-// that have one, and the checkout is of no more use.
-func (v *Checkout) Merge(ctx context.Context, commit, message string) (conflicts []string, err error) {
+// for the merge commit. A conflict is not an error, but the checkout is of no
+// more use.
+func (v *Checkout) Merge(ctx context.Context, commit, message string) (*Conflict, error) {
 	contained, err := v.Contains(ctx, commit)
 	if err != nil || contained {
 		return nil, err
@@ -186,28 +199,32 @@ func (v *Checkout) Merge(ctx context.Context, commit, message string) (conflicts
 	// The flags undo the owner's configuration that would refuse the merge,
 	// make it something else, or hide a conflict behind a recorded
 	// resolution.
-	res, err := v.repo().run(ctx, "merge", "--quiet", "--no-edit", "--ff", "--no-autostash",
+	res, err := v.repo().run(ctx, "merge", "--no-edit", "--ff", "--no-autostash",
 		"--no-rerere-autoupdate", "-m", message, commit)
-	if err != nil {
+	if err != nil || res.ExitCode == 0 {
 		return nil, err
 	}
-	if res.ExitCode == 0 {
-		return nil, nil
-	}
+	failure := v.repo().failure(res, "merge")
 	out, err := v.repo().output(ctx, "ls-files", "--unmerged", "-z")
 	if err != nil {
-		return nil, errors.Join(v.repo().failure(res, "merge"), err)
+		return nil, errors.Join(failure, err)
 	}
+	conflict := &Conflict{Output: strings.TrimSpace(res.Stdout + res.Stderr)}
 	// <mode> SP <object> SP <stage> TAB <path> NUL, sorted by path
 	for entry := range strings.SplitSeq(out, "\x00") {
 		if _, path, ok := strings.Cut(entry, "\t"); ok {
-			conflicts = append(conflicts, path)
+			conflict.Paths = append(conflict.Paths, path)
 		}
 	}
-	if conflicts == nil {
-		return nil, v.repo().failure(res, "merge")
+	conflict.Paths = slices.Compact(conflict.Paths)
+	if conflict.Paths != nil {
+		return conflict, nil
 	}
-	return slices.Compact(conflicts), nil
+	// A merge that only could not be committed ends with another status.
+	if _, err := os.Lstat(filepath.Join(v.Dir, ".git", "MERGE_HEAD")); err != nil || res.ExitCode != 1 {
+		return nil, failure
+	}
+	return conflict, nil
 }
 
 // Renew replaces all files by those of HEAD. A merge leaves the files it does
@@ -243,9 +260,31 @@ func (v *Checkout) Dirty(ctx context.Context) (string, error) {
 	return v.repo().status(ctx, "normal")
 }
 
-// TrackedChanges is Dirty without untracked files.
-func (v *Checkout) TrackedChanges(ctx context.Context) (string, error) {
-	return v.repo().status(ctx, "no")
+// ErrCheckout means that git failed because of what has become of a checkout.
+var ErrCheckout = errors.New("the checkout is broken")
+
+// After is how something that ran in a checkout left it.
+type After struct {
+	Branch, Head string
+	// Changes are those of tracked files, as by Dirty.
+	Changes string
+}
+
+// After looks at a checkout that something ran in. That can have done
+// anything to it, so git failing there is ErrCheckout.
+func (v *Checkout) After(ctx context.Context) (After, error) {
+	r := v.repo()
+	r.fault = ErrCheckout
+	var a After
+	var err error
+	if a.Changes, err = r.status(ctx, "no"); err != nil {
+		return After{}, err
+	}
+	if a.Branch, err = r.branch(ctx); err != nil {
+		return After{}, err
+	}
+	a.Head, err = r.head(ctx)
+	return a, err
 }
 
 // ChangedPaths lists the files that differ between base, which HEAD must
@@ -289,67 +328,103 @@ func printable(s string) string {
 	return s
 }
 
-// BadLinks lists the symbolic links that HEAD adds or changes compared with
-// base and that lead outside its tree, where a check would find what is not
-// in the commit.
+// BadLinks lists the symbolic links in HEAD that lead outside its tree, where
+// a check would find what is not in the commit, and those that HEAD adds or
+// changes compared with base and that are not checked out as they are. A link
+// that led outside in base, too, is none of them. The checkout must be fresh.
+//
+// Where a link leads is decided twice: from the commit, and by asking the file
+// system, which may take different names for the same.
 func (v *Checkout) BadLinks(ctx context.Context, base string) ([]Link, error) {
-	args, err := diffArgs(base, "--raw", "--no-abbrev", "-z")
-	if err != nil {
+	if err := checkCommit(base); err != nil {
 		return nil, err
 	}
-	out, err := v.repo().output(ctx, args...)
-	if err != nil {
+	links, err := v.links(ctx, "HEAD")
+	if err != nil || len(links) == 0 {
 		return nil, err
 	}
-	// :<mode> SP <mode> SP <object> SP <object> SP <status> NUL <path> NUL
-	var changed []string
-	fields := strings.Split(out, "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		if info := strings.Fields(fields[i]); len(info) == 5 && info[1] == linkMode {
-			changed = append(changed, fields[i+1])
-		} else if len(info) != 5 {
-			return nil, fmt.Errorf("git diff: unexpected entry %q", fields[i])
-		}
-	}
-	if changed == nil {
-		return nil, nil
-	}
-	links, err := v.links(ctx)
+	before, err := v.links(ctx, base)
 	if err != nil {
 		return nil, err
 	}
 	var bad []Link
-	for _, path := range changed {
-		target, ok := links[path]
-		if !ok {
-			return nil, fmt.Errorf("git has no link %q in HEAD", path)
+	for _, path := range slices.Sorted(maps.Keys(links)) {
+		target := links[path]
+		why := ""
+		if old, ok := before[path]; !ok || old != target {
+			why = v.notAsCommitted(path, target)
+			if why == "" {
+				why = follow(path, inTree(links))
+			}
+		} else if was := follow(path, inTree(before)); was == "" || was == loops {
+			why = follow(path, inTree(links))
+			if why == loops && was == loops {
+				why = ""
+			}
+		} else {
+			continue // it led outside already
 		}
-		if why := leadsOutside(links, path); why != "" {
+		if onDisk := follow(path, v.onDisk); why == "" && onDisk != loops {
+			why = onDisk
+		}
+		if why != "" {
 			bad = append(bad, Link{Path: path, Target: target, Why: why})
 		}
 	}
 	return bad, nil
 }
 
+// notAsCommitted tells what is wrong with a link that is checked out.
+func (v *Checkout) notAsCommitted(path, target string) string {
+	if strings.Contains(target, "\x00") {
+		return "has a NUL in its target"
+	}
+	if got, err := os.Readlink(filepath.Join(v.Dir, path)); err != nil || got != target {
+		return "is not checked out like that"
+	}
+	return ""
+}
+
 const linkMode = "120000"
 
-// links maps all symbolic links in HEAD to their targets.
-func (v *Checkout) links(ctx context.Context) (map[string]string, error) {
-	out, err := v.repo().output(ctx, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
+// links maps all symbolic links of a commit to their targets.
+func (v *Checkout) links(ctx context.Context, commit string) (map[string]string, error) {
+	out, err := v.repo().output(ctx, "ls-tree", "-r", "-z", "--full-tree", commit)
 	if err != nil {
 		return nil, err
 	}
-	links := map[string]string{}
+	var paths []string
+	var objects strings.Builder
 	for entry := range strings.SplitSeq(out, "\x00") {
 		// <mode> SP <type> SP <object> TAB <path>
 		info, path, _ := strings.Cut(entry, "\t")
-		fields := strings.Fields(info)
-		if len(fields) != 3 || fields[0] != linkMode {
-			continue
+		if fields := strings.Fields(info); len(fields) == 3 && fields[0] == linkMode {
+			paths = append(paths, path)
+			fmt.Fprintln(&objects, fields[2])
 		}
-		if links[path], err = v.repo().output(ctx, "cat-file", "blob", fields[2]); err != nil {
-			return nil, err
+	}
+	links := map[string]string{}
+	if paths == nil {
+		return links, nil
+	}
+	r := v.repo()
+	r.input = objects.String()
+	contents, err := r.output(ctx, "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range paths {
+		// <object> SP blob SP <size> LF <content> LF
+		header, rest, _ := strings.Cut(contents, "\n")
+		fields := strings.Fields(header)
+		if len(fields) != 3 || fields[1] != "blob" {
+			return nil, fmt.Errorf("git cat-file: unexpected %q", header)
 		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size < 0 || size >= len(rest) {
+			return nil, fmt.Errorf("git cat-file: unexpected %q", header)
+		}
+		links[path], contents = rest[:size], rest[size+1:]
 	}
 	return links, nil
 }
@@ -357,14 +432,58 @@ func (v *Checkout) links(ctx context.Context) (map[string]string, error) {
 // maxLinks is how many links one may lead through, as for the Linux kernel.
 const maxLinks = 40
 
-// leadsOutside tells why following the link at path ends up outside the tree
-// that has these links, or "" if it does not.
-func leadsOutside(links map[string]string, path string) string {
+// loops is what follow says of a link that leads nowhere.
+const loops = "leads in a loop"
+
+// A lookup tells what follow meets at a path: the target, if it is a link,
+// whether nothing beyond it exists, and why it must not be there, if so.
+type lookup func(path string) (target string, ends bool, why string)
+
+// inTree looks links up in a commit.
+func inTree(links map[string]string) lookup {
 	// Where the file system ignores case, a link is found by any spelling.
 	folded := map[string]string{}
-	for p, target := range links {
-		folded[strings.ToLower(p)] = target
+	for path, target := range links {
+		folded[strings.ToLower(path)] = target
 	}
+	return func(path string) (string, bool, string) {
+		if strings.EqualFold(path, ".git") {
+			return "", false, "leads into .git"
+		}
+		target, ok := links[path]
+		if !ok {
+			target = folded[strings.ToLower(path)]
+		}
+		return target, false, ""
+	}
+}
+
+// onDisk looks links up in the files of the checkout.
+func (v *Checkout) onDisk(path string) (string, bool, string) {
+	full := filepath.Join(v.Dir, path)
+	info, err := os.Lstat(full)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
+		return "", true, ""
+	}
+	if err != nil {
+		return "", false, "cannot be followed"
+	}
+	if git, err := os.Lstat(filepath.Join(v.Dir, ".git")); err != nil || os.SameFile(info, git) {
+		return "", false, "leads into .git"
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return "", false, ""
+	}
+	target, err := os.Readlink(full)
+	if err != nil {
+		return "", false, "cannot be followed"
+	}
+	return target, false, ""
+}
+
+// follow tells why following the link at path, one name after the other, ends
+// up outside the tree that look knows, or "" if it does not.
+func follow(path string, look lookup) string {
 	var at []string
 	rest := strings.Split(path, "/")
 	for followed := 0; len(rest) > 0; {
@@ -381,19 +500,15 @@ func leadsOutside(links map[string]string, path string) string {
 			continue
 		}
 		at = append(slices.Clip(at), name)
-		here := strings.Join(at, "/")
-		if strings.EqualFold(at[0], ".git") {
-			return "leads into .git"
+		target, ends, why := look(strings.Join(at, "/"))
+		if ends || why != "" {
+			return why
 		}
-		target, ok := links[here]
-		if !ok {
-			target, ok = folded[strings.ToLower(here)]
-		}
-		if !ok {
+		if target == "" {
 			continue
 		}
 		if followed++; followed > maxLinks {
-			return "leads in a loop"
+			return loops
 		}
 		if strings.HasPrefix(target, "/") {
 			return "leads to an absolute path"

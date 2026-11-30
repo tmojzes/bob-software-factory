@@ -1,9 +1,13 @@
 package engine
 
 import (
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
@@ -17,9 +21,17 @@ const bad = "echo bad > result.txt && git add . && git commit --quiet -m work &&
 // commit does not have.
 func TestNothingInTheCloneFakesAPass(t *testing.T) {
 	const isYes = `"grep -q yes result.txt"`
+	// Only a file system that takes another spelling of a name for the same
+	// lets these links lead anywhere.
+	alias := func(name, spelled string) string {
+		return "echo yes > .git/hidden && ln -s . " + name + " && ln -s " + spelled + "/../clone/.git/hidden result.txt && git add . && git commit --quiet -m link"
+	}
 	for name, c := range map[string]struct{ sh, checks string }{
-		"assume-unchanged": {bad + "git update-index --assume-unchanged result.txt && echo yes > result.txt", isYes},
-		"skip-worktree":    {bad + "git update-index --skip-worktree result.txt && echo yes > result.txt", isYes},
+		"link through another case": {alias("s", "\u017f"), isYes},
+		"link through another form": {alias("\u00e9", "e\u0301"), isYes},
+		"link to a later file":      {"ln -s . s && ln -s \u017f/../checks.pid result.txt && git add . && git commit --quiet -m link", `"test -e result.txt || test -L result.txt"`},
+		"assume-unchanged":          {bad + "git update-index --assume-unchanged result.txt && echo yes > result.txt", isYes},
+		"skip-worktree":             {bad + "git update-index --skip-worktree result.txt && echo yes > result.txt", isYes},
 		"fsmonitor": {bad + `printf '#!/bin/sh\nprintf "token\\0"\n' > .git/monitor && chmod +x .git/monitor && git config core.fsmonitor "$PWD/.git/monitor" &&
 			git update-index --fsmonitor && git status && echo yes > result.txt`, isYes},
 		"core.worktree":             {bad + "mkdir .git/pristine && git --work-tree=.git/pristine checkout --quiet --force HEAD -- . && git config core.worktree pristine && echo yes > result.txt", isYes},
@@ -41,7 +53,9 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 			f.steps(h, job.Checking)
 			check := exec.Command("sh", "-c", strings.Trim(c.checks, `"`))
 			check.Dir = f.path(1, "clone")
-			if err := check.Run(); err != nil {
+			if err := check.Run(); err != nil && strings.HasPrefix(name, "link through") {
+				t.Skip("this file system keeps the spellings apart")
+			} else if err != nil {
 				t.Fatalf("the check does not pass in the clone: %v", err)
 			}
 			if err := f.step(h); err != nil {
@@ -142,6 +156,119 @@ func TestObjectsOfTheCloneAreNotBelieved(t *testing.T) {
 			}
 			if exists(f.path(1, "checks-ran")) {
 				t.Error("a check ran")
+			}
+		})
+	}
+}
+
+// An inherited link leads somewhere else when the job changes what it goes
+// through.
+func TestInheritedLinks(t *testing.T) {
+	for name, c := range map[string]struct {
+		target, sh string
+		want       job.Stage
+	}{
+		"led inside, leads outside": {"dir/../clone/.git/hidden", "echo yes > .git/hidden && git rm --quiet -r dir && ln -s . dir && git add dir && git commit --quiet -m link", job.Building},
+		"led inside, still does":    {"dir/keep", "echo yes > dir/keep && git commit --quiet -am work", job.Reviewing},
+		"led outside already":       {"../other/hidden", work, job.Reviewing},
+		"dangling":                  {"no/such/file", work, job.Reviewing},
+		"loop":                      {"result.txt", work, job.Reviewing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if err := os.Symlink(c.target, filepath.Join(f.other, "result.txt")); err != nil {
+				t.Fatal(err)
+			}
+			git(t, f.other, "add", "result.txt")
+			f.upstream("dir/keep", "kept\n")
+			f.builder(fakebin.Response{Sh: c.sh})
+			h := f.building(specText("T"))
+			j := f.steps(h, job.Checking, c.want)
+			if c.want == job.Building {
+				contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "result.txt -> "+c.target)
+			} else if j.CheckedHead == "" {
+				t.Errorf("job = %+v", j)
+			}
+		})
+	}
+}
+
+// contentOf is every file below dir, with its mode and content.
+func contentOf(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files[path] = info.Mode().String()
+		if info.Mode().IsRegular() {
+			files[path] += " " + readFile(t, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// What the program does in a clone must stay in there, wherever the clone's
+// repository says its parts are.
+func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
+	for name, redirect := range map[string]string{
+		"commondir":           `echo "$victim/.git" > .git/commondir`,
+		"config":              `ln -sf "$victim/.git/config" .git/config`,
+		"refs of the factory": `rm -rf .git/refs/factory && ln -s "$victim/.git/refs/tags" .git/refs/factory`,
+		"reflog":              `mkdir -p .git/logs && rm -f .git/logs/HEAD && ln -s "$victim/a.txt" .git/logs/HEAD`,
+		"ref storage":         `git fetch --quiet "$victim" HEAD && git config core.repositoryFormatVersion 1 && git config extensions.refStorage "files://$victim/.git"`,
+		"embedded":            `git clone --quiet "$victim" sub && git add sub && git commit --quiet -m sub && rm -rf sub/.git && echo "gitdir: $victim/.git" > sub/.git`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			victim := t.TempDir()
+			git(t, victim, "init", "--quiet")
+			git(t, victim, "config", "user.email", "victim@example.com")
+			git(t, victim, "config", "user.signingKey", "victim-key")
+			writeFile(t, filepath.Join(victim, "a.txt"), "a\n")
+			git(t, victim, "add", ".")
+			git(t, victim, "commit", "--quiet", "-m", "a")
+			git(t, victim, "checkout", "--quiet", "-b", "factory/1-retry-downloads")
+			// So that git would refresh the index if it looked.
+			os.Chtimes(filepath.Join(victim, "a.txt"), time.Unix(1e9, 0), time.Unix(1e9, 0))
+			f.builder(fakebin.Response{Sh: work + ` && victim='` + victim + `' && ` + redirect})
+			h := f.building(specText("T"))
+			before := contentOf(t, victim)
+			unchanged := func(step string) {
+				t.Helper()
+				after := contentOf(t, victim)
+				for path, content := range after {
+					if before[path] != content {
+						t.Errorf("%s: %s is now %q, was %q", step, path, content, before[path])
+					}
+				}
+				if len(after) < len(before) {
+					t.Errorf("%s: files are gone", step)
+				}
+			}
+			if err := f.step(h); err != nil {
+				t.Fatal(err)
+			}
+			unchanged("build")
+			f.upstream("theirs.txt", "theirs")
+			if f.job(1).Stage == job.Checking {
+				if err := f.step(h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unchanged("check")
+			// What is in an embedded repository is nothing to git.
+			if j := f.job(1); name != "embedded" && (j.Stage != job.Stuck || j.Next != job.Building || !strings.Contains(j.StuckReason, "clone cannot be used")) {
+				t.Errorf("job = %+v", j)
 			}
 		})
 	}

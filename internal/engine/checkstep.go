@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -198,12 +199,12 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, branch, base 
 		if !related {
 			return unrelated(j.Branch, m.ref), nil
 		}
-		conflicts, err := repo.Merge(ctx, m.commit, m.message)
+		conflict, err := repo.Merge(ctx, m.commit, m.message)
 		if err != nil {
 			return "", err
 		}
-		if len(conflicts) > 0 {
-			return conflict(m.what, m.commit, m.ref, conflicts), nil
+		if conflict != nil {
+			return conflictIn(m.what, m.commit, m.ref, *conflict), nil
 		}
 	}
 	for _, m := range into {
@@ -251,6 +252,10 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, b
 	}
 	outcomes, err := check.Run(ctx, repo.Dir, cfg.Checks, dir, e.path(j.ID, "checks"+pidSuffix), cfg.Limits.StepTimeout)
 	if err != nil {
+		// A check can make it impossible to run the next one.
+		if _, gone := os.Stat(repo.Dir + "/."); ctx.Err() == nil && len(outcomes) > 0 && gone != nil {
+			return verdict{findings: brokenCheckout(gone, outcomes)}, nil
+		}
 		return verdict{}, err
 	}
 	if err := allRan(outcomes, cfg.Checks); err != nil {
@@ -281,26 +286,22 @@ func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, outcomes [
 	if slices.ContainsFunc(outcomes, func(o check.Outcome) bool { return !o.Passed() }) {
 		findings = append(findings, check.Report(outcomes))
 	}
-	changes, err := repo.TrackedChanges(ctx)
+	after, err := repo.After(ctx)
+	if errors.Is(err, gitx.ErrCheckout) {
+		findings = append(findings, brokenCheckout(err, outcomes))
+		return strings.Join(findings, "\n"), nil
+	}
 	if err != nil {
 		return "", err
 	}
-	if changes != "" {
+	if after.Changes != "" {
 		findings = append(findings, "Running the checks changed tracked files, so they did not check what is committed. "+
 			"Commit what they should change, or make them leave it alone.\n\n"+
-			lines(strings.Split(changes, "\n"))+"\nThe checks:\n\n"+commands(outcomes))
+			lines(strings.Split(after.Changes, "\n"))+"\nThe checks:\n\n"+commands(outcomes))
 	}
-	branch, err := repo.Branch(ctx)
-	if err != nil {
-		return "", err
-	}
-	head, err := repo.Head(ctx)
-	if err != nil {
-		return "", err
-	}
-	if branch != j.Branch || head != j.Head {
+	if after.Branch != j.Branch || after.Head != j.Head {
 		findings = append(findings, fmt.Sprintf("Running the checks moved the repository from branch %s at %s to %s at %s. "+
-			"A check must not commit, or switch branches.\n\nThe checks:\n\n%s", j.Branch, j.Head, branchName(branch), head, commands(outcomes)))
+			"A check must not commit, or switch branches.\n\nThe checks:\n\n%s", j.Branch, j.Head, branchName(after.Branch), after.Head, commands(outcomes)))
 	}
 	return strings.Join(findings, "\n"), nil
 }
@@ -390,10 +391,18 @@ func uncommitted(dirty string) string {
 	return "The working tree is not clean. Commit or delete each of these, listed as by `git status --porcelain`.\n\n" + lines(strings.Split(dirty, "\n"))
 }
 
-func conflict(what, commit, ref string, paths []string) string {
-	return fmt.Sprintf("%s, at %s, cannot be merged into your branch without conflicts. "+
-		"Run `git merge %s`, resolve the conflicts and commit the merge.\n\nFiles with conflicts:\n\n%s",
-		what, commit, ref, lines(quoted(paths)))
+func conflictIn(what, commit, ref string, c gitx.Conflict) string {
+	text := fmt.Sprintf("%s, at %s, cannot be merged into your branch without conflicts. "+
+		"Run `git merge %s`, resolve the conflicts and commit the merge.\n\n", what, commit, ref)
+	if len(c.Paths) == 0 {
+		return text + "What git says:\n\n" + lines(strings.Split(c.Output, "\n"))
+	}
+	return text + "Files with conflicts:\n\n" + lines(quoted(c.Paths))
+}
+
+func brokenCheckout(err error, outcomes []check.Outcome) string {
+	return fmt.Sprintf("After the checks, the repository they ran in cannot be used: %v\n\n"+
+		"The checks must not change the checkout or its repository. Those that ran:\n\n%s", err, commands(outcomes))
 }
 
 func unrelated(branch, ref string) string {

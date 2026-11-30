@@ -15,7 +15,9 @@
 // chose to run it without isolation, and so is committed code or a check
 // script that reads a path outside its checkout. That is in the diff, which
 // the reviewers and the owner read. Committed symbolic links are not a way
-// out of the checkout: the job may not add one that leads there.
+// out of the checkout: none may lead there, neither by what the commit says
+// nor on the file system, unless it is one of the base branch that did so
+// before.
 package engine
 
 import (

@@ -51,9 +51,9 @@ func (f *fixture) started(c *Clone) (v *Checkout, base string) {
 func (f *fixture) merged(c *Clone) (v *Checkout, base string) {
 	f.t.Helper()
 	v, base = f.started(c)
-	conflicts, err := v.Merge(f.t.Context(), base, "Merge branch 'main'")
-	if conflicts != nil || err != nil {
-		f.t.Fatal(conflicts, err)
+	conflict, err := v.Merge(f.t.Context(), base, "Merge branch 'main'")
+	if conflict != nil || err != nil {
+		f.t.Fatal(conflict, err)
 	}
 	return v, base
 }
@@ -115,8 +115,8 @@ func TestCheckoutTakesOnlyCommits(t *testing.T) {
 	}
 	// Merging again changes nothing.
 	head := git(t, v.Dir, "rev-parse", "HEAD")
-	if conflicts, err := v.Merge(t.Context(), base, "again"); conflicts != nil || err != nil || git(t, v.Dir, "rev-parse", "HEAD") != head {
-		t.Error(conflicts, err)
+	if conflict, err := v.Merge(t.Context(), base, "again"); conflict != nil || err != nil || git(t, v.Dir, "rev-parse", "HEAD") != head {
+		t.Error(conflict, err)
 	}
 	if _, err := f.owner.NewCheckout(t.Context(), v.Dir); err == nil {
 		t.Error("a checkout was made over another")
@@ -159,9 +159,9 @@ func TestMergeConflict(t *testing.T) {
 	f.upstream("odd name", "theirs\n")
 	f.fetch()
 	v, base := f.started(c)
-	conflicts, err := v.Merge(t.Context(), base, "m")
-	if !slices.Equal(conflicts, []string{"a.txt", "odd name"}) || err != nil {
-		t.Errorf("conflicts %q, %v", conflicts, err)
+	conflict, err := v.Merge(t.Context(), base, "m")
+	if err != nil || conflict == nil || !slices.Equal(conflict.Paths, []string{"a.txt", "odd name"}) {
+		t.Fatalf("%+v, %v", conflict, err)
 	}
 	// The builder gets the base to merge.
 	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
@@ -169,6 +169,31 @@ func TestMergeConflict(t *testing.T) {
 	}
 	if got := git(t, c.Dir, "rev-parse", "refs/factory/base"); got != base {
 		t.Errorf("the clone's base is %s, want %s", got, base)
+	}
+}
+
+func TestConflictWithoutFiles(t *testing.T) {
+	f := newFixture(t)
+	f.upstream("d/a", "the first file\nwith its lines\nto be recognised\n")
+	f.upstream("d/b", "another file\nwhose lines\nare different\n")
+	f.fetch()
+	c := f.clone()
+	for _, dir := range []string{"e", "f"} {
+		if err := os.Mkdir(filepath.Join(c.Dir, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, c.Dir, "mv", "d/a", "e/a")
+	git(t, c.Dir, "mv", "d/b", "f/b")
+	git(t, c.Dir, "commit", "--quiet", "-m", "split")
+	f.upstream("d/c", "new\n")
+	f.fetch()
+	v, base := f.started(c)
+	// As it would be without the checkout's own configuration.
+	git(t, v.Dir, "config", "merge.directoryRenames", "conflict")
+	conflict, err := v.Merge(t.Context(), base, "m")
+	if err != nil || conflict == nil || len(conflict.Paths) != 0 || !strings.Contains(conflict.Output, "CONFLICT (directory rename split)") {
+		t.Errorf("%+v, %v", conflict, err)
 	}
 }
 
@@ -181,9 +206,9 @@ func TestMergeFailureIsNotAConflict(t *testing.T) {
 	git(t, f.root, "config", "--global", "commit.gpgSign", "true")
 	git(t, f.root, "config", "--global", "gpg.program", "false")
 	v, base := f.started(c)
-	conflicts, err := v.Merge(t.Context(), base, "m")
-	if conflicts != nil || err == nil || errors.Is(err, ErrClone) {
-		t.Errorf("conflicts %q, %v", conflicts, err)
+	conflict, err := v.Merge(t.Context(), base, "m")
+	if conflict != nil || err == nil || errors.Is(err, ErrClone) {
+		t.Errorf("%+v, %v", conflict, err)
 	}
 }
 
@@ -425,8 +450,8 @@ func TestCheckoutState(t *testing.T) {
 		if got, err := v.Dirty(t.Context()); err != nil || got != dirty {
 			t.Errorf("Dirty %q, %v; want %q", got, err, dirty)
 		}
-		if got, err := v.TrackedChanges(t.Context()); err != nil || got != tracked {
-			t.Errorf("TrackedChanges %q, %v; want %q", got, err, tracked)
+		if got, err := v.After(t.Context()); err != nil || got.Changes != tracked || got.Branch != job || got.Head != git(t, v.Dir, "rev-parse", "HEAD") {
+			t.Errorf("After %+v, %v; want %q", got, err, tracked)
 		}
 	}
 	writeFile(t, filepath.Join(v.Dir, "x.cache"), "")
@@ -483,7 +508,26 @@ func TestFastForward(t *testing.T) {
 	if got, err := c.Dirty(t.Context()); got != "" || err != nil {
 		t.Errorf("dirty %q, %v", got, err)
 	}
-	// Not when it would lose something.
+	// Not when it would lose something, also if that is ignored.
+	f.upstream(".gitignore", "local.txt\n")
+	f.fetch()
+	v, _ = f.merged(c)
+	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	head = git(t, c.Dir, "rev-parse", "HEAD")
+	writeFile(t, filepath.Join(c.Dir, "local.txt"), "precious\n")
+	writeFile(t, filepath.Join(f.other, "local.txt"), "theirs\n")
+	git(t, f.other, "add", "--force", "local.txt")
+	f.upstream("c.txt", "c\n")
+	f.fetch()
+	v, _ = f.merged(c)
+	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); !errors.Is(err, ErrClone) {
+		t.Errorf("err = %v", err)
+	}
+	if got := readFile(t, filepath.Join(c.Dir, "local.txt")); got != "precious\n" || git(t, c.Dir, "rev-parse", "HEAD") != head {
+		t.Errorf("local.txt is %q", got)
+	}
 	commit(t, c.Dir, "b.txt", "more\n")
 	ahead := git(t, c.Dir, "rev-parse", "HEAD")
 	git(t, v.Dir, "commit", "--quiet", "--allow-empty", "-m", "diverged")
@@ -526,8 +570,8 @@ func TestPushedCommit(t *testing.T) {
 	if err := v.FetchPushed(t.Context(), f.owner, pushed); err != nil {
 		t.Fatal(err)
 	}
-	if conflicts, err := v.Merge(t.Context(), pushed, "m"); conflicts != nil || err != nil {
-		t.Fatal(conflicts, err)
+	if conflict, err := v.Merge(t.Context(), pushed, "m"); conflict != nil || err != nil {
+		t.Fatal(conflict, err)
 	}
 	if err := f.owner.Push(t.Context(), v.Dir, git(t, v.Dir, "rev-parse", "HEAD"), job); err != nil {
 		t.Error(err)
@@ -615,12 +659,127 @@ func TestBadLinks(t *testing.T) {
 	}
 }
 
+func TestLinkWithNUL(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	blob := filepath.Join(f.root, "blob")
+	writeFile(t, blob, "..\x00/x")
+	git(t, c.Dir, "update-index", "--add", "--cacheinfo", "120000,"+git(t, c.Dir, "hash-object", "-w", blob)+",a")
+	if err := os.Symlink("a/clone/.git/hidden", filepath.Join(c.Dir, "result.txt")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, c.Dir, "add", "result.txt")
+	git(t, c.Dir, "commit", "--quiet", "-m", "links")
+	v, base := f.merged(c)
+	links, err := v.BadLinks(t.Context(), base)
+	if err != nil || len(links) != 2 || links[0].Path != "a" || !strings.Contains(links[0].Why, "NUL") || links[1].Path != "result.txt" {
+		t.Errorf("%+v, %v", links, err)
+	}
+}
+
+func TestLinkThatIsNotAsCommitted(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	if err := os.Symlink("Taskfile.yml", filepath.Join(c.Dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, c.Dir, "add", "link")
+	git(t, c.Dir, "commit", "--quiet", "-m", "link")
+	for name, change := range map[string]func(path string) error{
+		"other target": func(path string) error { return os.Symlink(".factory.yml", path) },
+		"file":         func(path string) error { return os.WriteFile(path, []byte("Taskfile.yml"), 0o600) },
+		"missing":      func(path string) error { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, base := f.merged(c)
+			if err := os.Remove(filepath.Join(v.Dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			if err := change(filepath.Join(v.Dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			links, err := v.BadLinks(t.Context(), base)
+			if err != nil || len(links) != 1 || !strings.Contains(links[0].Why, "checked out") {
+				t.Errorf("%+v, %v", links, err)
+			}
+		})
+	}
+}
+
 func TestLongLinkChain(t *testing.T) {
 	links := map[string]string{}
 	for i := range maxLinks + 1 {
 		links[strconv.Itoa(i)] = strconv.Itoa(i + 1)
 	}
-	if leadsOutside(links, "0") == "" || leadsOutside(links, "1") != "" {
+	if follow("0", inTree(links)) == "" || follow("1", inTree(links)) != "" {
 		t.Error("the limit is not where it should be")
+	}
+}
+
+func TestCloneWithAPartElsewhere(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	commit(t, c.Dir, "a.txt", "a\n")
+	v := f.checkout()
+	if _, err := v.FetchBase(t.Context(), f.owner, "main"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(c.Dir, ".git")
+	config := readFile(t, filepath.Join(dir, "config"))
+	kept := filepath.Join(f.root, "kept")
+	if err := os.CopyFS(kept, os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	restore := func() {
+		t.Helper()
+		if err := errors.Join(os.RemoveAll(dir), os.CopyFS(dir, os.DirFS(kept))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// link replaces a part of the repository by a link to the owner's.
+	link := func(t *testing.T, name string) {
+		path := filepath.Join(dir, name)
+		err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path),
+			os.Symlink(filepath.Join(f.owner.Dir, ".git"), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := map[string]func(t *testing.T){
+		"commondir":       func(t *testing.T) { writeFile(t, filepath.Join(dir, "commondir"), f.owner.Dir+"/.git\n") },
+		"alternates file": func(t *testing.T) { writeFile(t, filepath.Join(dir, "objects/info/alternates"), "/x\n") },
+		"ref storage": func(t *testing.T) {
+			writeFile(t, filepath.Join(dir, "config"), config+"[Extensions]\n\tRefStorage = \"files:///x\"\n")
+		},
+		"no config": func(t *testing.T) { os.Remove(filepath.Join(dir, "config")) },
+	}
+	for _, name := range []string{"config", "refs", "objects", "index", "HEAD", "packed-refs", "logs", "objects/info", "objects/pack",
+		"objects/info/alternates", "refs/factory", "refs/heads/x", "logs/HEAD", "ORIG_HEAD", "info"} {
+		cases["link "+name] = func(t *testing.T) { link(t, name) }
+	}
+	for name, damage := range cases {
+		t.Run(name, func(t *testing.T) {
+			defer restore()
+			damage(t)
+			if err := c.RemoveStaleLocks(t.Context()); !errors.Is(err, ErrClone) {
+				t.Errorf("RemoveStaleLocks: %v", err)
+			}
+			if err := c.Refresh(t.Context(), f.owner, v, false); !errors.Is(err, ErrClone) {
+				t.Errorf("Refresh: %v", err)
+			}
+			if _, err := c.Dirty(t.Context()); !errors.Is(err, ErrClone) {
+				t.Errorf("Dirty: %v", err)
+			}
+			if _, err := v.FetchJob(t.Context(), c, job); !errors.Is(err, ErrClone) {
+				t.Errorf("FetchJob: %v", err)
+			}
+		})
+	}
+	// Other settings and links are fine.
+	writeFile(t, filepath.Join(dir, "config"), strings.Replace(config, "repositoryformatversion = 0", "repositoryformatversion = 1", 1)+
+		"[extensions]\n\trefstorage = files\n")
+	link(t, "hooks")
+	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
+		t.Error(err)
 	}
 }

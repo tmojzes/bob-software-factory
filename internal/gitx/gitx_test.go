@@ -976,9 +976,9 @@ func TestGitNeverPrompts(t *testing.T) {
 		v, base := f.started(c)
 		shortTimeout(t)
 		start := time.Now()
-		conflicts, err := v.Merge(t.Context(), base, "Merge branch 'main'")
-		if conflicts != nil || errors.Is(err, ErrClone) {
-			t.Errorf("conflicts %q, %v", conflicts, err)
+		conflict, err := v.Merge(t.Context(), base, "Merge branch 'main'")
+		if conflict != nil || errors.Is(err, ErrClone) {
+			t.Errorf("%+v, %v", conflict, err)
 		}
 		wantTimeout(t, start, err, "merge")
 		wantKilled()
