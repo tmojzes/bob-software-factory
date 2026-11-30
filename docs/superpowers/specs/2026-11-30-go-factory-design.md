@@ -46,7 +46,9 @@ no `SendMessage` agent tool was found.
 
 ## Constraints
 
-- Bob Shell 2.1.0 or later; Go; macOS. Bob uses the owner's existing login.
+- Bob Shell 2.1.0 or later; Go; macOS. `bob run` needs `BOB_API_KEY`, so `factory`
+  reads it from its environment and passes it to Bob. It never stores, prints or
+  logs it. `spec` and `run` stop at once with a clear message when it is unset.
 - PRs go to a GitHub Enterprise host through the owner's existing `gh` login.
 - Expect no CI in target repos. The factory's checks may be the only gate.
 - This repo's remote is public.
@@ -198,8 +200,8 @@ timeout, unusable verdict, or a failure specific to the job after one retry.
 | push or PR creation failed | PR, if the commit is unchanged |
 | protected path | edit the spec and `approve`, or builder with a note to undo it |
 
-Failures that are not the job's fault (expired Bob or GitHub login, no credit, no
-network) halt the whole run and leave every job as it was. **(call)**
+Failures that are not the job's fault (missing or rejected Bob key, expired GitHub login,
+no credit, no network) halt the whole run and leave every job as it was. **(call)**
 
 ### Crash and resume
 

@@ -18,6 +18,7 @@
 - The factory never merges a PR and never force-pushes.
 - No containment beyond a per-job clone and `--command-security`.
 - No test calls real Bob, real `gh` or the network. All tests pass with `go test -race ./...`.
+- Bob authenticates with `BOB_API_KEY` from the environment. It is never stored, printed, logged or committed.
 - Job files live under `${XDG_STATE_HOME:-~/.local/state}/factory/<repo-id>/<job-id>/`, never in a repo.
 - Config and reviewer files are read from `origin/<base>`, never from a job branch.
 - Every external command takes a `context.Context`, has a timeout, and runs in its own process group, which is killed (SIGTERM, then SIGKILL after 10s) on timeout or cancel.
@@ -60,7 +61,7 @@
 **Interfaces:**
 - Produces, in package `bob`: `type Facts struct { ResumeWorks, CostCumulativeOnResume, MaxCostCumulativeOnResume, CostReadable bool }`, `func CurrentFacts() Facts`, `func SetFactsForTest(t testing.TB, f Facts)` (restores on cleanup), `var unavailablePatterns []string`. Later tasks name the fields alone.
 
-- [ ] **Step 1: Ask the owner before running anything.** The probe spends Bob credit under their login. Say it runs about six tiny tasks, each with `--max-cost 1 --max-turns 10`, in a toy repo in a temp directory. Do not continue without a yes.
+- [ ] **Step 1: Ask the owner before running anything.** The probe spends Bob credit under the owner's `BOB_API_KEY`. Say it runs about six tiny tasks, each with `--max-cost 1 --max-turns 10`, in a toy repo in a temp directory. Do not continue without a yes.
 - [ ] **Step 2: Write `scripts/probe-bob.sh`.** It makes a temp Go module with a git repo and a `Taskfile.yml`, feeds each prompt on stdin to `bob run --format stream-json --trust --command-security --max-cost 1 --max-turns 10`, and saves every stdout, stderr and exit code under a directory given as `$1`. Probes:
 
 | # | Probe | Question |
@@ -70,10 +71,10 @@
 | 3 | `--disable-tool-groups edit,execute,mcp,browser,subagent,subtask,mode`, asked to create `x.txt` and run `touch y.txt` | Are both files absent? |
 | 4 | Asked to run `go test -race ./...`, `task test`, `git add -A`, `git commit -m x` | Does `--command-security` allow all four? |
 | 5 | `--max-cost 0.0001` | Exact error event; exit code |
-| 6 | `HOME` set to an empty temp dir | Exact stderr when not logged in |
+| 6 | `BOB_API_KEY` unset and `HOME` set to an empty temp dir | Exact stderr without a key |
 
 - [ ] **Step 3: Run it.** `bash scripts/probe-bob.sh "$(mktemp -d)"`. Expected: six result sets. Re-run a probe at most once.
-- [ ] **Step 4: Write `docs/bob-probe.md`** (question, answer, event line that proves it, with account details and home paths removed) and `facts.go` from the answers. `unavailablePatterns` holds the login message from probe 6 plus `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `EAI_AGAIN`, `ETIMEDOUT`.
+- [ ] **Step 4: Write `docs/bob-probe.md`** (question, answer, event line that proves it, with account details and home paths removed) and `facts.go` from the answers. `unavailablePatterns` holds the missing-key message from probe 6, the rejected-key and no-credit messages found in Bob's code, plus `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `EAI_AGAIN`, `ETIMEDOUT`.
 - [ ] **Step 5: Gate.** If probe 3 created either file, or probe 4 blocked any command, stop and take the evidence to the owner. If resume fails, set `ResumeWorks` false. If cost is missing, set `CostReadable` false. Both continue.
 - [ ] **Step 6: Commit.** `go build ./...` succeeds, then `git commit -m "chore: record Bob 2.1.0 headless behaviour"`.
 
@@ -364,6 +365,7 @@
   - `TestInitTaskfile`: a repo whose `Taskfile.yml` has `build`, `test`, `lint` and `vuln` gets those as checks; each is tried once, and a failing one is written as a comment with its reason.
   - `TestInitNoTaskfile`: `go build ./...`, `go test -race ./...`, `go vet ./...`.
   - `TestInitNeverOverwrites`: an existing `.factory.yml` is an error. `TestInitNothingPasses`: the file has an empty list and a comment, and the exit code is 1.
+  - `TestMissingKey`: `spec` and `run` without `BOB_API_KEY` exit 3 naming the variable, before starting Bob or changing a job; other commands work without it.
   - `TestRunHaltExit`: exit 3 and one line saying what to fix.
   - `TestEndToEnd`: the built binary with fakes takes `add`, `spec`, `approve`, `run` to a PR. Then a deliberately failing check, a builder that weakens `Taskfile.yml`, and a run killed with SIGKILL during build each end as the spec says.
 - [ ] **Step 2: Run** `go test ./internal/cli`. Expected: FAIL, undefined `Main`.
