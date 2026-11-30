@@ -409,7 +409,7 @@ func TestVerifyNamesWhatIsWrong(t *testing.T) {
 	if err := verify(t.TempDir(), []string{"bob"}); err == nil {
 		t.Error("an empty directory passed")
 	}
-	if err := verify(dir, []string{"bob", "gh"}); err == nil || !strings.Contains(err.Error(), "gh") {
+	if err := verify(dir, []string{"bob", "gh", "nosuchfake"}); err == nil || !strings.Contains(err.Error(), "nosuchfake") {
 		t.Errorf("a missing program passed: %v", err)
 	}
 	// PATH that does not lead to the fakes first.
