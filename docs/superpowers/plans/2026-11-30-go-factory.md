@@ -58,7 +58,7 @@
 - Create: `go.mod`, `.gitignore` (`/bin/`), `scripts/probe-bob.sh`, `docs/bob-probe.md`, `internal/bob/facts.go`
 
 **Interfaces:**
-- Produces, in package `bob`: `const ResumeWorks bool`, `const CostCumulativeOnResume bool`, `const MaxCostCumulativeOnResume bool`, `const CostReadable bool`, `var unavailablePatterns []string`
+- Produces, in package `bob`: `type Facts struct { ResumeWorks, CostCumulativeOnResume, MaxCostCumulativeOnResume, CostReadable bool }`, `func CurrentFacts() Facts`, `func SetFactsForTest(t testing.TB, f Facts)` (restores on cleanup), `var unavailablePatterns []string`. Later tasks name the fields alone.
 
 - [ ] **Step 1: Ask the owner before running anything.** The probe spends Bob credit under their login. Say it runs about six tiny tasks, each with `--max-cost 1 --max-turns 10`, in a toy repo in a temp directory. Do not continue without a yes.
 - [ ] **Step 2: Write `scripts/probe-bob.sh`.** It makes a temp Go module with a git repo and a `Taskfile.yml`, feeds each prompt on stdin to `bob run --format stream-json --trust --command-security --max-cost 1 --max-turns 10`, and saves every stdout, stderr and exit code under a directory given as `$1`. Probes:
@@ -74,7 +74,7 @@
 
 - [ ] **Step 3: Run it.** `bash scripts/probe-bob.sh "$(mktemp -d)"`. Expected: six result sets. Re-run a probe at most once.
 - [ ] **Step 4: Write `docs/bob-probe.md`** (question, answer, event line that proves it, with account details and home paths removed) and `facts.go` from the answers. `unavailablePatterns` holds the login message from probe 6 plus `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `EAI_AGAIN`, `ETIMEDOUT`.
-- [ ] **Step 5: Gate.** If probe 3 created either file, or probe 4 blocked any command, stop and take the evidence to the owner. If resume fails, set `ResumeWorks = false`. If cost is missing, set `CostReadable = false`. Both continue.
+- [ ] **Step 5: Gate.** If probe 3 created either file, or probe 4 blocked any command, stop and take the evidence to the owner. If resume fails, set `ResumeWorks` false. If cost is missing, set `CostReadable` false. Both continue.
 - [ ] **Step 6: Commit.** `go build ./...` succeeds, then `git commit -m "chore: record Bob 2.1.0 headless behaviour"`.
 
 ### Task 2: Config
@@ -177,7 +177,7 @@
 **Files:** Create `internal/bob/bob.go`, `internal/bob/bob_test.go`, `internal/fakebin/bob/main.go`, `internal/fakebin/fakebin.go`
 
 **Interfaces:**
-- Consumes: `proc.Run`, the constants from Task 1.
+- Consumes: `proc.Run`, `CurrentFacts` and `unavailablePatterns` from Task 1.
 - Produces:
   - `type Request struct { Dir, Prompt, Resume, LogPath, PIDFile string; ReadOnly bool; MaxCost, PriorCost float64; MaxTurns int; Timeout time.Duration }`
   - `type Result struct { TaskID, Final string; Cost float64 }`. `Cost` is this call's cost only; it is filled even when an error is returned.
@@ -272,7 +272,7 @@
   - `TestRejectReasonReachesNextSpec`.
   - `TestApproveStuckNeedsChangedSpec`: an unchanged spec gives an error suggesting `rework`; a changed one gives `approved`, keeps `Branch` and `BuilderTask`, clears `CheckedHead` and `ReviewedHead`, and renews rounds and cost budget.
   - `TestInterruptedSpecRerun`: a job left in `spec` is picked up by the next `WriteSpecs`.
-  - `TestCostUnreadable`: with `CostReadable` false the budget never sticks a job; turn and time limits still apply. `CostReadable`, `ResumeWorks` and the two cumulative flags are copied into unexported package variables in `bob` with getters, so tests can set them through `bob.SetFactsForTest(t, ...)`.
+  - `TestCostUnreadable`: with `CostReadable` false the budget never sticks a job; turn and time limits still apply. (Set through `bob.SetFactsForTest`.)
   - `TestBudget`: `runBob` asks for `min(StepCost, (CostBudget-Cost)/share)`; nothing left means stuck without calling Bob.
   - `TestConfigMissingOnBase`: the error says to commit and push `.factory.yml` to the base branch.
   - `TestDropRemovesCloneKeepsFiles`.
