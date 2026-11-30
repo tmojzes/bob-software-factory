@@ -122,13 +122,7 @@ func (e *Engine) draftSpec(ctx context.Context, h *job.Handle, cfg config.Config
 			continue
 		}
 		if err != nil {
-			if failed != nil && isOwnFault(err) {
-				err = errors.Join(failed, err)
-			} else if failed != nil {
-				// As text, so that the job is not blamed for err.
-				err = fmt.Errorf("%w (after %v)", err, failed)
-			}
-			return "", spec.Spec{}, err
+			return "", spec.Spec{}, afterFailure(err, failed)
 		}
 		md := spec.Extract(res.Final)
 		parsed, err := spec.Parse(md)

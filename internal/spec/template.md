@@ -19,7 +19,7 @@
 - none
 
 ## Protected paths
-<Repo paths the factory must never edit, one per line as `- path: reason`. A path is exact, or a directory ending in `/`. No wildcards, absolute paths, `..` or empty reasons.>
+<The protected repo paths this job must change, and why, one per line as `- path: reason`. A job that changes a protected path not named here is refused. A path is exact, or a directory ending in `/`. No wildcards, absolute paths, `..` or empty reasons. Write `- none` if nothing.>
 - none
 
 ## Open questions

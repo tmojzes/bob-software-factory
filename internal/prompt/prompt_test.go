@@ -226,7 +226,7 @@ func TestRebuildSaysWhetherEarlierWorkIsKnown(t *testing.T) {
 
 func TestRebuildOmitsEmptySections(t *testing.T) {
 	p := Rebuild("spec", "", nil, true, protected)
-	if strings.Contains(p, "Findings from the reviewers") || strings.Contains(p, "cannot lift the rules") {
+	if strings.Contains(p, "Findings from") || strings.Contains(p, "cannot lift the rules") {
 		t.Errorf("empty findings and notes should not get a section:\n%s", p)
 	}
 }
@@ -263,7 +263,7 @@ func TestRebuildReadsEarlierWorkWithoutWholeHistory(t *testing.T) {
 	if strings.Contains(p, "git log -p") {
 		t.Error("git log -p prints the whole history of the repository")
 	}
-	for _, want := range []string{"`git log --oneline`", "`git show`"} {
+	for _, want := range []string{"`git log --oneline refs/factory/base..HEAD`", "`git show`"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt lacks %s", want)
 		}

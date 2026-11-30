@@ -106,6 +106,17 @@ func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
 		return config.Config{}, err
 	}
 	data, err = e.Owner.Show(ctx, base, config.Filename)
+	return e.baseConfig(base, data, err)
+}
+
+// configAt is the config on a commit of the base branch.
+func (e *Engine) configAt(ctx context.Context, commit, base string) (config.Config, error) {
+	data, err := e.Owner.ShowAt(ctx, commit, config.Filename)
+	return e.baseConfig(base, data, err)
+}
+
+// baseConfig is the config that was read from the base branch with err.
+func (e *Engine) baseConfig(base string, data []byte, err error) (config.Config, error) {
 	if errors.Is(err, gitx.ErrNoFile) {
 		return config.Config{}, fmt.Errorf("origin/%s has no %s: commit and push it to the base branch %s", base, config.Filename, base)
 	}
@@ -118,7 +129,7 @@ func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
 	}
 	if cfg.Base != base {
 		return config.Config{}, fmt.Errorf("the base branch is %s according to %s, but %s according to %s on origin/%s: make them agree",
-			base, local, cfg.Base, config.Filename, base)
+			base, filepath.Join(e.Owner.Dir, config.Filename), cfg.Base, config.Filename, base)
 	}
 	return cfg, nil
 }
@@ -138,12 +149,7 @@ func (e *Engine) runBob(ctx context.Context, h *job.Handle, r bob.Request, cfg c
 		return bob.Result{}, err
 	}
 	res, err := e.Bob.Run(ctx, r)
-	saveErr := addCost(h, res.Cost)
-	if saveErr != nil && isOwnFault(err) {
-		// A cost that is not recorded is not the job's fault.
-		return res, fmt.Errorf("%w (after %v)", saveErr, err)
-	}
-	return res, errors.Join(err, saveErr)
+	return res, withSaveError(err, addCost(h, res.Cost))
 }
 
 // withinLimits returns r with the limits of one step, or errBudget. share is
@@ -232,11 +238,7 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 // removeStuckFile removes stuck.md. The caller has saved a stage that is not
 // stuck, so that a stuck job always has the file.
 func (e *Engine) removeStuckFile(id int) error {
-	err := os.Remove(e.path(id, stuckFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
+	return removeFile(e.path(id, stuckFile))
 }
 
 // specCurrent tells whether spec.md is the spec that was approved. If not,

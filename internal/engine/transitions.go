@@ -51,7 +51,7 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 
 	h.Job.Stage, h.Job.SpecHash = job.Approved, hash
 	h.Job.StuckReason, h.Job.Next = "", ""
-	h.Job.CheckedHead, h.Job.ReviewedHead = "", ""
+	forgetResults(&h.Job)
 	h.Job.RoundsLeft = cfg.Limits.Rounds
 	h.Job.CostBudget = h.Job.Cost + cfg.Limits.JobCost
 	if err := h.Save(); err != nil {

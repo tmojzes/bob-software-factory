@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/bob"
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/forge"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
@@ -50,10 +51,13 @@ type fixture struct {
 	store                *job.Store
 	engine               *Engine
 	out                  *bytes.Buffer
+	// cfg is what config has read.
+	cfg *config.Config
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	directGit(t)
 	// Before hermetic, so that the Go build cache is where it always is.
 	fakebin.Build(t)
 	fakebin.Script(t, nil)
@@ -99,6 +103,22 @@ func fixtureAt(t *testing.T, root string) *fixture {
 		owner:  filepath.Join(root, "owner"),
 		other:  filepath.Join(root, "other"),
 	}
+}
+
+var gitExecPath = sync.OnceValues(func() (string, error) {
+	out, err := exec.Command("git", "--exec-path").Output()
+	return strings.TrimSpace(string(out)), err
+})
+
+// directGit makes PATH find git itself first: the git on PATH may be a
+// wrapper that takes longer to start than most commands need.
+func directGit(t *testing.T) {
+	t.Helper()
+	dir, err := gitExecPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // hermetic keeps the developer's git configuration out of the test.

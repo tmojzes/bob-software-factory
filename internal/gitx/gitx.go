@@ -213,24 +213,37 @@ func (o Owner) Show(ctx context.Context, base, path string) ([]byte, error) {
 	if err := checkBranch(ctx, base); err != nil {
 		return nil, err
 	}
+	return o.show(ctx, remoteRef(base), "origin/"+base, path)
+}
+
+// ShowAt is Show for a commit, given by its full hash.
+func (o Owner) ShowAt(ctx context.Context, commit, path string) ([]byte, error) {
+	if err := checkCommit(commit); err != nil {
+		return nil, err
+	}
+	return o.show(ctx, commit, commit, path)
+}
+
+// show returns a file of a tree. name is what errors call the tree.
+func (o Owner) show(ctx context.Context, tree, name, path string) ([]byte, error) {
 	if !fs.ValidPath(path) {
 		return nil, fmt.Errorf("invalid path %q", path)
 	}
-	out, err := o.repo().output(ctx, "ls-tree", "-z", "--full-tree", remoteRef(base), "--", literal+path)
+	out, err := o.repo().output(ctx, "ls-tree", "-z", "--full-tree", tree, "--", literal+path)
 	if err != nil {
 		return nil, err
 	}
 	if out == "" {
-		return nil, fmt.Errorf("%s on origin/%s: %w", path, base, ErrNoFile)
+		return nil, fmt.Errorf("%s on %s: %w", path, name, ErrNoFile)
 	}
 	// <mode> SP <type> SP <object> TAB <path> NUL
-	info, name, _ := strings.Cut(strings.TrimSuffix(out, "\x00"), "\t")
-	if name != path {
-		return nil, fmt.Errorf("%q on origin/%s: git has it as %q", path, base, name)
+	info, found, _ := strings.Cut(strings.TrimSuffix(out, "\x00"), "\t")
+	if found != path {
+		return nil, fmt.Errorf("%q on %s: git has it as %q", path, name, found)
 	}
 	fields := strings.Fields(info)
 	if len(fields) != 3 || !strings.HasPrefix(fields[0], "100") {
-		return nil, fmt.Errorf("%s on origin/%s is not a regular file", path, base)
+		return nil, fmt.Errorf("%s on %s is not a regular file", path, name)
 	}
 	content, err := o.repo().output(ctx, "cat-file", "blob", fields[2])
 	if err != nil {
@@ -271,7 +284,7 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 	if _, err := c.repo().output(ctx, "init", "--quiet"); err != nil {
 		return nil, err
 	}
-	if err := c.fetchBase(ctx, o, base); err != nil {
+	if _, err := c.fetchBase(ctx, o, base); err != nil {
 		return nil, err
 	}
 	if err := c.copyIdentity(ctx, o); err != nil {
@@ -376,50 +389,86 @@ func (o Owner) removeWorktree(ctx context.Context, path string) error {
 	return err
 }
 
-// SyncBase merges the owner's origin/<base> into the current branch. A
-// conflict is not an error; like a failed merge, it is undone. With
-// uncommitted changes to tracked files it fails and changes nothing.
-func (c *Clone) SyncBase(ctx context.Context, o Owner, base string) (conflict bool, err error) {
+// SyncBase merges the owner's origin/<base> into the current branch, and
+// returns the commit that is. A conflict is not an error: conflicts are the
+// files that have one. Like a failed merge, it is undone. With uncommitted
+// changes to tracked files SyncBase fails and changes nothing.
+func (c *Clone) SyncBase(ctx context.Context, o Owner, base string) (commit string, conflicts []string, err error) {
 	if err := checkBranch(ctx, base); err != nil {
-		return false, err
+		return "", nil, err
 	}
 	changes, err := c.TrackedChanges(ctx)
 	if err != nil {
-		return false, err
+		return "", nil, err
 	}
 	if changes != "" {
-		return false, fmt.Errorf("cannot merge %s: uncommitted changes:\n%s", base, changes)
+		return "", nil, fmt.Errorf("cannot merge %s: uncommitted changes:\n%s", base, changes)
 	}
-	if err := c.fetchBase(ctx, o, base); err != nil {
-		return false, err
+	commit, err = c.fetchBase(ctx, o, base)
+	if err != nil {
+		return "", nil, err
 	}
 	if err := c.copyIdentity(ctx, o); err != nil {
-		return false, err
+		return "", nil, err
 	}
 	// The flags undo configuration that would refuse a diverged base, or
 	// hide a conflict behind a recorded resolution.
 	res, err := c.repo().run(ctx, "merge", "--quiet", "--no-edit", "--ff", "--no-rerere-autoupdate",
-		"-m", "Merge branch '"+base+"'", baseRef)
+		"-m", "Merge branch '"+base+"'", commit)
 	if err == nil && res.ExitCode == 0 {
-		return false, nil
+		return commit, nil, nil
 	}
 	if err == nil {
 		err = c.repo().failure(res, "merge")
-		var unmerged string
-		var lsErr error
-		if unmerged, lsErr = c.repo().output(ctx, "ls-files", "--unmerged"); lsErr != nil {
-			err = errors.Join(err, lsErr)
-		} else if unmerged != "" {
-			conflict, err = true, nil
+		var unmergedErr error
+		if conflicts, unmergedErr = c.unmerged(ctx); unmergedErr != nil {
+			err = errors.Join(err, unmergedErr)
+		} else if conflicts != nil {
+			err = nil
 		}
 	}
 	// merge --abort would do only for a merge that got as far as being
 	// recorded. Nothing was uncommitted, so a reset loses nothing. It has to
 	// happen even when ctx is cancelled.
 	if _, resetErr := c.repo().output(context.WithoutCancel(ctx), "reset", "--quiet", "--hard"); resetErr != nil {
-		return false, errors.Join(err, resetErr)
+		return "", nil, errors.Join(err, resetErr)
 	}
-	return conflict, err
+	if err != nil {
+		return "", nil, err
+	}
+	return commit, conflicts, nil
+}
+
+// unmerged lists the files with a merge conflict.
+func (c *Clone) unmerged(ctx context.Context) ([]string, error) {
+	out, err := c.repo().output(ctx, "ls-files", "--unmerged", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	// <mode> SP <object> SP <stage> TAB <path> NUL, sorted by path
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if _, path, ok := strings.Cut(entry, "\t"); ok {
+			paths = append(paths, path)
+		}
+	}
+	return slices.Compact(paths), nil
+}
+
+// Restore puts the clone on a branch at a commit, given by its full hash, and
+// discards all that is neither in that commit nor ignored. Nothing may be
+// running in the clone.
+func (c *Clone) Restore(ctx context.Context, branch, commit string) error {
+	if err := checkBranch(ctx, branch); err != nil {
+		return err
+	}
+	if err := checkCommit(commit); err != nil {
+		return err
+	}
+	if _, err := c.repo().output(ctx, "checkout", "--quiet", "--force", "--no-track", "-B", branch, commit, "--"); err != nil {
+		return err
+	}
+	return c.CleanUntracked(ctx)
 }
 
 // RemoveStaleLocks removes lock files that a killed git left in the clone.
@@ -470,9 +519,23 @@ func (c *Clone) Branch(ctx context.Context) (string, error) {
 }
 
 // Dirty lists uncommitted changes and untracked files, one per line as in
-// git status --porcelain. It is "" for a clean tree.
+// git status --porcelain, and more lines for what that leaves out: files
+// that git was told not to look at, and a merge that is not committed. It is
+// "" for a clean tree.
 func (c *Clone) Dirty(ctx context.Context) (string, error) {
-	return c.status(ctx, "normal")
+	status, err := c.status(ctx, "normal")
+	if err != nil {
+		return "", err
+	}
+	for _, unfinished := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD"} {
+		_, err := os.Lstat(filepath.Join(c.Dir, ".git", unfinished))
+		if err == nil {
+			status = joinLines(status, "not concluded: "+unfinished)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return status, nil
 }
 
 // TrackedChanges is Dirty without untracked files.
@@ -482,7 +545,30 @@ func (c *Clone) TrackedChanges(ctx context.Context) (string, error) {
 
 func (c *Clone) status(ctx context.Context, untracked string) (string, error) {
 	out, err := c.repo().output(ctx, "status", "--porcelain", "--ignore-submodules=none", "--untracked-files="+untracked)
-	return strings.TrimSuffix(out, "\n"), err
+	if err != nil {
+		return "", err
+	}
+	status := strings.TrimSuffix(out, "\n")
+	// <tag> SP <path> NUL, the tag in lower case for assume-unchanged and S
+	// for skip-worktree. Either hides the file from git status.
+	files, err := c.repo().output(ctx, "ls-files", "-v", "-z")
+	if err != nil {
+		return "", err
+	}
+	for entry := range strings.SplitSeq(files, "\x00") {
+		tag, path, _ := strings.Cut(entry, " ")
+		if tag == "S" || tag != strings.ToUpper(tag) {
+			status = joinLines(status, fmt.Sprintf("assume-unchanged or skip-worktree: %q", path))
+		}
+	}
+	return status, nil
+}
+
+func joinLines(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "\n" + b
 }
 
 // CleanUntracked removes untracked files, except ignored ones.
@@ -492,24 +578,34 @@ func (c *Clone) CleanUntracked(ctx context.Context) error {
 	return err
 }
 
-// ChangedPaths lists the files the branch changes relative to base. A
-// renamed file is listed under both names.
+// ChangedPaths lists the files that differ between base and HEAD. A renamed
+// file is listed under both names. base is the commit SyncBase returned: the
+// builder can move the clone's own record of it.
 //
-// The builder can move the clone's record of base. The caller must have run
-// SyncBase, which fetches it again, since the builder last ran.
-func (c *Clone) ChangedPaths(ctx context.Context) ([]string, error) {
-	out, err := c.repo().output(ctx, diffArgs("--name-only", "-z")...)
+// The trees are compared directly, not from their merge base, so nothing the
+// builder does to the history in the clone, such as a graft, can hide a
+// change. That makes base's own later changes look undone, so SyncBase must
+// have merged base.
+func (c *Clone) ChangedPaths(ctx context.Context, base string) ([]string, error) {
+	args, err := diffArgs(base, "--name-only", "-z")
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.repo().output(ctx, args...)
 	if err != nil || out == "" {
 		return nil, err
 	}
 	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
 }
 
-// Diff is the branch's patch relative to base, limited to paths if any are
-// given. Paths are literal, not patterns. As with ChangedPaths, the caller
-// must have run SyncBase since the builder last ran.
-func (c *Clone) Diff(ctx context.Context, paths ...string) (string, error) {
-	args := diffArgs("--patch", "--no-color", "--no-ext-diff", "--no-textconv")
+// Diff is the patch from base to HEAD, limited to paths if any are given.
+// Paths are literal, not patterns. As with ChangedPaths, the trees are
+// compared directly, and base is the commit that SyncBase merged.
+func (c *Clone) Diff(ctx context.Context, base string, paths ...string) (string, error) {
+	args, err := diffArgs(base, "--patch", "--no-color", "--no-ext-diff", "--no-textconv")
+	if err != nil {
+		return "", err
+	}
 	for _, path := range paths {
 		args = append(args, literal+path)
 	}
@@ -520,9 +616,12 @@ func (c *Clone) Diff(ctx context.Context, paths ...string) (string, error) {
 // variable for that would also change git commands in the owner's hooks.
 const literal = ":(literal)"
 
-func diffArgs(format ...string) []string {
+func diffArgs(base string, format ...string) ([]string, error) {
+	if err := checkCommit(base); err != nil {
+		return nil, err
+	}
 	args := append([]string{"diff", "--no-renames", "--no-relative", "--ignore-submodules=none"}, format...)
-	return append(args, baseRef+"...HEAD", "--")
+	return append(args, base, "HEAD", "--"), nil
 }
 
 // CommitsAhead counts the branch's commits that are not in base.
@@ -536,31 +635,32 @@ func (c *Clone) CommitsAhead(ctx context.Context) (int, error) {
 
 func remoteRef(base string) string { return "refs/remotes/origin/" + base }
 
-// fetchBase updates baseRef in the clone from the owner's origin/<base>.
-func (c *Clone) fetchBase(ctx context.Context, o Owner, base string) error {
+// fetchBase updates baseRef in the clone from the owner's origin/<base>, and
+// returns the commit that is.
+func (c *Clone) fetchBase(ctx context.Context, o Owner, base string) (string, error) {
 	// The common directory, because the owner may work in a linked worktree.
 	out, err := o.repo().output(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := c.repo().fetch(ctx, strings.TrimSuffix(out, "\n"), remoteRef(base), baseRef); err != nil {
-		return err
+		return "", err
 	}
 	// The builder can change the clone's configuration, and so what a fetch
 	// does there.
 	want, err := o.repo().output(ctx, "rev-parse", "--verify", remoteRef(base))
 	if err != nil {
-		return err
+		return "", err
 	}
 	got, err := c.repo().output(ctx, "rev-parse", "--verify", baseRef)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if got != want {
-		return fmt.Errorf("the clone's base is %s after fetching origin/%s, which is %s",
+		return "", fmt.Errorf("the clone's base is %s after fetching origin/%s, which is %s",
 			strings.TrimSpace(got), base, strings.TrimSpace(want))
 	}
-	return nil
+	return strings.TrimSpace(want), nil
 }
 
 // identity matches the settings that decide who a commit is by and how it
@@ -624,6 +724,16 @@ func checkBranch(ctx context.Context, name string) error {
 	return nil
 }
 
+var fullHash = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// checkCommit refuses anything but a full hash, which nobody can move.
+func checkCommit(commit string) error {
+	if !fullHash.MatchString(commit) {
+		return fmt.Errorf("%q is not the full hash of a commit", commit)
+	}
+	return nil
+}
+
 // repo is where git runs.
 type repo struct {
 	dir string
@@ -677,6 +787,8 @@ func (r repo) run(ctx context.Context, args ...string) (proc.Result, error) {
 	argv := []string{"git",
 		// Automatic maintenance would run on in the background.
 		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
+		// A clone's own monitor could keep changes from git status.
+		"-c", "core.fsmonitor=false",
 		// Adding a worktree would change the format of the owner's repo.
 		"-c", "worktree.useRelativePaths=false",
 	}

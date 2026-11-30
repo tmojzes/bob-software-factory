@@ -73,9 +73,9 @@ func Build(specMD string, protected []string) string {
 	return render("build.tmpl", struct{ Spec, Protected string }{specMD, lines(protected)})
 }
 
-// Rebuild asks the builder for another pass. findings holds the reviewers'
-// messages and notes anything else to fix, such as a merge conflict, failed
-// checks or review comments. resumed says whether Bob continues the task that
+// Rebuild asks the builder for another pass. findings holds why the last
+// round failed, such as a merge conflict, failed checks or the reviewers'
+// messages, and notes anything else to fix. resumed says whether Bob continues the task that
 // made the earlier work. If not, the prompt tells it to read that work first.
 // protected is the repository's configured list.
 func Rebuild(specMD, findings string, notes []string, resumed bool, protected []string) string {

@@ -34,16 +34,25 @@ type Job struct {
 	Feature string
 	Stage   Stage
 	// Next is the stage a stuck or rework job re-enters.
-	Next        Stage
-	Round       int
-	RoundsLeft  int
-	Cost        float64
-	CostBudget  float64
-	SpecHash    string
+	Next       Stage
+	Round      int
+	RoundsLeft int
+	Cost       float64
+	CostBudget float64
+	SpecHash   string
+	// BuilderTask is the Bob task a later round resumes, and BuilderCost what
+	// it has cost so far, over all its runs.
 	BuilderTask string
+	BuilderCost float64
 	Branch      string
 	Head        string
+	// CleanHead is set while the checks run: the commit the builder left,
+	// with a clean tree. Anything else in the clone is then not its work.
+	CleanHead string
+	// CheckedHead is the commit that passed the checks, and CheckedBase the
+	// commit of the base branch that is merged into it.
 	CheckedHead string
+	CheckedBase string
 	// ReviewedHead is the Head the reviewers last approved.
 	ReviewedHead string
 	PRURL        string
