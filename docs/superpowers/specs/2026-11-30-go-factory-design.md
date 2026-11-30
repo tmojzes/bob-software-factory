@@ -131,9 +131,19 @@ message and stops. The first build uses a new Bob task; later rounds resume it.
 
 ### Checks
 
-The program runs the repo's configured checks itself, in order, in the job's
-clone, and saves each command, exit code, duration and output. All run even when
-one fails, so the builder sees everything. **(call)**
+The program runs the repo's configured checks itself, in order, in a fresh
+checkout it makes of the job's commit with current base merged in, and saves each
+command, exit code, duration and output. All run even when one fails, so the
+builder sees everything. **(call)**
+
+The fresh checkout (`verify/`) is remade at every check step and belongs to the
+program. Changed files, protected paths and the diff reviewers see are computed
+there. The clone is only the builder's workspace: nothing in it (git settings,
+hooks, attributes, index, objects, ignored or embedded files) can produce a pass.
+Checks therefore start without ignored files and fetch their own dependencies.
+This is verification, not isolation: a builder that writes outside its clone, or
+committed code that reads outside the checkout, is out of scope. The owner
+approved this change on 2026-11-30.
 
 - Config is read from the base branch, never from the job branch.
 - A diff against base that touches a `protected` path not named in the approved
@@ -143,8 +153,9 @@ one fails, so the builder sees everything. **(call)**
 - The checks come from base, but a check such as `task test` runs the branch's
   Taskfile. That is why Taskfiles are protected.
 - An empty check list is an error: `run` refuses. **(call)**
-- Before checks, the program merges current base into the branch. A conflict goes
-  back to the builder and uses a round. Config is re-read from base at that
+- A symlink the job adds or changes that leads outside the repo fails the round.
+- Before checks, the program merges current base into the job's commit in the
+  fresh checkout. A conflict goes back to the builder and uses a round. Config is re-read from base at that
   point, so "passed" always refers to the merged commit. **(call)**
 - A dirty tree after the builder finishes is a failed check. **(call)**
 - Any new commit invalidates earlier check results and reviews.
@@ -159,7 +170,7 @@ example resource safety: ownership, partial failure, state, never deleting what
 it does not own. A repo file with a built-in's name replaces it. **(call)**
 
 Each reviewer gets the spec, the diff, the check results and read access to the
-clone. It runs with `--disable-tool-groups
+fresh checkout. It runs with `--disable-tool-groups
 edit,execute,mcp,browser,subagent,subtask,mode`. Its final message must begin
 `VERDICT: PASS` or `VERDICT: CHANGES`; the program saves it. Anything else is
 retried once, then the job is stuck. All reviewers finish before the builder
@@ -172,8 +183,9 @@ rounds and of `job-cost`; `status` always shows the job's total. **(call)**
 
 ### PR and rework
 
-When everything passes, the program fetches the branch from the clone, pushes it
-to `origin`, and opens a PR with `gh`. The body holds the spec, a check table,
+When everything passes, the program pushes exactly the checked commit from the
+fresh checkout to `origin`, with the owner's hooks on, and opens a PR with `gh`. It
+remembers what it pushed and builds later versions on it, so it never has to force. The body holds the spec, a check table,
 verdicts, rounds and cost. If CI exists and fails, the owner uses `rework`; the
 program does not wait for CI. **(call, changed from the earlier sketch, since the
 example repo has no CI and waiting would keep `run` busy)**
@@ -239,8 +251,9 @@ lets the spec name `.factory.yml`. **(call)**
 - Program: this repo, `cmd/factory` and `internal/`. Nothing company-specific. **(call)**
 - Jobs: `~/.local/state/factory/<repo-id>/<job-id>/` with `job.json`, `spec.md`,
   `rounds/<n>/` (checks, reviews, Bob event log) and `stuck.md`. Never in a repo.
-- Clones: beside the job, with the remote removed, so only the program pushes.
-  They are removed after merge, close or drop; job files are kept. **(call)**
+- Clones and fresh checkouts: in the job folder, without a remote, so only the
+  program pushes. They are removed after merge, close or drop; job files are kept.
+  **(call)**
 
 ## Bob facts to build on
 
