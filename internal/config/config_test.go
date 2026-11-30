@@ -86,10 +86,17 @@ func TestParseErrors(t *testing.T) {
 		{"negative job-cost", "checks: [x]\nlimits: {job-cost: -1}\n", "limits.job-cost"},
 		{"negative step-turns", "checks: [x]\nlimits: {step-turns: -1}\n", "limits.step-turns"},
 		{"negative step-timeout", "checks: [x]\nlimits: {step-timeout: -1m}\n", "limits.step-timeout"},
+		{"zero step-timeout", "checks: [x]\nlimits: {step-timeout: 0s}\n", "limits.step-timeout"},
 		{"zero step-cost", "checks: [x]\nlimits: {step-cost: 0}\n", "limits.step-cost"},
+		{"nan step-cost", "checks: [x]\nlimits: {step-cost: .nan}\n", "limits.step-cost"},
+		{"inf job-cost", "checks: [x]\nlimits: {job-cost: .inf}\n", "limits.job-cost"},
+		{"zero job-cost", "checks: [x]\nlimits: {job-cost: 0}\n", "limits.job-cost"},
+		{"zero step-turns", "checks: [x]\nlimits: {step-turns: 0}\n", "limits.step-turns"},
 		{"bad duration", "checks: [x]\nlimits: {step-timeout: soon}\n", "limits.step-timeout"},
 		{"bad reviewer", "checks: [x]\nreviewers: [Spec]\n", "reviewers"},
+		{"empty reviewers", "checks: [x]\nreviewers: []\n", "reviewers"},
 		{"bad protected glob", "checks: [x]\nprotected: ['[']\n", "protected"},
+		{"trailing-slash glob", "checks: [x]\nprotected: ['docs/*/']\n", "protected"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

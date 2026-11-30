@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"regexp"
 	"strings"
@@ -86,6 +87,9 @@ func Parse(data []byte) (Config, error) {
 	cfg.Checks = r.Checks
 
 	if r.Reviewers != nil {
+		if len(r.Reviewers) == 0 {
+			return Config{}, errors.New("reviewers: at least one reviewer is required")
+		}
 		for _, name := range r.Reviewers {
 			if !reviewerName.MatchString(name) {
 				return Config{}, fmt.Errorf("reviewers: %q must match %s", name, reviewerName)
@@ -97,6 +101,9 @@ func Parse(data []byte) (Config, error) {
 	if r.Protected != nil {
 		for _, entry := range r.Protected {
 			if isGlob(entry) {
+				if strings.HasSuffix(entry, "/") {
+					return Config{}, fmt.Errorf("protected: %q is a glob ending in /, which cannot match; use a directory name or a file glob", entry)
+				}
 				if _, err := path.Match(strings.ToLower(entry), ""); err != nil {
 					return Config{}, fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
 				}
@@ -125,26 +132,26 @@ func applyLimits(l *Limits, r *rawLimits) error {
 		if err != nil {
 			return fmt.Errorf("limits.step-timeout: %w", err)
 		}
-		if d < 0 {
-			return errors.New("limits.step-timeout: must not be negative")
+		if d <= 0 {
+			return errors.New("limits.step-timeout: must be positive")
 		}
 		l.StepTimeout = d
 	}
 	if r.StepCost != nil {
-		if *r.StepCost <= 0 {
-			return errors.New("limits.step-cost: must be positive")
+		if !isPositiveFinite(*r.StepCost) {
+			return errors.New("limits.step-cost: must be a positive finite number")
 		}
 		l.StepCost = *r.StepCost
 	}
 	if r.StepTurns != nil {
-		if *r.StepTurns < 0 {
-			return errors.New("limits.step-turns: must not be negative")
+		if *r.StepTurns <= 0 {
+			return errors.New("limits.step-turns: must be positive")
 		}
 		l.StepTurns = *r.StepTurns
 	}
 	if r.JobCost != nil {
-		if *r.JobCost < 0 {
-			return errors.New("limits.job-cost: must not be negative")
+		if !isPositiveFinite(*r.JobCost) {
+			return errors.New("limits.job-cost: must be a positive finite number")
 		}
 		l.JobCost = *r.JobCost
 	}
@@ -172,11 +179,11 @@ func protects(pattern, name string) bool {
 	pat := strings.ToLower(strings.TrimPrefix(pattern, "./"))
 	name = strings.ToLower(strings.TrimPrefix(name, "./"))
 	switch {
-	case strings.HasSuffix(pat, "/"):
-		return name == pat || name == strings.TrimSuffix(pat, "/") || strings.HasPrefix(name, pat)
 	case isGlob(pat):
 		ok, _ := path.Match(pat, name)
 		return ok
+	case strings.HasSuffix(pat, "/"):
+		return name == pat || name == strings.TrimSuffix(pat, "/") || strings.HasPrefix(name, pat)
 	default:
 		return name == pat
 	}
@@ -184,4 +191,8 @@ func protects(pattern, name string) bool {
 
 func isGlob(s string) bool {
 	return strings.ContainsAny(s, "*?[")
+}
+
+func isPositiveFinite(f float64) bool {
+	return f > 0 && !math.IsInf(f, 0)
 }
