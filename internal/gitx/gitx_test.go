@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -193,6 +195,7 @@ func TestRepoIDAndOriginHost(t *testing.T) {
 		{"git@git.example.com:org/a thing:x.git", "git.example.com:org/a thing:x.git", "a-thing-x", "git.example.com"},
 		{"https://git.example.com/org/..", "https://git.example.com/org/..", "..", "git.example.com"},
 		{"https://git.example.com", "https://git.example.com", "git.example.com", "git.example.com"},
+		{"https://git.example.com/org/thing.git?access_token=hunter2", "https://git.example.com/org/thing.git", "thing", "git.example.com"},
 		{"/srv/git/thing.git", "/srv/git/thing.git", "thing", ""},
 		{"file:///srv/git/thing.git", "file:///srv/git/thing.git", "thing", ""},
 	} {
@@ -208,6 +211,20 @@ func TestRepoIDAndOriginHost(t *testing.T) {
 		}
 	}
 
+	// The host would be part of a password.
+	for _, url := range []string{
+		"https://me:hunt/er2@git.example.com/org/thing.git",
+		"https://hunt/er2@git.example.com/org/thing.git",
+		"ssh://me:hunt/er2@git.example.com/org/thing.git",
+	} {
+		git(t, f.owner.Dir, "config", "remote.origin.url", url)
+		id, idErr := f.owner.RepoID(t.Context())
+		host, hostErr := f.owner.OriginHost(t.Context())
+		if idErr == nil || hostErr == nil || strings.Contains(fmt.Sprint(id, host, idErr, hostErr), "er2") {
+			t.Errorf("%s: %q, %v; %q, %v", url, id, idErr, host, hostErr)
+		}
+	}
+
 	git(t, f.owner.Dir, "remote", "remove", "origin")
 	if id, err := f.owner.RepoID(t.Context()); err == nil || !strings.Contains(err.Error(), "origin") {
 		t.Errorf("no origin: %q, %v", id, err)
@@ -216,23 +233,46 @@ func TestRepoIDAndOriginHost(t *testing.T) {
 
 func TestErrorsHideCredentials(t *testing.T) {
 	f := newFixture(t)
+	c := f.clone()
 	t.Setenv("no_proxy", "*")
+	ctx := t.Context()
+	wantHidden := func(url string) {
+		t.Helper()
+		fetchErr := f.owner.Fetch(ctx, "main")
+		pushErr := f.owner.Push(ctx, c, job)
+		_, hostErr := f.owner.OriginHost(ctx)
+		_, idErr := f.owner.RepoID(ctx)
+		all := fmt.Sprint(f.owner.Reachable(ctx), fetchErr, pushErr, hostErr, idErr)
+		if fetchErr == nil || pushErr == nil || strings.Contains(all, "hunt") || strings.Contains(all, "er2") {
+			t.Errorf("%s: %s", url, all)
+		}
+	}
 	for _, url := range []string{
 		"https://me:hunter2@127.0.0.1:1/org/thing.git",
 		"https://hunter2@127.0.0.1:1/org/thing.git",
 		"https://me:hunter2@[bad/org/thing.git",
+		"https://me:hunt/er2@127.0.0.1:1/org/thing.git",
+		"https://hunt/er2@127.0.0.1:1/org/thing.git",
+		"https://me:hunt'er2@127.0.0.1:1/org/thing.git",
+		"https://me:hunt er2@127.0.0.1:1/org/thing.git",
+		"https://me:hunt%20er2@127.0.0.1:1/org/thing.git",
+		"https://127.0.0.1:1/org/thing.git?access_token=hunter2",
+		"https://127.0.0.1:1/org/thing.git?access_token=hunt'er2",
 		"nosuch://me:hunter2@127.0.0.1/org/thing.git",
 		"file://me:hunter2@host/no/such/thing.git",
 	} {
 		git(t, f.owner.Dir, "config", "remote.origin.url", url)
-		_, hostErr := f.owner.OriginHost(t.Context())
-		err := f.owner.Reachable(t.Context())
-		if err == nil || strings.Contains(fmt.Sprint(err, hostErr), "hunter2") {
-			t.Errorf("%s: %v, %v", url, err, hostErr)
-		}
+		wantHidden(url)
 	}
-	got := redact("fatal: 'https://me:p@hunter2@h/x' and ssh://hunter2@h:1/y (git@h:z) https://h/@scope\n")
-	if want := "fatal: 'https://h/x' and ssh://h:1/y (git@h:z) https://h/@scope\n"; got != want {
+	git(t, f.owner.Dir, "config", "remote.origin.url", "https://127.0.0.1:1/org/thing.git")
+	git(t, f.owner.Dir, "config", "remote.origin.pushurl", "https://hunt/er2@127.0.0.1:1/org/thing.git")
+	wantHidden("push URL")
+	git(t, f.owner.Dir, "config", "--unset", "remote.origin.pushurl")
+	git(t, f.owner.Dir, "config", "url.https://hunt/er2@127.0.0.1:1/.insteadOf", "https://127.0.0.1:1/")
+	wantHidden("insteadOf")
+
+	got := message(proc.Result{Stderr: "fatal: 'https://me:p@hunter2@h/x?token=hunter2': no\nssh://hunter2@h:1/y (git@h:z)\n"}, nil)
+	if want := "fatal: 'https://h/x': no\nssh://h:1/y (git@h:z)"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -271,6 +311,7 @@ func TestShow(t *testing.T) {
 	f := newFixture(t)
 	f.upstream("dir/a [1] *.md", "odd name\r\n\x00")
 	f.upstream("dir/a 1 x.md", "wrong file\n")
+	f.upstream("dir/\u00fc.md", "composed\n")
 	if err := os.Symlink("Taskfile.yml", filepath.Join(f.other, "link")); err != nil {
 		t.Fatal(err)
 	}
@@ -300,10 +341,19 @@ func TestShow(t *testing.T) {
 		"missing ref": {t.Context(), f.owner, "nosuch", ".factory.yml"},
 		"no repo":     {t.Context(), Owner{Dir: f.root}, "main", ".factory.yml"},
 		"cancelled":   {cancelled, f.owner, "main", "dir/missing.md"},
+		"dot":         {t.Context(), f.owner, "main", "./.factory.yml"},
+		"dot missing": {t.Context(), f.owner, "main", "./missing.md"},
+		"two slashes": {t.Context(), f.owner, "main", "dir//a 1 x.md"},
+		"dot dot":     {t.Context(), f.owner, "main", "dir/../.factory.yml"},
+		"root":        {t.Context(), f.owner, "main", "."},
+		"unnormal":    {t.Context(), f.owner, "main", "dir/u\u0308.md"},
 		"directory":   {t.Context(), f.owner, "main", "dir"},
 		"symlink":     {t.Context(), f.owner, "main", "link"},
 	} {
 		got, err := tc.o.Show(tc.ctx, tc.base, tc.path)
+		if name == "unnormal" && errors.Is(err, ErrNoFile) && runtime.GOOS != "darwin" {
+			continue // only macOS treats the two spellings as one name
+		}
 		if err == nil || errors.Is(err, ErrNoFile) {
 			t.Errorf("%s: got %q, %v", name, got, err)
 		}
@@ -802,6 +852,327 @@ func TestPushNeverForces(t *testing.T) {
 	wantRefused("rewritten branch")
 	git(t, f.owner.Dir, "config", "remote.origin.mirror", "true")
 	wantRefused("mirror remote")
+}
+
+// snapshot is every file of a checkout, outside .git, with its content.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && d.Name() == ".git":
+			return filepath.SkipDir
+		case !d.IsDir():
+			files[path] = readFile(t, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestPushHooksSeeTheJob(t *testing.T) {
+	for name, hooks := range map[string]string{"default": ".git/hooks", "relative hooksPath": "tools/hooks"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if name != "default" {
+				git(t, f.owner.Dir, "config", "core.hooksPath", hooks)
+			}
+			ran := filepath.Join(f.root, "ran")
+			writeScript(t, filepath.Join(f.owner.Dir, hooks, "pre-push"),
+				"echo edited by hook >>Taskfile.yml\n"+
+					"git ls-files '*.txt' >'"+ran+"'\n"+
+					"if grep -q WIP Taskfile.yml; then echo found WIP >&2; exit 1; fi\n")
+			writeFile(t, filepath.Join(f.owner.Dir, "Taskfile.yml"), "WIP\n")
+			c := f.clone()
+			commit(t, c.Dir, "a.txt", "a\n")
+			// The job must not be able to replace the owner's hook.
+			commit(t, c.Dir, "tools/hooks/pre-push", "#!/bin/sh\necho job hook >'"+ran+"'\n")
+			git(t, c.Dir, "update-index", "--chmod=+x", "tools/hooks/pre-push")
+			git(t, c.Dir, "commit", "--quiet", "-m", "executable")
+			files, trees := snapshot(t, f.owner.Dir), git(t, f.owner.Dir, "worktree", "list")
+			if err := f.owner.Push(t.Context(), c, job); err != nil {
+				t.Fatal(err)
+			}
+			if after := snapshot(t, f.owner.Dir); !maps.Equal(files, after) {
+				t.Errorf("before:\n%q\nafter:\n%q", files, after)
+			}
+			if after := git(t, f.owner.Dir, "worktree", "list"); after != trees {
+				t.Errorf("worktrees before:\n%s\nafter:\n%s", trees, after)
+			}
+			if got := readFile(t, ran); got != "a.txt\n" {
+				t.Errorf("the hook saw %q", got)
+			}
+			if got, want := git(t, f.origin, "rev-parse", job), git(t, c.Dir, "rev-parse", "HEAD"); got != want {
+				t.Errorf("pushed %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestFailedPushLeavesNothing(t *testing.T) {
+	setup := func(t *testing.T, hook string) (f *fixture, c *Clone, wantUnchanged func()) {
+		f = newFixture(t)
+		// The owner's own worktree, whose directory is away, must survive.
+		away := filepath.Join(f.root, "away")
+		git(t, f.owner.Dir, "worktree", "add", "--quiet", "--detach", away)
+		if err := os.Rename(away, away+"-for-now"); err != nil {
+			t.Fatal(err)
+		}
+		writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "pre-push"), hook)
+		c = f.clone()
+		commit(t, c.Dir, "a.txt", "a\n")
+		state := func() string {
+			entries, err := os.ReadDir(f.root)
+			return fmt.Sprint(entries, err, git(t, f.owner.Dir, "worktree", "list", "--porcelain"), git(t, f.origin, "for-each-ref"))
+		}
+		before := state()
+		return f, c, func() {
+			t.Helper()
+			if after := state(); after != before {
+				t.Errorf("before:\n%s\nafter:\n%s", before, after)
+			}
+		}
+	}
+	t.Run("rejected", func(t *testing.T) {
+		f, c, wantUnchanged := setup(t, "echo not today >&2; exit 1\n")
+		if err := f.owner.Push(t.Context(), c, job); err == nil || !strings.Contains(err.Error(), "not today") {
+			t.Errorf("got %v", err)
+		}
+		wantUnchanged()
+	})
+	const hang = "echo $$ >\"$(git rev-parse --git-common-dir)/started\"; exec sleep 60\n"
+	t.Run("cancelled", func(t *testing.T) {
+		f, c, wantUnchanged := setup(t, hang)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			for ctx.Err() == nil {
+				if _, err := os.Stat(filepath.Join(f.owner.Dir, ".git", "started")); err == nil {
+					cancel()
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		if err := f.owner.Push(ctx, c, job); !errors.Is(err, context.Canceled) {
+			t.Errorf("got %v", err)
+		}
+		wantUnchanged()
+	})
+	t.Run("timed out", func(t *testing.T) {
+		f, c, wantUnchanged := setup(t, hang)
+		old := pushTimeout
+		pushTimeout = time.Second
+		t.Cleanup(func() { pushTimeout = old })
+		if err := f.owner.Push(t.Context(), c, job); !errors.Is(err, proc.ErrTimeout) || !strings.Contains(err.Error(), "git push") {
+			t.Errorf("got %v", err)
+		}
+		wantUnchanged()
+	})
+}
+
+func TestPushUsesItsOwnTimeout(t *testing.T) {
+	f := newFixture(t)
+	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "pre-push"), "sleep 3\n")
+	c := f.clone()
+	old := gitTimeout
+	gitTimeout = 2 * time.Second
+	t.Cleanup(func() { gitTimeout = old })
+	if err := f.owner.Push(t.Context(), c, job); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPushAfterKilledPush(t *testing.T) {
+	for name, damage := range map[string]func(t *testing.T, f *fixture, tree string){
+		"complete": func(*testing.T, *fixture, string) {},
+		"locked": func(t *testing.T, f *fixture, tree string) {
+			git(t, f.owner.Dir, "worktree", "lock", tree)
+		},
+		"directory gone": func(t *testing.T, f *fixture, tree string) {
+			if err := os.RemoveAll(tree); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"not linked yet": func(t *testing.T, f *fixture, tree string) {
+			if err := os.Remove(filepath.Join(tree, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			c := f.clone()
+			trees := git(t, f.owner.Dir, "worktree", "list")
+			tree := c.Dir + pushSuffix
+			git(t, f.owner.Dir, "worktree", "add", "--quiet", "--detach", tree)
+			damage(t, f, tree)
+			if err := f.owner.Push(t.Context(), c, job); err != nil {
+				t.Fatal(err)
+			}
+			if after := git(t, f.owner.Dir, "worktree", "list"); after != trees {
+				t.Errorf("worktrees before:\n%s\nafter:\n%s", trees, after)
+			}
+			if _, err := os.Stat(tree); err == nil {
+				t.Error("the worktree is still there")
+			}
+		})
+	}
+}
+
+func TestCloneTakesOwnersIdentity(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.root, "config", "--global", "gpg.program", "global-gpg")
+	signer := filepath.Join(f.root, "signer")
+	// Stands in for gpg: any signature will do.
+	writeScript(t, signer, "echo '[GNUPG:] SIG_CREATED ' >&2; cat >/dev/null; echo fake signature\n")
+	included := filepath.Join(f.root, "work.gitconfig")
+	writeFile(t, included, "[user]\n\temail = work@example.com\n[gpg]\n\tprogram = "+signer+"\n[commit]\n\tgpgSign\n")
+	ownerDir, err := filepath.EvalSymlinks(f.owner.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.root, "config", "--global", "includeIf.gitdir:"+ownerDir+"/.path", included)
+	git(t, f.owner.Dir, "config", "user.name", "Local\nName")
+	git(t, f.owner.Dir, "config", "user.signingKey", "-key")
+
+	c := f.clone()
+	local := func(key string) string {
+		t.Helper()
+		out, _ := exec.Command("git", "-C", c.Dir, "config", "--local", "--get-all", key).Output()
+		return strings.TrimSuffix(string(out), "\n")
+	}
+	want := func(values map[string]string) {
+		t.Helper()
+		for key, value := range values {
+			if got := local(key); got != value {
+				t.Errorf("%s is %q, want %q", key, got, value)
+			}
+		}
+	}
+	want(map[string]string{
+		"user.name":       "Local\nName",
+		"user.email":      "work@example.com",
+		"user.signingKey": "-key",
+		"gpg.program":     signer,
+		"commit.gpgSign":  "true",
+		"gpg.format":      "",
+		"core.pager":      "",
+	})
+
+	git(t, f.owner.Dir, "config", "user.name", "New Name")
+	git(t, f.owner.Dir, "config", "--unset", "user.signingKey")
+	git(t, f.owner.Dir, "config", "gpg.ssh.defaultKeyCommand", "cmd")
+	git(t, c.Dir, "config", "--add", "user.email", "builder@example.com")
+	commit(t, c.Dir, "b.txt", "b\n")
+	f.upstream("a.txt", "a\n")
+	f.fetch()
+	if conflict, err := c.SyncBase(t.Context(), f.owner, "main"); conflict || err != nil {
+		t.Fatal(conflict, err)
+	}
+	want(map[string]string{
+		"user.name":                 "New Name",
+		"user.email":                "work@example.com",
+		"user.signingKey":           "",
+		"gpg.ssh.defaultKeyCommand": "cmd",
+	})
+	merge := git(t, c.Dir, "cat-file", "commit", "HEAD")
+	if !strings.Contains(merge, "author New Name <work@example.com>") || !strings.Contains(merge, "fake signature") {
+		t.Errorf("merge commit:\n%s", merge)
+	}
+}
+
+func TestRemoveStaleLocks(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	commit(t, c.Dir, "b.txt", "b\n")
+	f.upstream("a.txt", "a\n")
+	f.fetch()
+	for _, lock := range []string{"index.lock", "HEAD.lock", "config.lock", "refs/factory/base.lock", "refs/heads/" + job + ".lock"} {
+		path := filepath.Join(c.Dir, ".git", lock)
+		writeFile(t, path, "")
+		git(t, f.owner.Dir, "config", "user.name", lock) // for config.lock
+		if _, err := c.SyncBase(t.Context(), f.owner, "main"); err == nil {
+			t.Errorf("%s: no error, so this test proves nothing", lock)
+		}
+		if err := c.RemoveStaleLocks(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if conflict, err := c.SyncBase(t.Context(), f.owner, "main"); conflict || err != nil {
+			t.Errorf("%s: conflict=%v, %v", lock, conflict, err)
+		}
+		git(t, c.Dir, "reset", "--quiet", "--hard", "HEAD^")
+		f.upstream("a.txt", lock)
+		f.fetch()
+	}
+
+	// Only lock files go, and only from the clone's own repository.
+	kept := filepath.Join(c.Dir, ".git", "refs", "heads", "kept.lock.x")
+	writeFile(t, kept, "")
+	if err := c.RemoveStaleLocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	readFile(t, kept)
+	ownerLock := filepath.Join(f.owner.Dir, ".git", "index.lock")
+	writeFile(t, ownerLock, "")
+	impostor := filepath.Join(f.root, "impostor")
+	if err := os.Mkdir(impostor, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.owner.Dir, ".git"), filepath.Join(impostor, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Clone{Dir: impostor}).RemoveStaleLocks(t.Context()); err == nil {
+		t.Error("symlinked .git: no error")
+	}
+	readFile(t, ownerLock)
+}
+
+// The builder controls the clone's repository. None of this may hide what
+// the branch changes.
+func TestChangesCannotBeHidden(t *testing.T) {
+	setup := func(t *testing.T) (*fixture, *Clone) {
+		f := newFixture(t)
+		c := f.clone()
+		commit(t, c.Dir, "Taskfile.yml", "weakened\n")
+		return f, c
+	}
+	wantSeen := func(t *testing.T, c *Clone) {
+		t.Helper()
+		paths, err := c.ChangedPaths(t.Context())
+		if err != nil || !slices.Equal(paths, []string{"Taskfile.yml"}) {
+			t.Errorf("changed paths %q, %v", paths, err)
+		}
+		if diff, err := c.Diff(t.Context(), "Taskfile.yml"); err != nil || !strings.Contains(diff, "+weakened\n") {
+			t.Errorf("diff %q, %v", diff, err)
+		}
+	}
+	t.Run("replaced tree", func(t *testing.T) {
+		_, c := setup(t)
+		git(t, c.Dir, "replace", "HEAD^{tree}", "refs/factory/base^{tree}")
+		wantSeen(t, c)
+	})
+	t.Run("moved base", func(t *testing.T) {
+		f, c := setup(t)
+		git(t, c.Dir, "update-ref", "refs/factory/base", "HEAD")
+		if conflict, err := c.SyncBase(t.Context(), f.owner, "main"); conflict || err != nil {
+			t.Fatal(conflict, err)
+		}
+		wantSeen(t, c)
+	})
+	t.Run("base fetched from elsewhere", func(t *testing.T) {
+		f, c := setup(t)
+		git(t, c.Dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		common := git(t, f.owner.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		git(t, c.Dir, "config", "url."+c.Dir+".insteadOf", common)
+		if conflict, err := c.SyncBase(t.Context(), f.owner, "main"); conflict || err == nil {
+			t.Errorf("conflict=%v, %v", conflict, err)
+		}
+	})
 }
 
 func TestGitNeverPrompts(t *testing.T) {

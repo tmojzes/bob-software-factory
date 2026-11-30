@@ -4,13 +4,17 @@
 package gitx
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,13 +29,19 @@ var ErrNoFile = errors.New("no such file")
 // or a credential fails.
 var gitTimeout = 2 * time.Minute
 
+// pushTimeout is longer, since the owner's pre-push hook may run tests.
+var pushTimeout = 10 * time.Minute
+
 const (
 	// baseRef is where a clone keeps the base branch it was last synced to.
 	baseRef = "refs/factory/base"
 	// jobRefs is where the owner's repo keeps the branches it pushes.
 	jobRefs = "refs/factory/jobs/"
 
+	// Beside a clone there may be an unfinished one, and the worktree it
+	// is pushed from.
 	partialSuffix = ".partial"
+	pushSuffix    = ".push"
 )
 
 // Owner is the owner's checkout.
@@ -72,6 +82,8 @@ func (o Owner) OriginHost(ctx context.Context) (string, error) {
 	return host, nil
 }
 
+var errBadOrigin = errors.New("the URL of remote origin is not valid; if it has a password, percent-encode it")
+
 func (o Owner) origin(ctx context.Context) (url, host string, err error) {
 	res, err := o.repo().run(ctx, "config", "--get", "remote.origin.url")
 	if err != nil {
@@ -82,34 +94,46 @@ func (o Owner) origin(ctx context.Context) (url, host string, err error) {
 		return "", "", errors.New("the repo has no remote named origin")
 	}
 	if res.ExitCode != 0 {
-		return "", "", failure(res, "config")
+		return "", "", o.repo().failure(res, "config")
 	}
-	url, host = splitOrigin(raw)
-	return url, host, nil
+	return splitOrigin(raw)
 }
 
-// splitOrigin returns the URL without user name and password, and its host.
-// Parsing by hand keeps the URL out of error messages.
-func splitOrigin(raw string) (url, host string) {
+// splitOrigin returns the URL without anything that may be a credential,
+// and its host. Parsing by hand keeps the URL out of error messages.
+func splitOrigin(raw string) (url, host string, err error) {
 	if scheme, rest, ok := strings.Cut(raw, "://"); ok {
 		authority, path := rest, ""
 		if i := strings.Index(rest, "/"); i >= 0 {
 			authority, path = rest[:i], rest[i:]
 		}
-		authority = withoutUser(authority)
-		host, _, _ = strings.Cut(authority, ":")
-		if v6, _, ok := strings.Cut(authority, "]"); ok {
-			host = strings.TrimPrefix(v6, "[")
+		if strings.HasPrefix(scheme, "http") {
+			if i := strings.IndexAny(path, "?#"); i >= 0 {
+				path = path[:i]
+			}
+			// With an unescaped slash in a password, the URL ends up with
+			// part of it as its host and the rest in its path.
+			if strings.Contains(path, "@") {
+				return "", "", errBadOrigin
+			}
 		}
-		return scheme + "://" + authority + path, host
+		authority = withoutUser(authority)
+		host, port, _ := strings.Cut(authority, ":")
+		if v6, rest, ok := strings.Cut(authority, "]"); ok {
+			host, port = strings.TrimPrefix(v6, "["), strings.TrimPrefix(rest, ":")
+		}
+		if strings.Trim(port, "0123456789") != "" {
+			return "", "", errBadOrigin
+		}
+		return scheme + "://" + authority + path, host, nil
 	}
 	// [user@]host:path, unless a slash comes first: then it is a local path.
 	host, path, ok := strings.Cut(raw, ":")
 	if !ok || strings.Contains(host, "/") {
-		return raw, ""
+		return raw, "", nil
 	}
 	host = withoutUser(host)
-	return host + ":" + path, host
+	return host + ":" + path, host, nil
 }
 
 func withoutUser(authority string) string {
@@ -118,7 +142,11 @@ func withoutUser(authority string) string {
 
 // Reachable checks that origin answers.
 func (o Owner) Reachable(ctx context.Context) error {
-	_, err := o.repo().output(ctx, "ls-remote", "--quiet", "origin", "HEAD")
+	repo, err := o.network(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = repo.output(ctx, "ls-remote", "--quiet", "origin", "HEAD")
 	return err
 }
 
@@ -127,7 +155,56 @@ func (o Owner) Fetch(ctx context.Context, base string) error {
 	if err := checkBranch(ctx, base); err != nil {
 		return err
 	}
-	return o.repo().fetch(ctx, "origin", "refs/heads/"+base, remoteRef(base))
+	repo, err := o.network(ctx)
+	if err != nil {
+		return err
+	}
+	return repo.fetch(ctx, "origin", "refs/heads/"+base, remoteRef(base))
+}
+
+// network is the owner's repo for commands that contact origin: their
+// errors do not show what may be credentials in the URLs in use. Patterns
+// alone would miss parts of malformed URLs, such as "Could not resolve
+// host" followed by half a password.
+func (o Owner) network(ctx context.Context) (repo, error) {
+	r := o.repo()
+	entries, err := r.config(ctx, `^remote\.origin\.(url|pushurl)$|^url\..*\.(insteadof|pushinsteadof)$`)
+	if err != nil {
+		return repo{}, err
+	}
+	for key, values := range entries {
+		// For insteadOf, the key holds the URL that is used.
+		for _, text := range append(values, key) {
+			r.secrets = append(r.secrets, credentials(text)...)
+		}
+	}
+	// A longer one may contain a shorter one.
+	slices.SortFunc(r.secrets, func(a, b string) int { return len(b) - len(a) })
+	return r, nil
+}
+
+// credentials returns the parts of a URL that may be credentials: all in
+// front of its last @, and its query.
+func credentials(url string) []string {
+	_, rest, ok := strings.Cut(url, "://")
+	if !ok {
+		return nil
+	}
+	suspect := rest[:max(strings.LastIndex(rest, "@"), 0)]
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		suspect += " " + rest[i:]
+	}
+	var parts []string
+	for _, part := range strings.FieldsFunc(suspect, func(c rune) bool { return strings.ContainsRune(":/@?#&= ", c) }) {
+		if part == "git" {
+			continue // the usual ssh user
+		}
+		parts = append(parts, part)
+		if plain, err := neturl.PathUnescape(part); err == nil && plain != part {
+			parts = append(parts, plain)
+		}
+	}
+	return parts
 }
 
 // Show returns a file from origin/<base>, or ErrNoFile if it has none. path
@@ -136,14 +213,20 @@ func (o Owner) Show(ctx context.Context, base, path string) ([]byte, error) {
 	if err := checkBranch(ctx, base); err != nil {
 		return nil, err
 	}
-	out, err := o.repo().output(ctx, "ls-tree", "-z", "--full-tree", remoteRef(base), "--", path)
+	if !fs.ValidPath(path) {
+		return nil, fmt.Errorf("invalid path %q", path)
+	}
+	out, err := o.repo().output(ctx, "ls-tree", "-z", "--full-tree", remoteRef(base), "--", literal+path)
 	if err != nil {
 		return nil, err
+	}
+	if out == "" {
+		return nil, fmt.Errorf("%s on origin/%s: %w", path, base, ErrNoFile)
 	}
 	// <mode> SP <type> SP <object> TAB <path> NUL
 	info, name, _ := strings.Cut(strings.TrimSuffix(out, "\x00"), "\t")
 	if name != path {
-		return nil, fmt.Errorf("%s on origin/%s: %w", path, base, ErrNoFile)
+		return nil, fmt.Errorf("%q on origin/%s: git has it as %q", path, base, name)
 	}
 	fields := strings.Fields(info)
 	if len(fields) != 3 || !strings.HasPrefix(fields[0], "100") {
@@ -191,6 +274,9 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 	if err := c.fetchBase(ctx, o, base); err != nil {
 		return nil, err
 	}
+	if err := c.copyIdentity(ctx, o); err != nil {
+		return nil, err
+	}
 	if _, err := c.repo().output(ctx, "checkout", "--quiet", "--no-track", "-b", branch, baseRef, "--"); err != nil {
 		return nil, err
 	}
@@ -201,8 +287,10 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 }
 
 // Push pushes the clone's branch to origin. It never forces: a remote
-// branch that is not an ancestor makes it fail.
-func (o Owner) Push(ctx context.Context, c *Clone, branch string) error {
+// branch that is not an ancestor makes it fail. The owner's hooks run, but
+// in a temporary worktree: they see the job's files, and cannot see or
+// change what the owner is working on.
+func (o Owner) Push(ctx context.Context, c *Clone, branch string) (err error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return err
 	}
@@ -214,8 +302,77 @@ func (o Owner) Push(ctx context.Context, c *Clone, branch string) error {
 	if err := o.repo().fetch(ctx, from, "refs/heads/"+branch, ref); err != nil {
 		return err
 	}
-	_, err = o.repo().output(ctx, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no",
+	push, err := o.network(ctx)
+	if err != nil {
+		return err
+	}
+	if push.hooks, err = o.relativeHooks(ctx); err != nil {
+		return err
+	}
+	push.dir = from + pushSuffix
+	push.isRoot = true
+	push.timeout = pushTimeout
+
+	// A killed push may have left its worktree.
+	if err := o.removeWorktree(ctx, push.dir); err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, o.removeWorktree(context.WithoutCancel(ctx), push.dir))
+	}()
+	add := o.repo()
+	add.hooks = push.hooks
+	if _, err := add.output(ctx, "worktree", "add", "--quiet", "--detach", push.dir, ref); err != nil {
+		return err
+	}
+	_, err = push.output(ctx, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no",
 		"origin", ref+":refs/heads/"+branch)
+	return err
+}
+
+// relativeHooks is the absolute form of a relative core.hooksPath, or "".
+// Git would look for it in the worktree it runs in, where the job could
+// have replaced the owner's hooks.
+func (o Owner) relativeHooks(ctx context.Context) (string, error) {
+	res, err := o.repo().run(ctx, "config", "--type=path", "--get", "core.hooksPath")
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSuffix(res.Stdout, "\n")
+	if res.ExitCode != 0 && res.ExitCode != 1 {
+		return "", o.repo().failure(res, "config")
+	}
+	if path == "" || filepath.IsAbs(path) {
+		return "", nil
+	}
+	top, err := o.repo().output(ctx, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(strings.TrimSuffix(top, "\n"), path), nil
+}
+
+// removeWorktree removes a linked worktree in any state of repair. It is
+// not git worktree prune, which would also forget worktrees of the owner
+// whose directories are only away.
+func (o Owner) removeWorktree(ctx context.Context, path string) error {
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	list, err := o.repo().output(ctx, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	entry := "worktree " + filepath.Join(parent, filepath.Base(path)) + "\x00"
+	if !strings.Contains("\x00"+list, "\x00"+entry) {
+		return nil
+	}
+	// The second force is for a locked one, as it is while being added.
+	_, err = o.repo().output(ctx, "worktree", "remove", "--force", "--force", path)
 	return err
 }
 
@@ -236,6 +393,9 @@ func (c *Clone) SyncBase(ctx context.Context, o Owner, base string) (conflict bo
 	if err := c.fetchBase(ctx, o, base); err != nil {
 		return false, err
 	}
+	if err := c.copyIdentity(ctx, o); err != nil {
+		return false, err
+	}
 	// The flags undo configuration that would refuse a diverged base, or
 	// hide a conflict behind a recorded resolution.
 	res, err := c.repo().run(ctx, "merge", "--quiet", "--no-edit", "--ff", "--no-rerere-autoupdate",
@@ -244,7 +404,7 @@ func (c *Clone) SyncBase(ctx context.Context, o Owner, base string) (conflict bo
 		return false, nil
 	}
 	if err == nil {
-		err = failure(res, "merge")
+		err = c.repo().failure(res, "merge")
 		var unmerged string
 		var lsErr error
 		if unmerged, lsErr = c.repo().output(ctx, "ls-files", "--unmerged"); lsErr != nil {
@@ -260,6 +420,32 @@ func (c *Clone) SyncBase(ctx context.Context, o Owner, base string) (conflict bo
 		return false, errors.Join(err, resetErr)
 	}
 	return conflict, err
+}
+
+// RemoveStaleLocks removes lock files that a killed git left in the clone.
+// Nothing may be running in the clone.
+func (c *Clone) RemoveStaleLocks(ctx context.Context) error {
+	dir := filepath.Join(c.Dir, ".git")
+	// A link or a file would lead to another repository.
+	if info, err := os.Lstat(dir); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	for _, name := range []string{"index.lock", "HEAD.lock", "config.lock", "packed-refs.lock"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return filepath.WalkDir(filepath.Join(dir, "refs"), func(path string, d fs.DirEntry, err error) error {
+		if err = errors.Join(err, ctx.Err()); err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".lock") {
+			return os.Remove(path)
+		}
+		return nil
+	})
 }
 
 // Head is the current commit.
@@ -278,7 +464,7 @@ func (c *Clone) Branch(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	if res.ExitCode != 0 {
-		return "", failure(res, "symbolic-ref")
+		return "", c.repo().failure(res, "symbolic-ref")
 	}
 	return strings.TrimPrefix(strings.TrimSpace(res.Stdout), "refs/heads/"), nil
 }
@@ -308,6 +494,9 @@ func (c *Clone) CleanUntracked(ctx context.Context) error {
 
 // ChangedPaths lists the files the branch changes relative to base. A
 // renamed file is listed under both names.
+//
+// The builder can move the clone's record of base. The caller must have run
+// SyncBase, which fetches it again, since the builder last ran.
 func (c *Clone) ChangedPaths(ctx context.Context) ([]string, error) {
 	out, err := c.repo().output(ctx, diffArgs("--name-only", "-z")...)
 	if err != nil || out == "" {
@@ -317,10 +506,19 @@ func (c *Clone) ChangedPaths(ctx context.Context) ([]string, error) {
 }
 
 // Diff is the branch's patch relative to base, limited to paths if any are
-// given. Paths are literal, not patterns.
+// given. Paths are literal, not patterns. As with ChangedPaths, the caller
+// must have run SyncBase since the builder last ran.
 func (c *Clone) Diff(ctx context.Context, paths ...string) (string, error) {
-	return c.repo().output(ctx, append(diffArgs("--patch", "--no-color", "--no-ext-diff", "--no-textconv"), paths...)...)
+	args := diffArgs("--patch", "--no-color", "--no-ext-diff", "--no-textconv")
+	for _, path := range paths {
+		args = append(args, literal+path)
+	}
+	return c.repo().output(ctx, args...)
 }
+
+// literal keeps git from taking a path for a pattern. The environment
+// variable for that would also change git commands in the owner's hooks.
+const literal = ":(literal)"
 
 func diffArgs(format ...string) []string {
 	args := append([]string{"diff", "--no-renames", "--no-relative", "--ignore-submodules=none"}, format...)
@@ -345,7 +543,60 @@ func (c *Clone) fetchBase(ctx context.Context, o Owner, base string) error {
 	if err != nil {
 		return err
 	}
-	return c.repo().fetch(ctx, strings.TrimSuffix(out, "\n"), remoteRef(base), baseRef)
+	if err := c.repo().fetch(ctx, strings.TrimSuffix(out, "\n"), remoteRef(base), baseRef); err != nil {
+		return err
+	}
+	// The builder can change the clone's configuration, and so what a fetch
+	// does there.
+	want, err := o.repo().output(ctx, "rev-parse", "--verify", remoteRef(base))
+	if err != nil {
+		return err
+	}
+	got, err := c.repo().output(ctx, "rev-parse", "--verify", baseRef)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("the clone's base is %s after fetching origin/%s, which is %s",
+			strings.TrimSpace(got), base, strings.TrimSpace(want))
+	}
+	return nil
+}
+
+// identity matches the settings that decide who a commit is by and how it
+// is signed.
+const identity = `^(user\.(name|email|signingkey|useconfigonly)|commit\.gpgsign|` +
+	`gpg\.(format|program|ssh\.(program|allowedsignersfile|defaultkeycommand)|x509\.program))$`
+
+// copyIdentity gives the clone the settings in effect in the owner's repo,
+// which may come from its own configuration or be included for its path.
+func (c *Clone) copyIdentity(ctx context.Context, o Owner) error {
+	want, err := o.repo().config(ctx, identity)
+	if err != nil {
+		return err
+	}
+	have, err := c.repo().config(ctx, identity, "--local")
+	if err != nil {
+		return err
+	}
+	for key, values := range want {
+		last := values[len(values)-1:]
+		if slices.Equal(have[key], last) {
+			continue
+		}
+		if _, err := c.repo().output(ctx, "config", "--local", "--replace-all", "--", key, last[0]); err != nil {
+			return err
+		}
+	}
+	for key := range have {
+		if want[key] != nil {
+			continue
+		}
+		if _, err := c.repo().output(ctx, "config", "--local", "--unset-all", key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fetch copies one ref and nothing else, such as tags or FETCH_HEAD. The
@@ -379,6 +630,11 @@ type repo struct {
 	// isRoot keeps git from using a repository around dir when dir is not
 	// one itself. Some commands on clones discard files.
 	isRoot bool
+	// timeout replaces gitTimeout if set, hooks core.hooksPath.
+	timeout time.Duration
+	hooks   string
+	// secrets are hidden in errors.
+	secrets []string
 }
 
 func (o Owner) repo() repo  { return repo{dir: o.Dir} }
@@ -391,7 +647,7 @@ func (r repo) output(ctx context.Context, args ...string) (string, error) {
 		return "", err
 	}
 	if res.ExitCode != 0 {
-		return "", failure(res, args[0])
+		return "", r.failure(res, args[0])
 	}
 	return res.Stdout, nil
 }
@@ -410,33 +666,79 @@ func (r repo) run(ctx context.Context, args ...string) (proc.Result, error) {
 	if err != nil {
 		return proc.Result{}, err
 	}
-	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1"}
+	env := []string{
+		"GIT_TERMINAL_PROMPT=0",
+		// A replaced object would hide what a commit really contains.
+		"GIT_NO_REPLACE_OBJECTS=1",
+	}
 	if r.isRoot {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
 	}
-	res, err := proc.Run(ctx, proc.Cmd{
-		Dir: dir,
+	argv := []string{"git",
 		// Automatic maintenance would run on in the background.
-		Args:    append([]string{"git", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...),
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
+		// Adding a worktree would change the format of the owner's repo.
+		"-c", "worktree.useRelativePaths=false",
+	}
+	if r.hooks != "" {
+		argv = append(argv, "-c", "core.hooksPath="+r.hooks)
+	}
+	res, err := proc.Run(ctx, proc.Cmd{
+		Dir:     dir,
+		Args:    append(argv, args...),
 		Env:     env,
-		Timeout: gitTimeout,
+		Timeout: cmp.Or(r.timeout, gitTimeout),
 	})
 	if err != nil {
 		err = fmt.Errorf("git %s: %w", args[0], err)
-		if detail := message(res); detail != "" {
+		if detail := message(res, r.secrets); detail != "" {
 			err = fmt.Errorf("%w: %s", err, detail)
 		}
 	}
 	return res, err
 }
 
-func failure(res proc.Result, subcommand string) error {
-	return fmt.Errorf("git %s: exit status %d: %s", subcommand, res.ExitCode, message(res))
+// config returns the values of all settings whose name matches pattern.
+// Variable names are in lower case.
+func (r repo) config(ctx context.Context, pattern string, scope ...string) (map[string][]string, error) {
+	args := append([]string{"config"}, scope...)
+	res, err := r.run(ctx, append(args, "-z", "--get-regexp", pattern)...)
+	if err != nil {
+		return nil, err
+	}
+	// 1 means that nothing matches.
+	if res.ExitCode != 0 && res.ExitCode != 1 {
+		return nil, r.failure(res, "config")
+	}
+	settings := map[string][]string{}
+	for entry := range strings.SplitSeq(strings.TrimSuffix(res.Stdout, "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(entry, "\n")
+		if !ok {
+			value = "true" // a key without a value
+		}
+		settings[key] = append(settings[key], value)
+	}
+	return settings, nil
 }
 
-func message(res proc.Result) string { return redact(strings.TrimSpace(res.Stderr)) }
+func (r repo) failure(res proc.Result, subcommand string) error {
+	return fmt.Errorf("git %s: exit status %d: %s", subcommand, res.ExitCode, message(res, r.secrets))
+}
 
-var userinfo = regexp.MustCompile(`(://)[^/\s]*@`)
+var (
+	urlUser  = regexp.MustCompile(`(://)[^\s'"]*@`)
+	urlQuery = regexp.MustCompile(`(://[^\s'"?#]*)[?#][^\s'"]*`)
+)
 
-// redact removes user names and passwords from URLs.
-func redact(s string) string { return userinfo.ReplaceAllString(s, "$1") }
+// message is what git printed, without credentials.
+func message(res proc.Result, secrets []string) string {
+	s := res.Stderr
+	for _, secret := range secrets {
+		s = strings.ReplaceAll(s, secret, "***")
+	}
+	s = urlUser.ReplaceAllString(s, "$1")
+	return strings.TrimSpace(urlQuery.ReplaceAllString(s, "$1"))
+}
