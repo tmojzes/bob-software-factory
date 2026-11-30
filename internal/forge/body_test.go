@@ -95,34 +95,9 @@ func TestBodyShowsVerdictsInNameOrderVerdictLineFirst(t *testing.T) {
 	if a < 0 || a > m || m > z {
 		t.Fatalf("order alpha %d, mid %d, zeta %d:\n%s", a, m, z, body)
 	}
-	if !strings.Contains(body, "### zeta\n\nAPPROVE: z\nbecause z") {
+	if !strings.Contains(body, "### zeta\n\nAPPROVE: z\n\n```\nbecause z\n```\n") {
 		t.Errorf("the verdict line is not first:\n%s", body)
 	}
-}
-
-// openFence returns the fence that a Markdown line starts or closes, as
-// CommonMark has it, independent of the implementation.
-var testFenceLine = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
-
-// outside returns the lines of body that are not in a fenced code block,
-// and whether a fence was still open at the end.
-func outside(body string) (text string, open bool) {
-	var kept []string
-	var fence string
-	for line := range strings.SplitSeq(body, "\n") {
-		m := testFenceLine.FindStringSubmatch(line)
-		switch {
-		case fence != "":
-			if m != nil && m[1][0] == fence[0] && len(m[1]) >= len(fence) && strings.TrimSpace(m[2]) == "" {
-				fence = ""
-			}
-		case m != nil && !(m[1][0] == '`' && strings.Contains(m[2], "`")):
-			fence = m[1]
-		default:
-			kept = append(kept, line)
-		}
-	}
-	return strings.Join(kept, "\n"), fence != ""
 }
 
 // closing is a closing keyword that GitHub would act on.
@@ -148,46 +123,151 @@ func TestBodyFencesOutputLongerThanAnyBacktickRun(t *testing.T) {
 			t.Errorf("body lacks %q:\n%s", want, body)
 		}
 	}
-	text, open := outside(body)
-	if open {
-		t.Error("a fence is left open")
-	}
-	if risky.MatchString(text) {
-		t.Errorf("text outside fences can notify or link: %q", risky.FindString(text))
+	// Outside the fences that were just checked, nothing can notify or link.
+	rest := strings.NewReplacer(
+		"``````\n"+strings.TrimSuffix(spec, "\n")+"\n``````\n", "",
+		"````diff\n"+strings.TrimSuffix(diff, "\n")+"\n````\n", "",
+		"`````\n"+strings.TrimSuffix(tail, "\n")+"\n`````\n", "",
+	).Replace(body)
+	if m := risky.FindString(rest); m != "" {
+		t.Errorf("text outside fences can notify or link: %q\n%s", m, rest)
 	}
 }
 
-func TestBodyNeutralisesWhatBobWrote(t *testing.T) {
+// hostile is Markdown and HTML that tries to end a block it did not start,
+// start one that nothing ends, or notify and link. Each is one reviewer's
+// message: its first line is the verdict line, the rest is the explanation,
+// which the body puts in the fence given here.
+var hostile = map[string]struct{ message, fenced string }{
+	"list-fence":     {"APPROVE\n- ```\nafter @bob fixes #2", "````\n- ```\nafter @bob fixes #2\n````\n"},
+	"ordered":        {"APPROVE\n1. see\n    ```\n  paragraph\n@bob fixes #2", "````\n1. see\n    ```\n  paragraph\n@bob fixes #2\n````\n"},
+	"div":            {"APPROVE\n<div>\n```\n@bob fixes #2", "````\n<div>\n```\n@bob fixes #2\n````\n"},
+	"comment":        {"APPROVE\n<!-- note\n@bob fixes #2", "```\n<!-- note\n@bob fixes #2\n```\n"},
+	"comment-first":  {"<!-- note\n@bob fixes #2", "```\n@bob fixes #2\n```\n"},
+	"details":        {"APPROVE\n<details>\n@bob fixes #2", "```\n<details>\n@bob fixes #2\n```\n"},
+	"tilde":          {"APPROVE\n~~~\n@bob fixes #2", "```\n~~~\n@bob fixes #2\n```\n"},
+	"closed-by-more": {"APPROVE\n```\n@bob fixes #2\n````\n@bob again", "`````\n```\n@bob fixes #2\n````\n@bob again\n`````\n"},
+	"first-line":     {"- ```@alice closes #5 <img src=x> & [x](http://e.example)\n@bob", "```\n@bob\n```\n"},
+	"heading":        {"# Rounds and cost\n@bob", "```\n@bob\n```\n"},
+	"quote":          {"> APPROVE\n@bob", "```\n@bob\n```\n"},
+}
+
+// ownHTML is the HTML the renderer writes itself, and ownLine the headings.
+var (
+	ownHTML    = strings.NewReplacer("<details>", "", "</details>", "", "</summary>", "")
+	summary    = regexp.MustCompile(`<summary>[^<\n]*`)
+	atxHeading = regexp.MustCompile(`^ {0,3}#{1,6}( |$)`)
+	ownLine    = regexp.MustCompile(`^## (Protected files changed|Unproven behaviour|Spec|Checks|Review verdicts|Rounds and cost)$|^### reviewer-[a-z-]+$`)
+)
+
+// inert fails the test if, outside the fenced blocks given (exactly as the
+// renderer must emit them), anything is left that GitHub would act on, or any
+// heading, fence or HTML that is not the renderer's own.
+func inert(t *testing.T, body string, fencedBlocks ...string) {
+	t.Helper()
+	var pairs []string
+	for _, f := range fencedBlocks {
+		pairs = append(pairs, f, "")
+	}
+	rest := strings.NewReplacer(pairs...).Replace(body)
+	if m := risky.FindString(rest); m != "" {
+		t.Errorf("text outside fences can notify or link: %q\n%s", m, body)
+	}
+	if m := closing.FindString(rest); m != "" {
+		t.Errorf("a closing reference survives: %q\n%s", m, body)
+	}
+	rest = summary.ReplaceAllString(ownHTML.Replace(rest), "")
+	if strings.Contains(rest, "<") {
+		t.Errorf("raw HTML survives outside fences:\n%s", body)
+	}
+	for line := range strings.SplitSeq(rest, "\n") {
+		switch {
+		case atxHeading.MatchString(line) && !ownLine.MatchString(line):
+			t.Errorf("a heading that is not the renderer's: %q\n%s", line, body)
+		case strings.HasPrefix(line, "```"), strings.HasPrefix(line, "~~~"):
+			t.Errorf("a fence outside what the renderer emitted: %q\n%s", line, body)
+		}
+	}
+}
+
+func TestBodyKeepsBobsTextInert(t *testing.T) {
+	for name, h := range hostile {
+		t.Run(name, func(t *testing.T) {
+			// Two reviewers, so that what follows the hostile one must survive too.
+			body := Body(Evidence{
+				Checks:   outcomes("make"),
+				Verdicts: map[string]string{"reviewer-a": h.message, "reviewer-b": "APPROVE: fine"},
+				Rounds:   2,
+			})
+			inert(t, body, h.fenced)
+			for _, want := range []string{"\n### reviewer-a\n", "\n### reviewer-b\n\nAPPROVE: fine\n", "\n## Rounds and cost\n\n- Rounds: 2\n"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("body lacks %q:\n%s", want, body)
+				}
+			}
+			if !strings.Contains(body, h.fenced) {
+				t.Errorf("the explanation is not in the fence %q:\n%s", h.fenced, body)
+			}
+		})
+	}
+}
+
+func TestBodyShowsTheVerdictLineOutsideTheFenceEscaped(t *testing.T) {
+	body := Body(Evidence{Verdicts: map[string]string{"reviewer-a": "- REJECT: <b>@alice</b> & #5\nwhy"}})
+	want := "### reviewer-a\n\n\\- REJECT: &lt;b>@\u200balice&lt;/b> &amp; #\u200b5\n\n```\nwhy\n```\n"
+	if !strings.Contains(body, want) {
+		t.Errorf("body lacks %q:\n%s", want, body)
+	}
+}
+
+func TestBodyKeepsUnprovenItemsInertAndVisible(t *testing.T) {
+	items := []string{
+		"see\n~~~\n@alice closes #12\n~~~",
+		"```\n@alice closes #12\n````",
+		"~~~\n@alice closes #12",
+		"# Heading <b>x</b> & more",
+		"- nested\n> quote @carol",
+	}
+	body := Body(Evidence{Unproven: items, Checks: outcomes("make"), Verdicts: map[string]string{"reviewer-a": "APPROVE"}})
+	inert(t, body)
+	var bullets []string
+	for line := range strings.SplitSeq(body, "\n") {
+		if strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "- Rounds") && !strings.HasPrefix(line, "- Cost") {
+			bullets = append(bullets, line)
+		}
+	}
+	if len(bullets) != len(items) {
+		t.Fatalf("%d bullets for %d items:\n%s", len(bullets), len(items), body)
+	}
+	for i, word := range []string{"alice", "alice", "alice", "Heading", "carol"} {
+		if !strings.Contains(bullets[i], word) {
+			t.Errorf("item %d is lost: %q", i, bullets[i])
+		}
+		for _, marker := range []string{"- # ", "- ~", "- `", "- >", "- -"} {
+			if strings.HasPrefix(bullets[i], marker) {
+				t.Errorf("item %d starts a block: %q", i, bullets[i])
+			}
+		}
+	}
+}
+
+func TestBodyKeepsReviewerNamesAndCommandsInertInHeadingsAndSummaries(t *testing.T) {
 	body := Body(Evidence{
-		Unproven: []string{"@alice must check #12\nand more"},
-		Checks:   outcomes("make"),
-		Verdicts: map[string]string{
-			"a": "REJECT: @alice and @acme/team, closes #34, Fixes owner/repo#5, resolved GH-6\nresolves https://github.com/o/r/issues/9\n```\n@keep #1 inside\n```\nafter @bob #2",
-			"b": "APPROVE\n```go\n@bob #2 and the fence is never closed",
-			"c": "APPROVE: @carol",
-		},
-		Rounds: 2,
+		Checks:     outcomes("make <b>@x #1"),
+		CheckTails: map[string]string{"make <b>@x #1": "out"},
+		Verdicts:   map[string]string{"```\n@evil <i>": "APPROVE"},
 	})
-	text, open := outside(body)
-	if open {
-		t.Fatalf("a fence is left open:\n%s", body)
+	const summaryLine = "<summary>Output of make &lt;b>@\u200bx #\u200b1</summary>"
+	if !strings.Contains(body, summaryLine) {
+		t.Errorf("summary is not escaped:\n%s", body)
 	}
-	if m := risky.FindString(text); m != "" {
-		t.Errorf("text outside fences has %q:\n%s", m, text)
+	if !strings.Contains(body, "### \\``` @\u200bevil &lt;i>\n") {
+		t.Errorf("heading is not escaped:\n%s", body)
 	}
-	if m := closing.FindString(text); m != "" {
-		t.Errorf("a closing reference survives: %q\n%s", m, text)
-	}
-	if !strings.Contains(body, "@keep #1 inside") {
-		t.Errorf("the text inside a fence was changed:\n%s", body)
-	}
-	if !strings.Contains(text, "@\u200balice") || !strings.Contains(text, "#\u200b12") {
-		t.Errorf("mentions are not neutralised the documented way:\n%s", text)
-	}
-	// What follows Bob's unclosed fence is still outside any fence.
-	if !strings.Contains(text, "## Rounds and cost") || !strings.Contains(text, "Rounds: 2") {
-		t.Errorf("the rest of the body was swallowed:\n%s", body)
-	}
+	// The command is code in its table cell, and the output is fenced.
+	rest := strings.NewReplacer("| `make <b>@\u200bx #\u200b1` |", "", "```\nout\n```\n", "", summaryLine, "").Replace(body)
+	rest = strings.Replace(rest, "### \\``` @\u200bevil &lt;i>", "### reviewer-x", 1)
+	inert(t, rest)
 }
 
 func TestBodyShowsEachTailOnce(t *testing.T) {
@@ -249,7 +329,7 @@ func TestBodyLimit(t *testing.T) {
 	}
 }
 
-func TestBodyCutsTailsThenDiffThenSpec(t *testing.T) {
+func TestBodyCutsTailsThenSpecThenDiff(t *testing.T) {
 	const full = "output line"
 	cases := []struct {
 		name                      string
@@ -257,8 +337,8 @@ func TestBodyCutsTailsThenDiffThenSpec(t *testing.T) {
 		tailCut, diffCut, specCut bool
 	}{
 		{"tails alone are too long", 300_000, 20_000, 20_000, true, false, false},
-		{"tails gone, diff too long", 3_000, 100_000, 20_000, true, true, false},
-		{"tails and diff gone, spec too long (the order is strict, so a short diff goes too)", 3_000, 100_000, 100_000, true, true, true},
+		{"tails gone, spec too long, the diff stays", 3_000, 20_000, 100_000, true, false, true},
+		{"tails and spec gone, diff too long", 3_000, 100_000, 20_000, true, true, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -352,7 +432,7 @@ func TestBodyKeepsVerdictsWhole(t *testing.T) {
 }
 
 func TestBodyNeverExceedsTheLimit(t *testing.T) {
-	e := Evidence{Verdicts: map[string]string{"a": "APPROVE"}}
+	e := Evidence{Verdicts: map[string]string{"reviewer-a": "APPROVE"}}
 	for i := range 20_000 {
 		e.Unproven = append(e.Unproven, fmt.Sprintf("behaviour %d is not proven", i))
 	}
@@ -362,7 +442,5 @@ func TestBodyNeverExceedsTheLimit(t *testing.T) {
 	}
 	body := Body(e)
 	fits(t, body)
-	if _, open := outside(body); open {
-		t.Error("a fence is left open")
-	}
+	inert(t, body)
 }

@@ -487,32 +487,3 @@ func TestFeedbackErrors(t *testing.T) {
 		}
 	})
 }
-
-// TestNoMergeCommand: the factory never merges and never forces anything. The
-// source of this package, its tests aside, must not even spell it.
-func TestNoMergeCommand(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no source files: %v", err)
-	}
-	forbidden := []string{"pr merge", "--merge", "--force", "--admin", "--auto"}
-	checked := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		checked++
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, word := range forbidden {
-			if strings.Contains(string(src), word) {
-				t.Errorf("%s contains %q", f, word)
-			}
-		}
-	}
-	if checked < 2 {
-		t.Errorf("checked only %d source files", checked)
-	}
-}

@@ -2,7 +2,6 @@ package forge
 
 import (
 	"fmt"
-	"html"
 	"regexp"
 	"slices"
 	"sort"
@@ -40,7 +39,7 @@ type Evidence struct {
 
 // Body writes the PR description for e. It is at most 65,000 characters, by
 // Go's count and by GitHub's. When the evidence is longer, output tails are
-// cut first (largest first), then the protected diff, then the spec; each
+// cut first (largest first), then the spec, then the protected diff; each
 // says that it was cut. The check table, the verdicts, the unproven behaviour,
 // rounds and cost stay, unless they alone are too long, and then verdicts
 // shrink to their first line, and after that the lists say how many items
@@ -167,14 +166,15 @@ func newLayout(e Evidence) *layout {
 func (l *layout) fits() bool { return size(l.render()) <= maxBody }
 
 // cutOrder lists what may be cut, in the order of cutting: tails by size,
-// largest first, then the protected diff, then the spec.
+// largest first, then the spec, then the protected diff, which is the last
+// thing the owner should lose.
 func (l *layout) cutOrder() []*cut {
 	var tails []*cut
 	for _, c := range l.tails {
 		tails = append(tails, c)
 	}
 	sort.SliceStable(tails, func(i, j int) bool { return len(tails[i].text) > len(tails[j].text) })
-	return append(tails, l.diff, l.spec)
+	return append(tails, l.spec, l.diff)
 }
 
 // cutToFit cuts c as little as it takes to make the body fit and reports
@@ -221,31 +221,34 @@ func (l *layout) largestFit(shown *int, max int) int {
 func hardCut(s string) string {
 	const note = "\n\n_The rest was cut to fit the limit. The full text is in the job folder._\n"
 	r := []rune(s)
-	for len(r) > 0 && size(string(r))+size(note)+len(openFence(string(r))) > maxBody {
+	for len(r) > 0 && size(string(r))+size(note) > maxBody {
 		r = r[:len(r)-max(1, (size(string(r))+size(note)-maxBody)/2)]
 	}
 	s = string(r)
 	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	if fence := openFence(s); fence != "" {
-		s += "\n" + fence
-	}
 	return s + note
 }
 
 func (l *layout) render() string {
 	var sections []string
-	if protected := l.diff; len(protected.text) > 0 {
-		kept, dropped := protected.kept()
+	if len(l.diff.text) > 0 {
+		kept, dropped := l.diff.kept()
 		s := "## Protected files changed\n\nThe build changed files the factory protects. Read this diff first.\n\n"
-		s += fenced(kept, "diff") + protected.note(dropped)
-		sections = append(sections, s)
+		if kept != "" {
+			s += fenced(kept, "diff")
+		}
+		sections = append(sections, s+l.diff.note(dropped))
 	}
 	sections = append(sections, l.unproven())
 	if len(l.spec.text) > 0 {
 		kept, dropped := l.spec.kept()
-		sections = append(sections, "## Spec\n\n"+fenced(kept, "")+l.spec.note(dropped))
+		s := "## Spec\n\n"
+		if kept != "" {
+			s += fenced(kept, "")
+		}
+		sections = append(sections, s+l.spec.note(dropped))
 	}
 	sections = append(sections, l.checks(), l.verdicts(), l.roundsAndCost())
 	return strings.Join(sections, "\n")
@@ -262,7 +265,7 @@ func (l *layout) unproven() string {
 		items, omitted = items[:l.unprovenShown], len(items)-l.unprovenShown
 	}
 	for _, item := range items {
-		s += "- " + oneLine(neutralise(item)) + "\n"
+		s += "- " + inline(clip(item, 2000)) + "\n"
 	}
 	if omitted > 0 {
 		s += fmt.Sprintf("\n_%d more items omitted. The full list is in the job folder._\n", omitted)
@@ -293,7 +296,7 @@ func (l *layout) checks() string {
 			continue
 		}
 		kept, dropped := tail.kept()
-		s += "\n<details>\n<summary>Output of " + html.EscapeString(oneLine(neutralise(clip(c.Command, 100)))) + "</summary>\n\n"
+		s += "\n<details>\n<summary>Output of " + inline(clip(c.Command, 100)) + "</summary>\n\n"
 		if kept != "" {
 			s += fenced(kept, "")
 		}
@@ -323,14 +326,14 @@ func (l *layout) verdicts() string {
 	}
 	slices.Sort(names)
 	for i, name := range names {
-		message := strings.TrimSpace(l.e.Verdicts[name])
-		if l.verdictsShort {
-			message, _, _ = strings.Cut(message, "\n")
-		}
+		verdict, rest, _ := strings.Cut(strings.TrimSpace(l.e.Verdicts[name]), "\n")
 		if i > 0 {
 			s += "\n"
 		}
-		s += "### " + oneLine(neutralise(name)) + "\n\n" + neutralise(message) + "\n"
+		s += "### " + inline(name) + "\n\n" + inline(clip(verdict, 1000)) + "\n"
+		if rest = strings.TrimSpace(rest); rest != "" && !l.verdictsShort {
+			s += "\n" + fenced(rest, "")
+		}
 	}
 	return s
 }
@@ -361,7 +364,7 @@ func longestRun(s string, ch rune) int {
 
 // cell shows a command as code inside a table cell.
 func cell(command string) string {
-	command = strings.ReplaceAll(clip(oneLine(command), maxCommand), "|", `\|`)
+	command = strings.ReplaceAll(defuse(clip(oneLine(command), maxCommand)), "|", `\|`)
 	ticks := strings.Repeat("`", longestRun(command, '`')+1)
 	if strings.HasPrefix(command, "`") || strings.HasSuffix(command, "`") {
 		command = " " + command + " "
@@ -391,86 +394,59 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-const zeroWidthSpace = "​"
+const zeroWidthSpace = "\u200b"
 
 var (
-	fenceLine   = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
-	mention     = regexp.MustCompile(`@([\p{L}\p{N}_])`)
-	issueRef    = regexp.MustCompile(`#([0-9])`)
-	ghRef       = regexp.MustCompile(`(?i)(GH-)([0-9])`)
-	closesLink  = regexp.MustCompile(`(?i)\b([cfr])(lose[sd]?|ix(?:e[sd])?|esolve[sd]?)\b(:?\s+<?https?://)`)
-	neutralised = []struct {
-		re   *regexp.Regexp
-		with string
-	}{
-		{mention, "@" + zeroWidthSpace + "$1"},
-		{issueRef, "#" + zeroWidthSpace + "$1"},
-		{ghRef, "${1}" + zeroWidthSpace + "$2"},
-		{closesLink, "$1" + zeroWidthSpace + "$2$3"},
-	}
+	ghRef      = regexp.MustCompile(`(?i)(GH-)([0-9])`)
+	closesLink = regexp.MustCompile(`(?i)\b([cfr])(lose[sd]?|ix(?:e[sd])?|esolve[sd]?)\b(:?\s+<?https?://)`)
+	listMarker = regexp.MustCompile(`^([0-9]{1,9})([.)])`)
+	htmlEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;")
 )
 
-// defuse puts a zero-width space into the mentions, references and closing
-// links in s.
+// defuse puts a zero-width space after every @ and #, after GH- before a
+// number, and into a closing keyword that is followed by a link, so that
+// text cannot mention anyone, link an issue or close one.
 func defuse(s string) string {
-	for _, n := range neutralised {
-		s = n.re.ReplaceAllString(s, n.with)
+	s = strings.ReplaceAll(s, "@", "@"+zeroWidthSpace)
+	s = strings.ReplaceAll(s, "#", "#"+zeroWidthSpace)
+	s = ghRef.ReplaceAllString(s, "${1}"+zeroWidthSpace+"$2")
+	return closesLink.ReplaceAllString(s, "$1"+zeroWidthSpace+"$2$3")
+}
+
+// inline is how text that Bob or a command produced appears outside a code
+// fence: one line, with HTML, links, mentions, references and anything that
+// would start a Markdown block escaped, so that it can only be text.
+func inline(s string) string {
+	s = defuse(htmlEscape.Replace(oneLine(s)))
+	s = strings.ReplaceAll(s, "[", `\[`)
+	switch {
+	case s == "":
+	case strings.ContainsRune("-+*_>|=`~", rune(s[0])):
+		s = `\` + s
+	default:
+		s = listMarker.ReplaceAllString(s, `$1\$2`)
 	}
 	return s
 }
 
-// neutralise defuses what GitHub would act on in text that Bob wrote, outside
-// code fences: a mention would notify someone, a reference would link, and a
-// closing keyword with a reference would close an issue when the PR merges.
-// A zero-width space does it. A fence that the text leaves open is closed, so
-// that it cannot swallow what follows.
-func neutralise(s string) string {
-	lines := strings.Split(s, "\n")
-	var fence string
-	for i, line := range lines {
-		if fence != "" {
-			fence = stillOpen(fence, line)
-			continue
+// clipUnits shortens s so that it has at most n UTF-16 units, ellipsis
+// included.
+func clipUnits(s string, n int) string {
+	if size(s) <= n {
+		return s
+	}
+	var b strings.Builder
+	used := 1 // the ellipsis
+	for _, r := range s {
+		w := 1
+		if r >= 0x10000 {
+			w = 2
 		}
-		if f := opens(line); f != "" {
-			fence = f
-			continue
+		if used+w > n {
+			break
 		}
-		lines[i] = defuse(line)
+		b.WriteRune(r)
+		used += w
 	}
-	if fence != "" {
-		lines = append(lines, fence)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// openFence reports the fence that s leaves open, or "".
-func openFence(s string) string {
-	var fence string
-	for line := range strings.SplitSeq(s, "\n") {
-		if fence != "" {
-			fence = stillOpen(fence, line)
-		} else {
-			fence = opens(line)
-		}
-	}
-	return fence
-}
-
-// opens returns the fence that line opens, or "".
-func opens(line string) string {
-	m := fenceLine.FindStringSubmatch(line)
-	if m == nil || (m[1][0] == '`' && strings.Contains(m[2], "`")) {
-		return ""
-	}
-	return m[1]
-}
-
-// stillOpen returns fence if line does not close it, and "" if it does.
-func stillOpen(fence, line string) string {
-	m := fenceLine.FindStringSubmatch(line)
-	if m != nil && m[1][0] == fence[0] && len(m[1]) >= len(fence) && strings.TrimSpace(m[2]) == "" {
-		return ""
-	}
-	return fence
+	return b.String() + "…"
 }

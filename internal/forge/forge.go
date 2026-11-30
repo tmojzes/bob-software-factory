@@ -177,8 +177,8 @@ func (GH) State(ctx context.Context, dir, prURL string) (string, error) {
 }
 
 // Comment adds a comment to the PR. The factory's comments carry a hidden
-// marker, which Feedback leaves out. Mentions and issue references in text are
-// defused.
+// marker, which Feedback leaves out. In text, HTML is escaped and mentions,
+// references and closing links are defused, fenced or not.
 func (GH) Comment(ctx context.Context, dir, prURL, text string) error {
 	host, _, _, _, err := parsePRURL(prURL, "")
 	if err != nil {
@@ -187,7 +187,7 @@ func (GH) Comment(ctx context.Context, dir, prURL, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return errors.New("no comment to post")
 	}
-	file, err := writeTemp(neutralise(text) + "\n\n" + commentMarker + "\n")
+	file, err := writeTemp(defuse(htmlEscape.Replace(text)) + "\n\n" + commentMarker + "\n")
 	if err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func checkRef(ref string) error {
 // cleanTitle makes a title one line that mentions and references cannot
 // act through.
 func cleanTitle(title string) string {
-	return clip(defuse(oneLine(title)), maxTitle)
+	return clipUnits(defuse(oneLine(title)), maxTitle)
 }
 
 // parsePRURL checks that raw is the https URL of a PR and returns its host,
