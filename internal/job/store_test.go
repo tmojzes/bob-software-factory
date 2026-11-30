@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -35,12 +38,16 @@ func holdLockUntilKilled(root, id string) int {
 	}
 	var n int
 	fmt.Sscan(id, &n)
-	if _, err := s.Acquire(n); err != nil {
+	h, err := s.Acquire(n)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	fmt.Println("locked")
-	select {}
+	// Blocking on stdin is not a runtime deadlock; the parent keeps the pipe open until it kills us.
+	io.Copy(io.Discard, os.Stdin)
+	runtime.KeepAlive(h)
+	return 0
 }
 
 func newStore(t *testing.T) *Store {
@@ -310,6 +317,11 @@ func TestLockReleasedWhenProcessDies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stdin, err := cmd.StdinPipe() // held open so the child blocks until killed
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -322,12 +334,68 @@ func TestLockReleasedWhenProcessDies(t *testing.T) {
 		t.Fatalf("Acquire while child holds the lock = %v, want ErrBusy", err)
 	}
 	cmd.Process.Kill()
-	cmd.Wait()
+	var exitErr *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &exitErr) {
+		t.Fatalf("child Wait = %v, want it killed", err)
+	} else if ws, ok := exitErr.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
+		t.Fatalf("child status = %v, want SIGKILL", exitErr)
+	}
 	h, err := s.Acquire(j.ID)
 	if err != nil {
 		t.Fatalf("Acquire after child died: %v", err)
 	}
 	h.Release()
+}
+
+// A child between fork and exec holds a copy of every descriptor, close-on-exec
+// or not, so merely closing a lock file can leave the lock held for a moment.
+// Release must unlock explicitly.
+func TestReleaseIsNotDelayedByConcurrentFork(t *testing.T) {
+	s := newStore(t)
+	j := mustAdd(t, s, "a")
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					exec.Command("true").Run()
+				}
+			}
+		}()
+	}
+	defer func() { close(stop); wg.Wait() }()
+
+	for i := 0; i < 5000; i++ {
+		h, err := s.Acquire(j.ID)
+		if err != nil {
+			t.Fatalf("Acquire %d after Release: %v", i, err)
+		}
+		h.Release()
+		release, err := s.LockRun()
+		if err != nil {
+			t.Fatalf("LockRun %d after release: %v", i, err)
+		}
+		release()
+	}
+}
+
+func TestAddRejectsInvalidUTF8(t *testing.T) {
+	s := newStore(t)
+	if _, err := s.Add("caf\xe9"); err == nil {
+		t.Fatal("Add accepted invalid UTF-8, which JSON would silently rewrite")
+	}
+	if jobs, err := s.List(); err != nil || len(jobs) != 0 {
+		t.Fatalf("rejected Add left jobs behind: %v, %v", jobs, err)
+	}
+	if j := mustAdd(t, s, "café"); j.ID != 1 {
+		t.Errorf("ID after rejected Add = %d, want 1 (no ID is spent)", j.ID)
+	}
 }
 
 func TestLockNotInheritedByChildProcess(t *testing.T) {

@@ -9,8 +9,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -63,11 +65,14 @@ func (s *Store) RoundDir(id, round int) string {
 
 // Add creates a queued job with the next free ID. IDs are never reused.
 func (s *Store) Add(feature string) (Job, error) {
+	if !utf8.ValidString(feature) {
+		return Job{}, errors.New("feature text is not valid UTF-8")
+	}
 	lock, err := lockFile(filepath.Join(s.dir, idsLock), true)
 	if err != nil {
 		return Job{}, err
 	}
-	defer lock.Close()
+	defer unlock(lock)
 
 	ids, err := s.ids()
 	if err != nil {
@@ -162,7 +167,7 @@ func (s *Store) Acquire(id int) (*Handle, error) {
 	}
 	j, err := readJob(s.Dir(id))
 	if err != nil {
-		lock.Close()
+		unlock(lock)
 		return nil, err
 	}
 	return &Handle{Job: j, dir: s.Dir(id), lock: lock}, nil
@@ -179,7 +184,7 @@ func (h *Handle) Save() error {
 // Release drops the lock. It is safe to call more than once.
 func (h *Handle) Release() {
 	if h.lock != nil {
-		h.lock.Close()
+		unlock(h.lock)
 		h.lock = nil
 	}
 }
@@ -194,13 +199,15 @@ func (s *Store) LockRun() (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	return func() { lock.Close() }, nil
+	var once sync.Once
+	return func() { once.Do(func() { unlock(lock) }) }, nil
 }
 
 // lockFile opens (creating) the lock file and flocks it exclusively,
-// either blocking or failing with errLocked. Closing the file releases the
-// lock, as does the process dying. os.OpenFile sets close-on-exec, so child
-// processes never inherit the lock.
+// either blocking or failing with errLocked. The lock dies with the process.
+// os.OpenFile sets close-on-exec, but a child between fork and exec still holds
+// a copy of the descriptor, and flock belongs to the open file description, so
+// Close alone may leave the lock held. Release with unlock.
 func lockFile(path string, wait bool) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, filePerm)
 	if err != nil {
@@ -286,4 +293,11 @@ func syncDir(dir string) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// unlock releases the flock explicitly, then closes the file. Closing alone
+// is not enough: see lockFile.
+func unlock(f *os.File) {
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	f.Close()
 }
