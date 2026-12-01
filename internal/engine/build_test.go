@@ -22,7 +22,7 @@ func TestBuildPassesToChecks(t *testing.T) {
 	f.builder(fakebin.Response{Sh: work + ` && grep -e '"Stage"' -e '"Round"' ../job.json > ../seen; ls .. >> ../seen`, Final: "done it", Cost: 0.5})
 	h := f.building(specText("T"))
 	j := f.steps(h, job.Checking)
-	if j.Head != f.clone("rev-parse", "HEAD") || j.BuilderTask != "fake-task-0001" {
+	if j.BuilderTask != "fake-task-0001" {
 		t.Errorf("job = %+v", j)
 	}
 	if j.Round != 1 || !near(j.Cost, 0.5) || !near(j.BuilderCost, 0.5) {
@@ -90,7 +90,7 @@ func TestSecondRoundWithoutResume(t *testing.T) {
 			if arg(call, "--resume") != "" || arg(call, "--max-cost") != "5" {
 				t.Errorf("args = %v", call.Args)
 			}
-			contains(t, call.Prompt, specText("T"), "what was wrong", "Earlier work exists on this branch")
+			contains(t, call.Prompt, specText("T"), "what was wrong", "Earlier work may exist on this branch")
 			if j.BuilderTask != "fake-task-0001" || !near(j.BuilderCost, 0.25) || !near(j.Cost, 0.75) || j.Round != 2 {
 				t.Errorf("job = %+v", j)
 			}
@@ -114,7 +114,7 @@ func TestBuilderStuck(t *testing.T) {
 	if j.Next != job.Building || j.StuckReason != "spec contradicts itself\n\nCriterion 1." {
 		t.Errorf("next %s, reason %q", j.Next, j.StuckReason)
 	}
-	if j.BuilderTask != "fake-task-0001" || !near(j.Cost, 0.5) || j.RoundsLeft != 3 || j.Head != f.clone("rev-parse", "HEAD") {
+	if j.BuilderTask != "fake-task-0001" || !near(j.Cost, 0.5) || j.RoundsLeft != 3 {
 		t.Errorf("job = %+v", j)
 	}
 	if got := readFile(t, f.path(1, "rounds/1/build.md")); got != final {
@@ -265,6 +265,15 @@ func TestBuildFailedRetriedOnce(t *testing.T) {
 	}
 }
 
+// A failed attempt may have committed something.
+func TestRetryIsToldOfEarlierWork(t *testing.T) {
+	f := newFixture(t)
+	f.builder(fakebin.Response{NoResult: true, Exit: 1}, fakebin.Response{Sh: work})
+	f.steps(f.building(specText("T")), job.Checking)
+	contains(t, fakebin.Calls(t)[0].Prompt, "You implement the spec below")
+	contains(t, fakebin.Calls(t)[1].Prompt, "Earlier work may exist")
+}
+
 func TestUnknownTaskIsRetriedFresh(t *testing.T) {
 	f := newFixture(t)
 	f.builder(fakebin.Response{Sh: work, Cost: 0.25})
@@ -339,13 +348,14 @@ func cancelWhen(t *testing.T, path string) context.Context {
 
 func TestInterruptedBuildWithoutFindings(t *testing.T) {
 	f := newFixture(t)
-	f.builder(fakebin.Response{Sh: work})
+	f.builder(fakebin.Response{Sh: work + " && touch ../started", Sleep: time.Minute}, fakebin.Response{Sh: work})
 	h := f.building(specText("T"))
-	// Committed by an attempt that was killed.
-	f.clone("commit", "--quiet", "--allow-empty", "-m", "work")
+	if err := f.engine.buildStep(cancelWhen(t, f.path(1, "started")), h, f.config()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
 	f.steps(h, job.Checking)
-	p := fakebin.Calls(t)[0].Prompt
-	contains(t, p, "Earlier work exists", "may be unfinished")
+	p := fakebin.Calls(t)[1].Prompt
+	contains(t, p, "Earlier work may exist", "may be unfinished")
 	if strings.Contains(p, "to fix what is listed below") {
 		t.Errorf("nothing is listed to fix:\n%s", p)
 	}
@@ -379,7 +389,7 @@ func TestInterruptedBuildIsRepeated(t *testing.T) {
 		t.Error("files of the interrupted attempt were kept")
 	}
 	// The first attempt committed, which a new task has to be told.
-	contains(t, fakebin.Calls(t)[1].Prompt, "Earlier work exists", "the owner's note", specText("T"))
+	contains(t, fakebin.Calls(t)[1].Prompt, "Earlier work may exist", "the owner's note", specText("T"))
 }
 
 func TestOwnFaults(t *testing.T) {
@@ -431,7 +441,7 @@ func TestBuilderIsToldOfWrongBranch(t *testing.T) {
 	f.clone("checkout", "--quiet", "-b", "elsewhere")
 	j := f.steps(h, job.Checking)
 	contains(t, fakebin.Calls(t)[0].Prompt, "branch elsewhere", "Check out "+j.Branch)
-	if j.Head != "" || len(j.Notes) != 0 {
+	if len(j.Notes) != 0 {
 		t.Errorf("job = %+v", j)
 	}
 }

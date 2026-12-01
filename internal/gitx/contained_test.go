@@ -3,6 +3,7 @@ package gitx
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,9 +16,9 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 )
 
-// Whatever a clone has in it, the program's git commands in it change nothing
-// elsewhere. In each case they once did, or never ended.
-func TestNothingOutsideTheCloneIsChanged(t *testing.T) {
+// Whatever a clone has in it, what the program does with it changes nothing in
+// it or elsewhere. In each case it once did, or never ended.
+func TestNothingIsChangedByAClone(t *testing.T) {
 	symbolic := func(t *testing.T, c *Clone, ref, target string) {
 		writeFile(t, filepath.Join(c.Dir, ".git", ref), "ref: "+target+"\n")
 	}
@@ -46,10 +47,7 @@ func TestNothingOutsideTheCloneIsChanged(t *testing.T) {
 		},
 		// Git merges the tables and removes those it has merged.
 		"table of refs": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
-			r := c.repo()
-			if _, err := r.output(t.Context(), "refs", "migrate", "--ref-format=reftable"); err != nil {
-				t.Skip(err)
-			}
+			git(t, c.Dir, "refs", "migrate", "--ref-format=reftable")
 			dir := filepath.Join(c.Dir, ".git", "reftable")
 			list := filepath.Join(dir, "tables.list")
 			table := strings.TrimSpace(readFile(t, list))
@@ -93,6 +91,63 @@ func TestNothingOutsideTheCloneIsChanged(t *testing.T) {
 			return errors.Join(os.RemoveAll(filepath.Join(c.Dir, "changed")),
 				os.Symlink(victim, filepath.Join(c.Dir, "changed")), os.Symlink(victim, filepath.Join(c.Dir, "added")))
 		},
+		"commondir": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			writeFile(t, filepath.Join(c.Dir, ".git", "commondir"), filepath.Join(victim, ".git")+"\n")
+			return nil
+		},
+		"alternates": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			writeFile(t, filepath.Join(c.Dir, ".git", "objects", "info", "alternates"), filepath.Join(victim, ".git", "objects")+"\n")
+			return nil
+		},
+		"links for all": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			for _, name := range []string{"config", "refs", "objects", "index", "packed-refs", "logs", "info"} {
+				path := filepath.Join(c.Dir, ".git", name)
+				if err := errors.Join(os.RemoveAll(path), os.Symlink(filepath.Join(victim, ".git", name), path)); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"link for the repository": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			path := filepath.Join(c.Dir, ".git")
+			return errors.Join(os.RemoveAll(path), os.Symlink(filepath.Join(victim, ".git"), path))
+		},
+		"file for the repository": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			path := filepath.Join(c.Dir, ".git")
+			return errors.Join(os.RemoveAll(path), os.WriteFile(path, []byte("gitdir: "+filepath.Join(victim, ".git")), 0o600))
+		},
+		"embedded repository": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			git(t, c.Dir, "clone", "--quiet", victim, "sub")
+			git(t, c.Dir, "add", "sub")
+			git(t, c.Dir, "commit", "--quiet", "-m", "sub")
+			path := filepath.Join(c.Dir, "sub", ".git")
+			return errors.Join(os.RemoveAll(path), os.WriteFile(path, []byte("gitdir: "+filepath.Join(victim, ".git")), 0o600),
+				// So that git would refresh the index if it looked.
+				os.Chtimes(filepath.Join(victim, "a.txt"), time.Unix(1e9, 0), time.Unix(1e9, 0)))
+		},
+		"embedded table of refs": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			sub := filepath.Join(c.Dir, "sub")
+			git(t, c.Dir, "init", "--quiet", "--ref-format=reftable", "sub")
+			git(t, sub, "commit", "--quiet", "--allow-empty", "-m", "sub")
+			git(t, c.Dir, "add", "sub")
+			git(t, c.Dir, "commit", "--quiet", "-m", "sub")
+			dir := filepath.Join(sub, ".git", "reftable")
+			list := filepath.Join(dir, "tables.list")
+			table, _, _ := strings.Cut(readFile(t, list), "\n")
+			writeFile(t, list, "../../../../victim/table.ref\n")
+			return os.Rename(filepath.Join(dir, table), filepath.Join(victim, "table.ref"))
+		},
+		"settings that write": func(t *testing.T, _ *fixture, c *Clone, victim string) error {
+			for _, setting := range []string{"fetch.writeCommitGraph", "core.commitGraph", "gc.writeCommitGraph", "pack.writeBitmaps", "repack.writeBitmaps",
+				"core.logAllRefUpdates", "receive.autogc", "core.splitIndex", "core.untrackedCache", "trace2.eventTarget", "trace2.normalTarget"} {
+				value := "true"
+				if strings.HasPrefix(setting, "trace2") {
+					value = filepath.Join(victim, "a.txt")
+				}
+				git(t, c.Dir, "config", setting, value)
+			}
+			return nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -104,8 +159,11 @@ func TestNothingOutsideTheCloneIsChanged(t *testing.T) {
 			f.upstream("added/a.txt", "theirs\n")
 			f.upstream("changed/a.txt", "theirs\n")
 			f.fetch()
-			v, _ := f.merged(c)
-			head := git(t, v.Dir, "rev-parse", "HEAD")
+			v := f.checkout()
+			work, err := v.FetchJob(t.Context(), c, job)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			victim := filepath.Join(f.root, "victim")
 			git(t, f.root, "init", "--quiet", victim)
@@ -117,22 +175,26 @@ func TestNothingOutsideTheCloneIsChanged(t *testing.T) {
 			old := gitTimeout
 			gitTimeout = 20 * time.Second
 			t.Cleanup(func() { gitTimeout = old })
-			before := snapshot(t, victim)
+			all := func() map[string]string {
+				files := snapshot(t, victim)
+				maps.Copy(files, snapshot(t, c.Dir))
+				return files
+			}
+			before := all()
 			for _, step := range []struct {
 				name string
 				do   func() error
 			}{
-				{"RemoveStaleLocks", func() error { return c.RemoveStaleLocks(t.Context()) }},
-				{"Dirty", func() error { _, err := c.Dirty(t.Context()); return err }},
-				{"Refresh", func() error { return c.Refresh(t.Context(), f.owner, v, false) }},
+				{"RemoveStaleLocks", c.RemoveStaleLocks},
+				{"Branch", func() error { _, err := c.Branch(); return err }},
 				{"FetchJob", func() error { _, err := v.FetchJob(t.Context(), c, job); return err }},
-				{"FastForward", func() error { return c.FastForward(t.Context(), v, head) }},
+				{"Uncommitted", func() error { _, err := v.Uncommitted(t.Context(), c, work); return err }},
 			} {
 				err := step.do()
 				if err != nil && !errors.Is(err, ErrClone) || errors.Is(err, proc.ErrTimeout) {
 					t.Errorf("%s: %v", step.name, err)
 				}
-				after := snapshot(t, victim)
+				after := all()
 				for path := range after {
 					if after[path] != before[path] {
 						t.Errorf("%s (%v): %s is now %q", step.name, err, path, after[path])
@@ -160,30 +222,41 @@ func server(t *testing.T) string {
 	return s.URL
 }
 
-// A clone takes commits only from the repository that the program names.
+// What a clone lacks is not fetched from where it says.
 func TestCloneContactsNobody(t *testing.T) {
-	for name, set := range map[string]func(t *testing.T, c *Clone, v *Checkout){
-		"another URL": func(t *testing.T, c *Clone, v *Checkout) {
-			git(t, c.Dir, "config", "url."+server(t)+"/x.insteadOf", v.Dir)
-			git(t, c.Dir, "config", "protocol.http.allow", "always")
-		},
-		"another program": func(t *testing.T, c *Clone, v *Checkout) {
-			git(t, c.Dir, "config", "url.ext::touch ran %S .insteadOf", v.Dir)
-			git(t, c.Dir, "config", "protocol.ext.allow", "always")
-		},
-		"bundle": func(t *testing.T, c *Clone, _ *Checkout) { git(t, c.Dir, "config", "fetch.bundleURI", server(t)+"/x") },
+	for name, url := range map[string]func(t *testing.T) string{
+		"server":  func(t *testing.T) string { return server(t) + "/x" },
+		"program": func(*testing.T) string { return "ext::touch ran %S" },
+		"copy":    func(*testing.T) string { return ".git/src" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			c := f.clone()
 			commit(t, c.Dir, "a.txt", "a\n")
-			v, _ := f.merged(c)
-			set(t, c, v)
-			if err := c.Refresh(t.Context(), f.owner, v, false); err != nil && !errors.Is(err, ErrClone) {
-				t.Error(err)
+			work := git(t, c.Dir, "rev-parse", "HEAD")
+			git(t, c.Dir, "clone", "--quiet", "--bare", "--no-hardlinks", ".", ".git/src")
+			for key, value := range map[string]string{"core.repositoryFormatVersion": "1", "extensions.partialClone": "x", "remote.x.promisor": "true",
+				"remote.x.url": url(t), "protocol.allow": "always", "uploadpack.allowFilter": "true"} {
+				git(t, c.Dir, "config", key, value)
 			}
-			if _, err := os.Lstat(filepath.Join(c.Dir, "ran")); err == nil {
-				t.Error("it ran")
+			tree := git(t, c.Dir, "rev-parse", "HEAD^{tree}")
+			if err := os.Remove(filepath.Join(c.Dir, ".git", "objects", tree[:2], tree[2:])); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, c.Dir)
+			v := f.checkout()
+			if _, err := v.FetchJob(t.Context(), c, job); !errors.Is(err, ErrClone) {
+				t.Errorf("FetchJob: %v", err)
+			}
+			if _, err := v.Uncommitted(t.Context(), c, work); !errors.Is(err, ErrClone) {
+				t.Errorf("Uncommitted: %v", err)
+			}
+			if after := snapshot(t, c.Dir); !maps.Equal(before, after) {
+				t.Errorf("before:\n%q\nafter:\n%q", before, after)
+			}
+			// Git would do it.
+			if name == "copy" {
+				git(t, c.Dir, "cat-file", "-e", tree)
 			}
 		})
 	}

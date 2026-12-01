@@ -33,16 +33,13 @@ type verdict struct {
 	findings string
 	// protected are the paths that make the job stuck instead.
 	protected []string
-	// merged is where the work and the base branch are merged, if that was
-	// possible.
-	merged *gitx.Checkout
 }
 
 // checkStep merges the base branch into what the builder committed and runs
 // the checks on the result, in a repository of the program's own. It may be
 // repeated at any point, since it starts from nothing.
 func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
-	clone, err := e.openClone(ctx, h.Job.ID)
+	clone, err := e.openClone(h.Job.ID)
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
@@ -59,19 +56,7 @@ func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
-	merged := h.Job.Head
-	if err := e.conclude(h, v); err != nil {
-		return err
-	}
-	if v.merged == nil {
-		return nil
-	}
-	// Last, so that being killed here costs no round. If it does not work,
-	// the next check step merges again.
-	if err := clone.FastForward(ctx, v.merged, merged); err != nil {
-		e.say("job %d: the builder's clone stays without the merged base branch: %v", h.Job.ID, err)
-	}
-	return nil
+	return e.conclude(h, v)
 }
 
 // conclude moves the job on to where the verdict sends it.
@@ -105,7 +90,7 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 		return verdict{}, err
 	}
 
-	branch, err := clone.Branch(ctx)
+	branch, err := clone.Branch()
 	if err != nil {
 		return verdict{}, err
 	}
@@ -117,10 +102,6 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	}
 	repo, base, err := e.freshCheckout(ctx, *j, cfg.Base)
 	if err != nil {
-		return verdict{}, err
-	}
-	// The builder is told to use these refs.
-	if err := clone.Refresh(ctx, e.Owner, repo, j.PushedHead != ""); err != nil {
 		return verdict{}, err
 	}
 	work, err := repo.FetchJob(ctx, clone, j.Branch)
@@ -136,24 +117,23 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 		return failed(nothingBuilt(j.Branch))
 	}
 	// Only advice for the builder. What it left uncommitted is not checked.
-	dirty, err := clone.Dirty(ctx)
+	dirty, err := repo.Uncommitted(ctx, clone, work)
 	if err != nil {
 		return verdict{}, err
 	}
-	if dirty != "" {
+	if len(dirty) > 0 {
 		return failed(uncommitted(dirty))
 	}
 
-	findings, err := mergeAll(ctx, repo, *j, cfg.Base, base)
+	into := sources(*j, cfg.Base, base)
+	findings, err := mergeAll(ctx, repo, *j, into)
 	if err != nil || findings != "" {
 		return verdict{findings: findings}, err
 	}
 	if j.Head, err = repo.Head(ctx); err != nil {
 		return verdict{}, err
 	}
-	v, err := e.inspect(ctx, j, repo, base, cfg.Base, approved)
-	v.merged = repo
-	return v, err
+	return e.inspect(ctx, j, repo, into, base, cfg.Base, approved)
 }
 
 // freshCheckout makes the repository to verify the job in, with the owner's
@@ -175,10 +155,28 @@ func (e *Engine) freshCheckout(ctx context.Context, j job.Job, branch string) (r
 	return repo, base, err
 }
 
-// mergeAll checks out the job's commit and merges into it what was pushed
-// before and the base branch, whose commit is base. It returns findings if
-// that is not possible.
-func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, branch, base string) (findings string, err error) {
+// A source is what a job's commit is merged with.
+type source struct {
+	commit string
+	// what says what it is, and message is for the merge commit.
+	what, message string
+	// ref is what it is called in the checkout.
+	ref string
+}
+
+// sources are what was pushed of the job before and the base branch, whose
+// commit is base.
+func sources(j job.Job, branch, base string) []source {
+	into := []source{{base, "the base branch " + branch, "Merge branch '" + branch + "'", "refs/factory/base"}}
+	if j.PushedHead != "" {
+		into = slices.Insert(into, 0, source{j.PushedHead, "what was pushed before", "Merge what was pushed before", "refs/factory/pushed"})
+	}
+	return into
+}
+
+// mergeAll checks out the job's commit and merges the sources into it. It
+// returns findings if that is not possible.
+func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, into []source) (findings string, err error) {
 	if err := repo.Start(ctx, j.Branch, j.Head); err != nil {
 		return "", err
 	}
@@ -186,25 +184,20 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, branch, base 
 	if findings, err := impure(ctx, repo); err != nil || findings != "" {
 		return findings, err
 	}
-	type source struct{ commit, what, ref, message string }
-	into := []source{{base, "The base branch " + branch, "refs/factory/base", "Merge branch '" + branch + "'"}}
-	if j.PushedHead != "" {
-		into = slices.Insert(into, 0, source{j.PushedHead, "What was pushed before", "refs/factory/pushed", "Merge what was pushed before"})
-	}
 	for _, m := range into {
 		related, err := repo.Related(ctx, m.commit)
 		if err != nil {
 			return "", err
 		}
 		if !related {
-			return unrelated(j.Branch, m.ref), nil
+			return unrelated(j.Branch, m, repo.Dir), nil
 		}
 		conflict, err := repo.Merge(ctx, m.commit, m.message)
 		if err != nil {
 			return "", err
 		}
 		if conflict != nil {
-			return conflictIn(m.what, m.commit, m.ref, *conflict), nil
+			return conflictIn(m, repo.Dir, *conflict), nil
 		}
 	}
 	for _, m := range into {
@@ -219,7 +212,7 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, branch, base 
 
 // inspect looks for what the job may not change, then runs the checks. The
 // checkout is at j.Head.
-func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, base, branch string, approved spec.Spec) (verdict, error) {
+func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, into []source, base, branch string, approved spec.Spec) (verdict, error) {
 	cfg, err := e.configAt(ctx, base, branch)
 	if err != nil {
 		return verdict{}, err
@@ -232,7 +225,7 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, b
 		return verdict{findings: nothingBuilt(j.Branch)}, nil
 	}
 	if refused := notNamed(cfg.ProtectedMatches(paths), approved.Protected); len(refused) > 0 {
-		return verdict{findings: protectedChanged(refused, base), protected: quoted(refused)}, nil
+		return verdict{findings: protectedChanged(refused, repo.Dir), protected: quoted(refused)}, nil
 	}
 	links, err := repo.BadLinks(ctx, base)
 	if err != nil {
@@ -261,7 +254,7 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, b
 	if err := allRan(outcomes, cfg.Checks); err != nil {
 		return verdict{}, err
 	}
-	findings, err := afterChecks(ctx, *j, repo, outcomes)
+	findings, err := afterChecks(ctx, *j, repo, into, outcomes)
 	if err != nil || findings != "" {
 		return verdict{findings: findings}, err
 	}
@@ -281,10 +274,10 @@ func impure(ctx context.Context, repo *gitx.Checkout) (string, error) {
 
 // afterChecks tells what is wrong with the outcomes of the checks, or with
 // what they did to the checkout.
-func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, outcomes []check.Outcome) (string, error) {
+func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, into []source, outcomes []check.Outcome) (string, error) {
 	var findings []string
 	if slices.ContainsFunc(outcomes, func(o check.Outcome) bool { return !o.Passed() }) {
-		findings = append(findings, check.Report(outcomes))
+		findings = append(findings, checkedWith(into, repo.Dir), check.Report(outcomes))
 	}
 	after, err := repo.After(ctx)
 	if errors.Is(err, gitx.ErrCheckout) {
@@ -387,13 +380,36 @@ func nothingBuilt(branch string) string {
 	return fmt.Sprintf("Branch %s has no changes compared to the base branch. Do the work and commit it on this branch.\n", branch)
 }
 
-func uncommitted(dirty string) string {
-	return "The working tree is not clean. Commit or delete each of these, listed as by `git status --porcelain`.\n\n" + lines(strings.Split(dirty, "\n"))
+func uncommitted(dirty []string) string {
+	return "The working tree is not clean. Commit or delete each of these, listed as by `git status --porcelain`. " +
+		"If `git status` does not list one, your index hides it: run `git update-index --really-refresh`, " +
+		"and `git add --renormalize .` if .gitattributes does not allow its line endings.\n\n" + lines(dirty)
 }
 
-func conflictIn(what, commit, ref string, c gitx.Conflict) string {
+// toFetch is the command with which the builder gets a source from the
+// checkout in dir: the program writes nothing in the clone.
+func toFetch(dir, ref string) string {
+	return "git fetch " + shellQuote(dir) + " +" + ref + ":" + ref
+}
+
+// shellQuote makes one word of s for a shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func checkedWith(into []source, dir string) string {
+	var merged, commands []string
+	for _, m := range into {
+		merged = append(merged, m.what+" at "+m.commit)
+		commands = append(commands, toFetch(dir, m.ref), "git merge "+m.ref)
+	}
+	return "The checks ran on your branch merged with " + strings.Join(merged, " and ") + ". If you do not have that yet, run\n\n" + lines(commands)
+}
+
+func conflictIn(m source, dir string, c gitx.Conflict) string {
 	text := fmt.Sprintf("%s, at %s, cannot be merged into your branch without conflicts. "+
-		"Run `git merge %s`, resolve the conflicts and commit the merge.\n\n", what, commit, ref)
+		"Run these commands, resolve the conflicts and commit the merge:\n\n%s\n",
+		strings.ToUpper(m.what[:1])+m.what[1:], m.commit, lines([]string{toFetch(dir, m.ref), "git merge " + m.ref}))
 	if len(c.Paths) == 0 {
 		return text + "What git says:\n\n" + lines(strings.Split(c.Output, "\n"))
 	}
@@ -405,8 +421,9 @@ func brokenCheckout(err error, outcomes []check.Outcome) string {
 		"The checks must not change the checkout or its repository. Those that ran:\n\n%s", err, commands(outcomes))
 }
 
-func unrelated(branch, ref string) string {
-	return fmt.Sprintf("Branch %s has no history in common with %s. Redo your commits on top of that.\n", branch, ref)
+func unrelated(branch string, m source, dir string) string {
+	return fmt.Sprintf("Branch %s has no history in common with %s, at %s. Get that with the command below, and redo your commits on top of %s.\n\n%s",
+		branch, m.what, m.commit, m.ref, lines([]string{toFetch(dir, m.ref)}))
 }
 
 func badLinks(links []gitx.Link) string {
@@ -418,10 +435,11 @@ func badLinks(links []gitx.Link) string {
 		"Commit a copy of the content, or a link that has no `..` in its target and is not absolute.\n\n" + lines(list)
 }
 
-func protectedChanged(paths []string, base string) string {
+func protectedChanged(paths []string, dir string) string {
+	const ref = "refs/factory/base"
 	return fmt.Sprintf("These protected paths were changed although the spec did not name them. Unless the current spec names one, "+
-		"undo its change and commit that, for example with `git checkout %s -- <path>`, or `git rm` if it is new.\n\n%s",
-		base, lines(quoted(paths)))
+		"undo its change and commit that, with these commands, or `git rm` if it is new.\n\n%s\nThe paths:\n\n%s",
+		lines([]string{toFetch(dir, ref), "git checkout " + ref + " -- <path>"}), lines(quoted(paths)))
 }
 
 // commands lists the checks that ran.

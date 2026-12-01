@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -136,7 +137,7 @@ func hermetic(t *testing.T) {
 	t.Setenv("GIT_CONFIG_SYSTEM", system)
 	for _, name := range []string{
 		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_ASKPASS",
-		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_DEFAULT_REF_FORMAT",
 	} {
 		t.Setenv(name, "") // restores the variable after the test
 		os.Unsetenv(name)
@@ -433,4 +434,24 @@ func (f *fixture) clone(args ...string) string {
 
 func naming(path string) string {
 	return strings.Replace(specText("T"), "## Protected paths\n- none", "## Protected paths\n- "+path+": the job is about it", 1)
+}
+
+// told runs the git commands of the findings of a round in the clone, as the
+// builder is told to. <path> in them is path.
+func (f *fixture) told(round int, path string) {
+	f.t.Helper()
+	var commands []string
+	for line := range strings.Lines(readFile(f.t, f.path(1, fmt.Sprintf("rounds/%d/findings.md", round)))) {
+		if command, ok := strings.CutPrefix(line, "    git "); ok {
+			commands = append(commands, "git "+strings.ReplaceAll(strings.TrimSpace(command), "<path>", path))
+		}
+	}
+	if len(commands) == 0 {
+		f.t.Fatal("the findings name no command")
+	}
+	cmd := exec.Command("sh", "-c", strings.Join(commands, " && "))
+	cmd.Dir = f.path(1, "clone")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		f.t.Fatalf("%q: %v\n%s", commands, err, out)
+	}
 }

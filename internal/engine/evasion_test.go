@@ -258,19 +258,22 @@ func contentOf(t *testing.T, dir string) map[string]string {
 // What the program does in a clone must stay in there, wherever the clone's
 // repository says its parts are.
 func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
-	for name, redirect := range map[string]string{
-		"commondir":           `echo "$victim/.git" > .git/commondir`,
-		"config":              `ln -sf "$victim/.git/config" .git/config`,
-		"refs of the factory": `rm -rf .git/refs/factory && ln -s "$victim/.git/refs/tags" .git/refs/factory`,
-		"commit graph":        `git config fetch.writeCommitGraph true && mkdir -p .git/objects/info && ln -s "$victim/.git/objects/info/commit-graphs" .git/objects/info/commit-graphs`,
-		"reflog":              `mkdir -p .git/logs && rm -f .git/logs/HEAD && ln -s "$victim/a.txt" .git/logs/HEAD`,
-		"ref storage":         `git fetch --quiet "$victim" HEAD && git config core.repositoryFormatVersion 1 && git config extensions.refStorage "files://$victim/.git"`,
-		"hooks":               `rm -rf .git/hooks && ln -s "$victim/.git" .git/hooks && echo "ref: hooks/refs/heads/made" > .git/refs/factory/base`,
-		"in hooks":            `mkdir -p .git/hooks && ln -s "$victim/.git" .git/hooks/v && echo "ref: hooks/v/refs/heads/made" > .git/refs/factory/base`,
-		"hooks of submodule":  `mkdir -p .git/modules/x && ln -s "$victim/.git" .git/modules/x/hooks && echo "ref: modules/x/hooks/refs/heads/made" > .git/refs/factory/base`,
-		"hooks as alternates": `rm -rf .git/hooks && ln -s "$victim/.git" .git/hooks && echo "ref: hooks/objects/info/alternates" > .git/refs/factory/base`,
-		"reflog hard-linked":  `ln -f "$victim/a.txt" .git/logs/HEAD`,
-		"embedded":            `git clone --quiet "$victim" sub && git add sub && git commit --quiet -m sub && rm -rf sub/.git && echo "gitdir: $victim/.git" > sub/.git`,
+	for name, c := range map[string]struct {
+		sh   string
+		want job.Stage
+	}{
+		"commondir":           {`echo "$victim/.git" > .git/commondir`, job.Building},
+		"config":              {`ln -sf "$victim/.git/config" .git/config`, job.Reviewing},
+		"refs of the factory": {`rm -rf .git/refs/factory && ln -s "$victim/.git/refs/tags" .git/refs/factory`, job.Reviewing},
+		"commit graph":        {`git config fetch.writeCommitGraph true && mkdir -p .git/objects/info && ln -s "$victim/.git/objects/info/commit-graphs" .git/objects/info/commit-graphs`, job.Reviewing},
+		"reflog":              {`mkdir -p .git/logs && rm -f .git/logs/HEAD && ln -s "$victim/a.txt" .git/logs/HEAD`, job.Reviewing},
+		"ref storage":         {`git fetch --quiet "$victim" HEAD && git config core.repositoryFormatVersion 1 && git config extensions.refStorage "files://$victim/.git"`, job.Building},
+		"hooks":               {`rm -rf .git/hooks && ln -s "$victim/.git" .git/hooks && echo "ref: hooks/refs/heads/made" > .git/refs/factory/base`, job.Reviewing},
+		"in hooks":            {`mkdir -p .git/hooks && ln -s "$victim/.git" .git/hooks/v && echo "ref: hooks/v/refs/heads/made" > .git/refs/factory/base`, job.Reviewing},
+		"hooks of submodule":  {`mkdir -p .git/modules/x && ln -s "$victim/.git" .git/modules/x/hooks && echo "ref: modules/x/hooks/refs/heads/made" > .git/refs/factory/base`, job.Reviewing},
+		"hooks as alternates": {`rm -rf .git/hooks && ln -s "$victim/.git" .git/hooks && echo "ref: hooks/objects/info/alternates" > .git/refs/factory/base`, job.Reviewing},
+		"reflog hard-linked":  {`ln -f "$victim/a.txt" .git/logs/HEAD`, job.Reviewing},
+		"embedded":            {`git clone --quiet "$victim" sub && git add sub && git commit --quiet -m sub && rm -rf sub/.git && echo "gitdir: $victim/.git" > sub/.git`, job.Reviewing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -285,7 +288,7 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 			git(t, victim, "checkout", "--quiet", "-b", "factory/1-retry-downloads")
 			// So that git would refresh the index if it looked.
 			os.Chtimes(filepath.Join(victim, "a.txt"), time.Unix(1e9, 0), time.Unix(1e9, 0))
-			f.builder(fakebin.Response{Sh: work + ` && victim='` + victim + `' && ` + redirect})
+			f.builder(fakebin.Response{Sh: work + ` && victim='` + victim + `' && ` + c.sh})
 			h := f.building(specText("T"))
 			before := contentOf(t, victim)
 			unchanged := func(step string) {
@@ -311,8 +314,7 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 				}
 			}
 			unchanged("check")
-			// What is in an embedded repository is nothing to git.
-			if j := f.job(1); name != "embedded" && (j.Stage != job.Stuck || j.Next != job.Building || !strings.Contains(j.StuckReason, "clone cannot be used")) {
+			if j := f.job(1); j.Stage != c.want || (j.CheckedHead != "") != exists(f.path(1, "verify/work.txt")) {
 				t.Errorf("job = %+v", j)
 			}
 		})
@@ -342,8 +344,47 @@ func TestOwnersBranchIsNotChanged(t *testing.T) {
 			if got := git(t, f.owner, "rev-parse", "refs/heads/main"); got != mine {
 				t.Errorf("the owner's main is %s, was %s", got, mine)
 			}
-			if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Building || !strings.Contains(j.StuckReason, "hooks") {
+			if j := f.job(1); j.Stage != job.Reviewing {
 				t.Errorf("job = %+v", j)
+			}
+		})
+	}
+}
+
+// A partial clone fetches what it lacks when git reads it, and writes the
+// names it got into a file that may be anyone's.
+func TestNothingIsFetchedLazily(t *testing.T) {
+	const promisor = `git config core.repositoryformatversion 1 && git config extensions.partialClone x && git config remote.x.promisor true &&
+		git config remote.x.url "$PWD/.git/src" && git config fetch.unpackLimit 1 && `
+	const swap = `n=$(ls .git/objects/pack/*.promisor) && rm -f .git/objects/pack/* && for x in $n; do ln "$victim" "$x"; done`
+	for name, sh := range map[string]string{
+		"embedded": work + ` && git init --quiet sub && cd sub && echo a > a && git add a && git commit --quiet -m a && cd .. && git add sub && git commit --quiet -m sub && cd sub &&
+			git clone --quiet --bare --no-hardlinks . .git/src && ` + promisor + `t=$(git rev-parse 'HEAD^{tree}') &&
+			rm -f .git/objects/$(echo $t | cut -c1-2)/$(echo $t | cut -c3-) && git status >/dev/null && ` + swap,
+		"other branch": work + ` && git clone --quiet --bare --no-hardlinks . .git/src && ` + promisor + `git checkout -q -b other && git commit --quiet --allow-empty -m o &&
+			o=$(git rev-parse HEAD) && git push -q .git/src other && git checkout -q - && rm -f .git/objects/$(echo $o | cut -c1-2)/$(echo $o | cut -c3-) && git cat-file -e $o && ` + swap,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			victim := filepath.Join(f.owner, "mine.txt")
+			writeFile(t, victim, "the owner's notes\n")
+			f.builder(fakebin.Response{Sh: "victim='" + victim + "' && " + sh})
+			h := f.building(specText("T"))
+			if err := f.step(h); err != nil {
+				t.Fatal(err)
+			}
+			if f.job(1).Stage == job.Checking {
+				if err := f.step(h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := readFile(t, victim); got != "the owner's notes\n" {
+				t.Errorf("the owner's file is %q", got)
+			}
+			names, err := filepath.Glob(f.path(1, "clone/.git/objects/pack/*.promisor"))
+			embedded, err2 := filepath.Glob(f.path(1, "clone/sub/.git/objects/pack/*.promisor"))
+			if err != nil || err2 != nil || len(names)+len(embedded) == 0 {
+				t.Fatal("nothing is set up to be fetched, so this test proves nothing")
 			}
 		})
 	}

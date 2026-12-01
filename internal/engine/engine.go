@@ -11,6 +11,13 @@
 // repository of its own, the job's verify directory, made afresh each time.
 // What is published is the commit that passed there.
 //
+// Nor may anything in there make the program change files elsewhere. Once it
+// has made the clone, its own git writes nothing in it, and runs no command
+// that the builder has configured there. The one git command that uses the
+// clone's repository sends the job's branch, which only reads. Uncommitted work
+// is found with the verify directory's repository, by looking at the clone's
+// files. The builder itself fetches what it needs from the verify directory.
+//
 // Out of scope is a builder that writes outside its clone, since the owner
 // chose to run it without isolation, and so is committed code or a check
 // script that reads a path outside its checkout. That is in the diff, which

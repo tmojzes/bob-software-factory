@@ -3,8 +3,7 @@ package gitx
 import (
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"net"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,9 +136,6 @@ func TestAhead(t *testing.T) {
 	commit(t, c.Dir, "b.txt", "b\n")
 	f.upstream("theirs.txt", "x")
 	f.fetch()
-	if n, err := c.CommitsAhead(t.Context()); n != 2 || err != nil {
-		t.Errorf("clone: %d, %v", n, err)
-	}
 	v, base = f.started(c)
 	if n, err := v.Ahead(t.Context(), base, git(t, v.Dir, "rev-parse", "HEAD")); n != 2 || err != nil {
 		t.Errorf("%d, %v", n, err)
@@ -167,9 +163,7 @@ func TestMergeConflict(t *testing.T) {
 		t.Fatalf("%+v, %v", conflict, err)
 	}
 	// The builder gets the base to merge.
-	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
-		t.Fatal(err)
-	}
+	git(t, c.Dir, "fetch", "--quiet", v.Dir, "+refs/factory/base:refs/factory/base")
 	if got := git(t, c.Dir, "rev-parse", "refs/factory/base"); got != base {
 		t.Errorf("the clone's base is %s, want %s", got, base)
 	}
@@ -329,28 +323,48 @@ func TestBrokenClones(t *testing.T) {
 	}
 }
 
+// Nothing in a clone can make git wait for longer than it may.
 func TestCloneThatMakesGitHang(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	writeFile(t, filepath.Join(c.Dir, ".git", "info", "attributes"), "* filter=slow\n")
-	git(t, c.Dir, "config", "filter.slow.clean", "sleep 60; cat")
-	writeFile(t, filepath.Join(c.Dir, "Taskfile.yml"), "changed\n")
 	old := gitTimeout
-	gitTimeout = time.Second
 	t.Cleanup(func() { gitTimeout = old })
-	if _, err := c.Dirty(t.Context()); !errors.Is(err, ErrClone) || !errors.Is(err, proc.ErrTimeout) {
-		t.Errorf("err = %v", err)
+	for pipe, inRepository := range map[string]bool{
+		".git/config": true, ".git/objects/info/alternates": true, ".git/packed-refs": true,
+		".gitignore": false, "sub/.git/HEAD": false,
+	} {
+		t.Run(pipe, func(t *testing.T) {
+			gitTimeout = old
+			f := newFixture(t)
+			c := f.clone()
+			commit(t, c.Dir, "a.txt", "a\n")
+			v := f.checkout()
+			work, err := v.FetchJob(t.Context(), c, job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			git(t, c.Dir, "init", "--quiet", "sub")
+			path := filepath.Join(c.Dir, pipe)
+			if err := errors.Join(os.RemoveAll(path), syscall.Mkfifo(path, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			gitTimeout = 3 * time.Second
+			hung := func(err error) bool { return errors.Is(err, ErrClone) && errors.Is(err, proc.ErrTimeout) }
+			if _, err := v.FetchJob(t.Context(), c, job); hung(err) != inRepository {
+				t.Errorf("FetchJob: %v", err)
+			}
+			if _, err := v.Uncommitted(t.Context(), c, work); hung(err) == inRepository {
+				t.Errorf("Uncommitted: %v", err)
+			}
+		})
 	}
 }
 
 func TestDiskFullIsNotTheClonesFault(t *testing.T) {
-	c := &Clone{Dir: t.TempDir()}
 	for stderr, want := range map[string]bool{
 		"fatal: bad config line 1":                                   true,
 		"error: unable to write file x: No space left on device":     false,
 		"fatal: cannot create directory at 'x': Disk quota exceeded": false,
 	} {
-		err := c.repo().failure(proc.Result{ExitCode: 128, Stderr: stderr}, "fetch")
+		err := repo{fault: ErrClone}.failure(proc.Result{ExitCode: 128, Stderr: stderr}, "fetch")
 		if errors.Is(err, ErrClone) != want {
 			t.Errorf("%v", err)
 		}
@@ -466,83 +480,6 @@ func TestCheckoutState(t *testing.T) {
 	check(" M Taskfile.yml\n?? out/", " M Taskfile.yml")
 }
 
-func TestCloneDirtyUsesTheCloneItself(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	elsewhere := t.TempDir()
-	git(t, c.Dir, "config", "core.worktree", elsewhere)
-	git(t, c.Dir, "config", "status.showUntrackedFiles", "no")
-	writeFile(t, filepath.Join(c.Dir, "new.txt"), "x")
-	if got, err := c.Dirty(t.Context()); got != "?? new.txt" || err != nil {
-		t.Errorf("%q, %v", got, err)
-	}
-	// Nor does moving the clone on touch another directory.
-	writeFile(t, filepath.Join(elsewhere, "Taskfile.yml"), "precious")
-	f.upstream("a.txt", "a\n")
-	f.upstream("Taskfile.yml", "changed\n")
-	f.fetch()
-	v, _ := f.merged(c)
-	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, filepath.Join(elsewhere, "Taskfile.yml")); got != "precious" {
-		t.Errorf("Taskfile.yml elsewhere is %q", got)
-	}
-	if got := readFile(t, filepath.Join(c.Dir, "Taskfile.yml")); got != "changed\n" {
-		t.Errorf("Taskfile.yml is %q", got)
-	}
-}
-
-func TestFastForward(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	commit(t, c.Dir, "b.txt", "b\n")
-	git(t, c.Dir, "config", "branch."+job+".mergeOptions", "--squash")
-	writeScript(t, filepath.Join(c.Dir, ".git", "hooks", "post-merge"), "touch hook-ran\n")
-	f.upstream("a.txt", "a\n")
-	f.fetch()
-	v, _ := f.merged(c)
-	head := git(t, v.Dir, "rev-parse", "HEAD")
-	if err := c.FastForward(t.Context(), v, head); err != nil {
-		t.Fatal(err)
-	}
-	if got := git(t, c.Dir, "rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD is %s, want %s", got, head)
-	}
-	if got, err := c.Dirty(t.Context()); got != "" || err != nil {
-		t.Errorf("dirty %q, %v", got, err)
-	}
-	// Not when it would lose something, also if that is ignored.
-	f.upstream(".gitignore", "local.txt\n")
-	f.fetch()
-	v, _ = f.merged(c)
-	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); err != nil {
-		t.Fatal(err)
-	}
-	head = git(t, c.Dir, "rev-parse", "HEAD")
-	writeFile(t, filepath.Join(c.Dir, "local.txt"), "precious\n")
-	writeFile(t, filepath.Join(f.other, "local.txt"), "theirs\n")
-	git(t, f.other, "add", "--force", "local.txt")
-	f.upstream("c.txt", "c\n")
-	f.fetch()
-	v, _ = f.merged(c)
-	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); !errors.Is(err, ErrClone) {
-		t.Errorf("err = %v", err)
-	}
-	if got := readFile(t, filepath.Join(c.Dir, "local.txt")); got != "precious\n" || git(t, c.Dir, "rev-parse", "HEAD") != head {
-		t.Errorf("local.txt is %q", got)
-	}
-	commit(t, c.Dir, "b.txt", "more\n")
-	ahead := git(t, c.Dir, "rev-parse", "HEAD")
-	git(t, v.Dir, "commit", "--quiet", "--allow-empty", "-m", "diverged")
-	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); !errors.Is(err, ErrClone) {
-		t.Errorf("err = %v", err)
-	}
-	if got := git(t, c.Dir, "rev-parse", "HEAD"); got != ahead {
-		t.Errorf("HEAD moved to %s", got)
-	}
-}
-
 func TestPushedCommit(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
@@ -580,9 +517,7 @@ func TestPushedCommit(t *testing.T) {
 	if err := f.owner.Push(t.Context(), v.Dir, git(t, v.Dir, "rev-parse", "HEAD"), job); err != nil {
 		t.Error(err)
 	}
-	if err := c.Refresh(t.Context(), f.owner, v, true); err != nil {
-		t.Fatal(err)
-	}
+	git(t, c.Dir, "fetch", "--quiet", v.Dir, "+refs/factory/pushed:refs/factory/pushed")
 	if got := git(t, c.Dir, "rev-parse", "refs/factory/pushed"); got != pushed {
 		t.Errorf("refs/factory/pushed is %s, want %s", got, pushed)
 	}
@@ -758,187 +693,139 @@ func TestLongLinkChain(t *testing.T) {
 	}
 }
 
-func TestCloneWithAPartElsewhere(t *testing.T) {
-	f := newFixture(t)
-	c := f.clone()
-	commit(t, c.Dir, "a.txt", "a\n")
-	v := f.checkout()
-	if _, err := v.FetchBase(t.Context(), f.owner, "main"); err != nil {
-		t.Fatal(err)
+// uncommitted asks the checkout about the clone, whose files and repository
+// must stay as they are.
+func (f *fixture) uncommitted(v *Checkout, c *Clone) []string {
+	f.t.Helper()
+	work, err := v.FetchJob(f.t.Context(), c, job)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	dir := filepath.Join(c.Dir, ".git")
-	config := readFile(t, filepath.Join(dir, "config"))
-	kept := filepath.Join(f.root, "kept")
-	if err := os.CopyFS(kept, os.DirFS(dir)); err != nil {
-		t.Fatal(err)
+	before := snapshot(f.t, c.Dir)
+	list, err := v.Uncommitted(f.t.Context(), c, work)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	restore := func() {
-		t.Helper()
-		if err := errors.Join(os.RemoveAll(dir), os.CopyFS(dir, os.DirFS(kept))); err != nil {
-			t.Fatal(err)
-		}
+	if after := snapshot(f.t, c.Dir); !maps.Equal(before, after) {
+		f.t.Errorf("the clone was\n%q\nand is\n%q", before, after)
 	}
-	// link replaces a part of the repository by a link to the owner's.
-	link := func(t *testing.T, name string) {
-		path := filepath.Join(dir, name)
-		err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path),
-			os.Symlink(filepath.Join(f.owner.Dir, ".git"), path))
-		if err != nil {
-			t.Fatal(err)
-		}
+	if _, err := os.Lstat(v.Dir + indexSuffix); !errors.Is(err, os.ErrNotExist) {
+		f.t.Errorf("the index is still there: %v", err)
 	}
-	cases := map[string]func(t *testing.T){
-		"commondir":       func(t *testing.T) { writeFile(t, filepath.Join(dir, "commondir"), f.owner.Dir+"/.git\n") },
-		"alternates file": func(t *testing.T) { writeFile(t, filepath.Join(dir, "objects/info/alternates"), "/x\n") },
-		"ref storage": func(t *testing.T) {
-			writeFile(t, filepath.Join(dir, "config"), config+"[Extensions]\n\tRefStorage = \"files:///x\"\n")
-		},
-		"no config": func(t *testing.T) { os.Remove(filepath.Join(dir, "config")) },
-		"no refs":   func(t *testing.T) { os.RemoveAll(filepath.Join(dir, "refs")) },
-	}
-	for _, name := range []string{"config", "refs", "objects", "index", "HEAD", "packed-refs", "logs", "objects/info", "objects/pack",
-		"objects/info/alternates", "objects/info/commit-graphs", "objects/aa/x", "refs/factory", "refs/heads/x", "logs/HEAD", "ORIG_HEAD",
-		"info", "modules/x/config", "modules/x/fsmonitor--daemon.ipc", "anything/else", "hooks", "hooks/v", "hooks/v/w", "modules/x/hooks"} {
-		cases["link "+name] = func(t *testing.T) { link(t, name) }
-	}
-	for _, name := range []string{"config", "HEAD", "refs/heads/x", "fsmonitor--daemon.ipc", "anything/else", "hooks"} {
-		cases["pipe "+name] = func(t *testing.T) {
-			path := filepath.Join(dir, name)
-			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path), syscall.Mkfifo(path, 0o600)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for _, name := range []string{"HEAD", "anything/else"} {
-		cases["socket "+name] = func(t *testing.T) { listen(t, filepath.Join(dir, name)) }
-	}
-	for _, name := range []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
-		"BISECT_HEAD", "AUTO_MERGE", "MERGE_AUTOSTASH", "refs/x", "refs/factory/base", "refs/heads/" + job} {
-		cases["ref "+name] = func(t *testing.T) { writeFile(t, filepath.Join(dir, name), "ref: hooks/x\n") }
-	}
-	for _, text := range []string{"ref:hooks/x", "ref:\t\n hooks/x", "ref: HEAD", "ref: refs", "ref: refs/", "ref: refs/../hooks/x", "ref: /refs/x",
-		"ref: ./hooks/refs/x", "ref: \vrefs/x", "ref:", "ref: refs/heads/x" + strings.Repeat("\n", maxRead)} {
-		cases[fmt.Sprintf("ref with %.30q", text)] = func(t *testing.T) { writeFile(t, filepath.Join(dir, "refs/heads/x"), text) }
-	}
-	for _, name := range []string{"logs/HEAD", "logs/refs/factory/base", "index", "packed-refs", "hooks/x", "logs/objects/x"} {
-		cases["second name for "+name] = func(t *testing.T) {
-			path := filepath.Join(dir, name)
-			err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path), os.Link(filepath.Join(f.owner.Dir, "Taskfile.yml"), path))
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	cases["ref storage in tables"] = func(t *testing.T) {
-		writeFile(t, filepath.Join(dir, "config"), config+"[extensions]\n\trefstorage = reftable\n")
-	}
-	cases["large config"] = func(t *testing.T) {
-		writeFile(t, filepath.Join(dir, "config"), config+"#"+strings.Repeat("x", maxRead))
-	}
-	cases["ref storage on the line of the section"] = func(t *testing.T) {
-		writeFile(t, filepath.Join(dir, "config"), config+"[extensions] REFSTORAGE = \"fi\"les:///x\n")
-	}
-	for name, damage := range cases {
+	return list
+}
+
+func TestUncommitted(t *testing.T) {
+	const script = `
+		echo a > a.txt; echo b > b.txt; mkdir d; echo c > d/c.txt; echo '*.log' > .gitignore; echo e > e.txt; ln -s a.txt link
+		git add . && git commit --quiet -m work && `
+	for name, c := range map[string]struct {
+		sh   string
+		want []string
+	}{
+		"clean":                {"true", nil},
+		"ignored":              {"touch x.log && mkdir -p logs/deep && touch logs/deep/y.log", nil},
+		"empty directory":      {"mkdir -p x/y", nil},
+		"touched":              {"touch -t 202001010000 a.txt", nil},
+		"stashed":              {"echo x > a.txt && git stash --quiet", nil},
+		"packed":               {"git gc --quiet && git pack-refs --all", nil},
+		"changed":              {"echo x >> a.txt && chmod +x b.txt && rm e.txt && rm link && ln -s b.txt link", []string{" D e.txt", " M a.txt", " M b.txt", " M link"}},
+		"staged":               {"echo x >> a.txt && touch new && git add .", []string{" M a.txt", "?? new"}},
+		"other type":           {"rm a.txt && ln -s b.txt a.txt", []string{" T a.txt"}},
+		"untracked":            {"mkdir -p n/deep && touch n/deep/x 'odd name' ünï $'tab\tx'", []string{`?? "tab\tx"`, "?? n/", "?? odd name", "?? ünï"}},
+		"assume-unchanged":     {"git update-index --assume-unchanged a.txt && echo x > a.txt", []string{" M a.txt"}},
+		"skip-worktree":        {"git update-index --skip-worktree a.txt && echo x > a.txt", []string{" M a.txt"}},
+		"info/exclude":         {"mkdir -p .git/info && echo hidden > .git/info/exclude && touch hidden", []string{"?? hidden"}},
+		"info/attributes":      {"mkdir -p .git/info && echo 'a.txt filter=f' > .git/info/attributes && git config filter.f.clean 'touch ran; echo a' && echo x > a.txt", []string{" M a.txt"}},
+		"same size and time":   {"git config core.checkStat minimal && git config core.trustctime false && touch -t 202001010000 a.txt && git update-index --refresh && echo x > a.txt && touch -t 202001010000 a.txt", []string{" M a.txt"}},
+		"fileMode":             {"git config core.fileMode false && chmod +x a.txt", []string{" M a.txt"}},
+		"core.worktree":        {"git config core.worktree /nonexistent && echo x > a.txt", []string{" M a.txt"}},
+		"broken index":         {"echo x > .git/index", nil},
+		"settings":             {"git config status.showUntrackedFiles no && git config core.excludesFile '*' && touch x", []string{"?? x"}},
+		"hooks":                {"mkdir -p .git/hooks && printf '#!/bin/sh\ntouch ran\n' > .git/hooks/post-index-change && chmod +x .git/hooks/post-index-change", nil},
+		"fsmonitor":            {"printf '#!/bin/sh\ntouch ran\n' > .git/m && chmod +x .git/m && git config core.fsmonitor .git/m", nil},
+		"sparse":               {"git sparse-checkout set --quiet d 2>/dev/null || git sparse-checkout set d", nil},
+		"sparse without cone":  {"git sparse-checkout set --no-cone /d/", nil},
+		"sparse, changed":      {"git sparse-checkout set d && echo x > d/c.txt && touch new", []string{" M d/c.txt", "?? new"}},
+		"embedded":             {"git init --quiet sub && touch sub/x", []string{"?? sub/"}},
+		"embedded, committed":  {"git init --quiet sub && cd sub && git commit --quiet --allow-empty -m s && cd .. && git add sub 2>/dev/null && git commit --quiet -m sub && touch sub/x", nil},
+		"embedded, moved on":   {"git init --quiet sub && cd sub && git commit --quiet --allow-empty -m s && cd .. && git add sub 2>/dev/null && git commit --quiet -m sub && cd sub && git commit --quiet --allow-empty -m s", nil},
+		"embedded, gone":       {"git init --quiet sub && cd sub && git commit --quiet --allow-empty -m s && cd .. && git add sub 2>/dev/null && git commit --quiet -m sub && rm -rf sub", nil},
+		"embedded, no .git":    {"git init --quiet sub && cd sub && git commit --quiet --allow-empty -m s && cd .. && git add sub 2>/dev/null && git commit --quiet -m sub && rm -rf sub/.git", nil},
+		"worktree elsewhere":   {"git worktree add --quiet ../kept", nil},
+		"worktree in the repo": {"git worktree add --quiet kept", []string{"?? kept/"}},
+	} {
 		t.Run(name, func(t *testing.T) {
-			defer restore()
-			damage(t)
-			if err := c.RemoveStaleLocks(t.Context()); !errors.Is(err, ErrClone) {
-				t.Errorf("RemoveStaleLocks: %v", err)
+			f := newFixture(t)
+			clone := f.clone()
+			cmd := exec.Command("bash", "-c", script+c.sh)
+			cmd.Dir = clone.Dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
 			}
-			if err := c.Refresh(t.Context(), f.owner, v, false); !errors.Is(err, ErrClone) {
-				t.Errorf("Refresh: %v", err)
+			// All but reading the clone's commits is in this one process each.
+			trace := filepath.Join(f.root, "trace")
+			v := f.checkout()
+			if _, err := v.FetchJob(t.Context(), clone, job); err != nil {
+				t.Fatal(err)
 			}
-			if _, err := c.Dirty(t.Context()); !errors.Is(err, ErrClone) {
-				t.Errorf("Dirty: %v", err)
+			got := f.uncommitted(v, clone)
+			slices.Sort(got)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %q, want %q", got, c.want)
 			}
-			if _, err := v.FetchJob(t.Context(), c, job); !errors.Is(err, ErrClone) {
-				t.Errorf("FetchJob: %v", err)
+			t.Setenv("GIT_TRACE", trace)
+			if _, err := v.Uncommitted(t.Context(), clone, git(t, v.Dir, "rev-parse", "refs/factory/job")); err != nil {
+				t.Error(err)
+			}
+			if text := readFile(t, trace); !strings.Contains(text, "ls-files") || strings.Contains(text, "run_command") {
+				t.Errorf("git ran\n%s", text)
+			}
+			if _, err := os.Lstat(filepath.Join(clone.Dir, "ran")); err == nil {
+				t.Error("a command of the clone ran")
 			}
 		})
 	}
-	// Other settings, refs and hooks are fine, and so are objects that a local
-	// clone, as of a submodule, shares with where it is from.
-	writeFile(t, filepath.Join(dir, "config"), strings.Replace(config, "repositoryformatversion = 0", "repositoryformatversion = 1", 1)+
-		"[extensions]\n\trefstorage = files\n")
-	for name, text := range map[string]string{"refs/remotes/x/HEAD": "ref: refs/heads/" + job + "\n", "refs/heads/x": "ref:\t refs/heads/y",
-		"COMMIT_EDITMSG": "ref: hooks/x\n", "hooks/post-merge": "ref: hooks/x\n"} {
-		writeFile(t, filepath.Join(dir, name), text)
-	}
-	for _, name := range []string{"objects/aa/" + strings.Repeat("a", 38), "modules/x/objects/aa/x"} {
-		path := filepath.Join(dir, name)
-		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.Link(filepath.Join(f.owner.Dir, "Taskfile.yml"), path)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
-		t.Error(err)
-	}
 }
 
-// listen puts a socket at path.
-func listen(t *testing.T, path string) net.Listener {
-	t.Helper()
-	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path)); err != nil {
-		t.Fatal(err)
-	}
-	// The path of a socket must be short.
-	back, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(filepath.Dir(path)); err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("unix", filepath.Base(path))
-	if err := errors.Join(err, os.Chdir(back)); err != nil {
-		t.Fatal(err)
-	}
-	l.(*net.UnixListener).SetUnlinkOnClose(false) // its path is relative
-	t.Cleanup(func() { l.Close() })
-	return l
-}
-
-// everyCommand runs all that the program does with a clone.
-func everyCommand(t *testing.T, f *fixture, c *Clone) {
-	t.Helper()
-	if err := c.RemoveStaleLocks(t.Context()); err != nil {
-		t.Errorf("RemoveStaleLocks: %v", err)
-	}
-	if dirty, err := c.Dirty(t.Context()); err != nil || dirty != "" {
-		t.Errorf("Dirty: %q, %v", dirty, err)
-	}
-	v, _ := f.merged(c)
-	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
-		t.Errorf("Refresh: %v", err)
-	}
-	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); err != nil {
-		t.Errorf("FastForward: %v", err)
-	}
-}
-
-// With the owner's core.fsmonitor, git puts a socket into the repository of a
-// submodule that the builder initialises. The program's commands do not use it.
-func TestCloneWithMonitorOfSubmodule(t *testing.T) {
+// A submodule that the builder adds, and whose files may be missing.
+func TestUncommittedSubmodule(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
 	git(t, c.Dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", f.origin, "sub")
 	git(t, c.Dir, "commit", "--quiet", "-m", "submodule")
-	f.upstream("b.txt", "b\n")
-	f.fetch()
-	for _, name := range []string{".git", ".git/modules/sub"} {
-		dir := filepath.Join(c.Dir, name)
-		git(t, c.Dir, "config", "--file", filepath.Join(dir, "config"), "core.fsmonitor", "true")
-		l := listen(t, filepath.Join(dir, "fsmonitor--daemon.ipc"))
-		go func() {
-			for {
-				conn, err := l.Accept()
-				if err != nil {
-					return
-				}
-				conn.Close()
-				t.Errorf("git asked the monitor in %s", name)
-			}
-		}()
+	v := f.checkout()
+	if got := f.uncommitted(v, c); got != nil {
+		t.Errorf("%q", got)
 	}
-	everyCommand(t, f, c)
+	git(t, c.Dir, "submodule", "--quiet", "deinit", "--force", "sub")
+	if got := f.uncommitted(v, c); got != nil {
+		t.Errorf("%q", got)
+	}
+	if err := os.Remove(filepath.Join(c.Dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.uncommitted(v, c); got != nil {
+		t.Errorf("%q", got)
+	}
+}
+
+// What a killed attempt left is in nobody's way.
+func TestUncommittedAfterCrash(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	v := f.checkout()
+	writeFile(t, filepath.Join(v.Dir+indexSuffix, "index.lock"), "")
+	if got := f.uncommitted(v, c); got != nil {
+		t.Errorf("%q", got)
+	}
+	if _, err := v.Uncommitted(t.Context(), c, "HEAD"); err == nil {
+		t.Error("a name that is not a hash is accepted")
+	}
+	if err := os.RemoveAll(c.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Uncommitted(t.Context(), c, strings.Repeat("0", 40)); !errors.Is(err, ErrClone) {
+		t.Errorf("err = %v", err)
+	}
 }

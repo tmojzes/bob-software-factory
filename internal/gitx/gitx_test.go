@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,7 +48,7 @@ func hermetic(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_SYSTEM", system)
-	for _, name := range append([]string{"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_ASKPASS"}, redirecting...) {
+	for _, name := range append([]string{"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_DEFAULT_REF_FORMAT"}, redirecting...) {
 		t.Setenv(name, "") // restores the variable after the test
 		os.Unsetenv(name)
 	}
@@ -366,22 +367,7 @@ func TestShow(t *testing.T) {
 	}
 }
 
-// A monitor's socket would make the clone one that is refused.
-func TestCloneSetsNoMonitor(t *testing.T) {
-	f := newFixture(t)
-	git(t, f.root, "config", "--global", "core.fsmonitor", "true")
-	c := f.clone()
-	git(t, c.Dir, "status")
-	if _, err := c.Dirty(t.Context()); err != nil {
-		t.Error(err)
-	}
-	if got := git(t, c.Dir, "config", "core.fsmonitor"); got != "false" {
-		t.Errorf("core.fsmonitor is %s", got)
-	}
-}
-
-// The program's commands would meet the maintenance that git starts in the
-// background after a commit.
+// Stale locks are removed as if nothing ran in the clone.
 func TestCloneStartsNoMaintenance(t *testing.T) {
 	f := newFixture(t)
 	git(t, f.root, "config", "--global", "maintenance.auto", "true")
@@ -406,8 +392,8 @@ func TestCloneStartsNoMaintenance(t *testing.T) {
 	}
 }
 
-// The owner's template is not for clones: links in it, as a dotfile manager
-// makes them, would make each one that is refused.
+// Links in the owner's template, as a dotfile manager makes them, would lead
+// the builder to the owner's files.
 func TestCloneWithoutOwnersTemplate(t *testing.T) {
 	f := newFixture(t)
 	dotfiles, template := filepath.Join(f.root, "dotfiles"), filepath.Join(f.root, "owners-template")
@@ -421,9 +407,6 @@ func TestCloneWithoutOwnersTemplate(t *testing.T) {
 	}
 	git(t, f.root, "config", "--global", "init.templateDir", template)
 	c := f.clone()
-	if dirty, err := c.Dirty(t.Context()); err != nil || dirty != "" {
-		t.Errorf("dirty %q, %v", dirty, err)
-	}
 	for _, name := range []string{"hooks", "info/exclude"} {
 		if _, err := os.Lstat(filepath.Join(c.Dir, ".git", name)); err == nil {
 			t.Errorf("the clone has the template's %s", name)
@@ -431,77 +414,60 @@ func TestCloneWithoutOwnersTemplate(t *testing.T) {
 	}
 }
 
-// Refs in tables would make the clone one that is refused.
+// The program reads HEAD, which says nothing if the refs are in tables.
 func TestCloneKeepsRefsInFiles(t *testing.T) {
 	f := newFixture(t)
 	git(t, f.root, "config", "--global", "init.defaultRefFormat", "reftable")
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+	if got := git(t, f.checkout().Dir, "rev-parse", "--show-ref-format"); got != "reftable" {
+		t.Skipf("this git keeps refs in %s", got)
+	}
 	c := f.clone()
-	if dirty, err := c.Dirty(t.Context()); err != nil || dirty != "" {
-		t.Errorf("dirty %q, %v", dirty, err)
+	if branch, err := c.Branch(); branch != job || err != nil {
+		t.Errorf("branch %q, %v", branch, err)
 	}
-	readFile(t, filepath.Join(c.Dir, ".git", "refs", "heads", job))
-}
-
-// meddler is a context that does something when it is asked for its error for
-// the nth time, which a walk does before each name.
-type meddler struct {
-	context.Context
-	asked, n int
-	do       func()
-}
-
-func (m *meddler) Err() error {
-	if m.asked++; m.asked == m.n {
-		m.do()
+	// The checkout's refs may be anywhere.
+	commit(t, c.Dir, "a.txt", "a\n")
+	v, base := f.merged(c)
+	if paths, err := v.ChangedPaths(t.Context(), base); err != nil || !slices.Equal(paths, []string{"a.txt"}) {
+		t.Errorf("%q, %v", paths, err)
 	}
-	return m.Context.Err()
+	// A builder may move them.
+	git(t, c.Dir, "refs", "migrate", "--ref-format=reftable")
+	if branch, err := c.Branch(); !errors.Is(err, ErrClone) {
+		t.Errorf("branch %q, %v", branch, err)
+	}
 }
 
-// Git may still be packing objects and refs in the background, and removes
-// files and directories as it does.
+// Git may still be packing refs in the background, and removes files and
+// directories as it does.
 func TestNamesThatVanish(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
-	dir := filepath.Join(c.Dir, ".git")
-	config := readFile(t, filepath.Join(dir, "config"))
-	for name, required := range map[string]bool{
-		"objects/00": false, "modules/x/objects/00": false, "refs/heads/y": false, "refs/heads/y/x.lock": false,
-		"config": true,
-	} {
-		t.Run(name, func(t *testing.T) {
-			// It vanishes at each moment there is, up to the one that is too late.
-			for n, done := 1, false; !done; n++ {
-				for _, path := range []string{"objects/00/x", "modules/x/objects/00/x", "refs/heads/y/x.lock"} {
-					writeFile(t, filepath.Join(dir, path), "")
-				}
-				writeFile(t, filepath.Join(dir, "config"), config)
-				ctx := &meddler{Context: t.Context(), n: n, do: func() {
-					if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
-						t.Error(err)
-					}
-				}}
-				// Later on it does not matter whether the config is there.
-				walk := c.RemoveStaleLocks
-				if required {
-					walk = func(ctx context.Context) error { return checkContained(ctx, dir) }
-				}
-				err := walk(ctx)
-				done = ctx.asked < n
-				if want := required && !done; want != (err != nil) || (want && !errors.Is(err, ErrClone)) {
-					t.Fatalf("moment %d: err = %v", n, err)
-				}
-				if done && n < 30 {
-					t.Errorf("only %d moments, so this test proves nothing", n)
-				}
+	heads := filepath.Join(c.Dir, ".git", "refs", "heads")
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
 			}
-		})
+			dir := filepath.Join(heads, "y"+strconv.Itoa(i%5))
+			os.MkdirAll(dir, 0o700)
+			os.WriteFile(filepath.Join(dir, "x.lock"), nil, 0o600)
+			os.RemoveAll(dir)
+		}
+	}()
+	for range 500 {
+		if err := c.RemoveStaleLocks(); err != nil {
+			t.Error(err)
+			break
+		}
 	}
-
-	// The repository itself is required.
-	ctx := &meddler{Context: t.Context(), n: 1, do: func() { os.RemoveAll(dir) }}
-	if err := c.RemoveStaleLocks(ctx); !errors.Is(err, ErrClone) {
-		t.Errorf("err = %v", err)
-	}
+	close(stop)
+	<-done
 }
 
 func TestCloneHasNoRemote(t *testing.T) {
@@ -512,22 +478,19 @@ func TestCloneHasNoRemote(t *testing.T) {
 	if remotes := git(t, c.Dir, "remote"); remotes != "" {
 		t.Errorf("remotes: %q", remotes)
 	}
-	branch, err := c.Branch(t.Context())
+	branch, err := c.Branch()
 	if err != nil || branch != job {
 		t.Errorf("branch %q, %v", branch, err)
 	}
-	head, err := c.Head(t.Context())
-	if want := git(t, f.origin, "rev-parse", "main"); err != nil || head != want {
-		t.Errorf("HEAD %q, %v; want %q", head, err, want)
+	head, want := git(t, c.Dir, "rev-parse", "HEAD"), git(t, f.origin, "rev-parse", "main")
+	if head != want || git(t, c.Dir, "rev-parse", "refs/factory/base") != want {
+		t.Errorf("HEAD %q; want %q", head, want)
 	}
 	if got := readFile(t, filepath.Join(c.Dir, "new.txt")); got != "new\n" {
 		t.Errorf("new.txt: %q", got)
 	}
-	if ahead, err := c.CommitsAhead(t.Context()); err != nil || ahead != 0 {
-		t.Errorf("%d commits ahead, %v", ahead, err)
-	}
-	if dirty, err := c.Dirty(t.Context()); err != nil || dirty != "" {
-		t.Errorf("dirty %q, %v", dirty, err)
+	if got := git(t, c.Dir, "status", "--porcelain"); got != "" {
+		t.Errorf("status %q", got)
 	}
 	entries, err := os.ReadDir(f.root)
 	if err != nil || len(entries) != 4 {
@@ -670,7 +633,12 @@ func TestCloneNeverUsesEnclosingRepo(t *testing.T) {
 	f := newFixture(t)
 	dir := filepath.Join(f.owner.Dir, "jobs", "1")
 	writeFile(t, filepath.Join(dir, "keep"), "x")
-	if head, err := (&Clone{Dir: dir}).Head(t.Context()); !errors.Is(err, ErrClone) {
+	c := &Clone{Dir: dir}
+	if branch, err := c.Branch(); !errors.Is(err, ErrClone) {
+		t.Errorf("clone: %q, %v", branch, err)
+	}
+	v := f.checkout()
+	if head, err := v.FetchJob(t.Context(), c, "main"); !errors.Is(err, ErrClone) {
 		t.Errorf("clone: %q, %v", head, err)
 	}
 	if head, err := (&Checkout{Dir: dir}).Head(t.Context()); err == nil || errors.Is(err, ErrClone) {
@@ -678,16 +646,76 @@ func TestCloneNeverUsesEnclosingRepo(t *testing.T) {
 	}
 }
 
-func TestBranchOfDetachedHead(t *testing.T) {
+func TestBranchOfClone(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
 	git(t, c.Dir, "tag", job) // makes the short branch name ambiguous
-	if branch, err := c.Branch(t.Context()); err != nil || branch != job {
+	if branch, err := c.Branch(); err != nil || branch != job {
 		t.Errorf("got %q, %v", branch, err)
 	}
 	git(t, c.Dir, "checkout", "--quiet", "--detach")
-	if branch, err := c.Branch(t.Context()); err != nil || branch != "" {
+	if branch, err := c.Branch(); err != nil || branch != "" {
 		t.Errorf("detached: %q, %v", branch, err)
+	}
+	head := filepath.Join(c.Dir, ".git", "HEAD")
+	for text, want := range map[string]string{
+		"ref:refs/heads/a/b":                     "a/b",
+		"ref: \trefs/heads/x \n\n":               "x",
+		"ref: refs/tags/x\n":                     "refs/tags/x",
+		strings.Repeat("0", 40) + "\n":           "",
+		strings.Repeat("x", maxHead):             "",
+		"ref: refs/heads/.invalid\n":             "error",
+		strings.Repeat("x", maxHead+1):           "error",
+		"ref: a" + strings.Repeat("\n", maxHead): "error",
+	} {
+		writeFile(t, head, text)
+		branch, err := c.Branch()
+		if want == "error" && !errors.Is(err, ErrClone) || want != "error" && (branch != want || err != nil) {
+			t.Errorf("%.40q: %q, %v", text, branch, err)
+		}
+	}
+	// None of these is opened, which might take forever.
+	outside := filepath.Join(f.root, "outside")
+	writeFile(t, filepath.Join(outside, "HEAD"), "ref: refs/heads/"+job+"\n")
+	for name, put := range map[string]func(path string) error{
+		"pipe":         func(path string) error { return syscall.Mkfifo(path, 0o600) },
+		"link":         func(path string) error { return os.Symlink("config", path) },
+		"link outside": func(path string) error { return os.Symlink(filepath.Join(outside, "HEAD"), path) },
+		"directory":    func(path string) error { return os.Mkdir(path, 0o700) },
+		"nothing":      func(string) error { return nil },
+	} {
+		if err := errors.Join(os.RemoveAll(head), put(head)); err != nil {
+			t.Fatal(err)
+		}
+		if branch, err := c.Branch(); !errors.Is(err, ErrClone) {
+			t.Errorf("%s: %q, %v", name, branch, err)
+		}
+	}
+	for name, put := range map[string]func(path string) error{
+		"pipe": func(path string) error { return syscall.Mkfifo(path, 0o600) },
+		"link": func(path string) error { return os.Symlink(outside, path) },
+		"file": func(path string) error { return os.WriteFile(path, []byte("gitdir: "+outside), 0o600) },
+	} {
+		for _, path := range []string{filepath.Join(c.Dir, ".git"), c.Dir} {
+			if path == c.Dir && name == "link" {
+				continue // the caller has looked
+			}
+			if err := errors.Join(os.RemoveAll(path), put(path)); err != nil {
+				t.Fatal(err)
+			}
+			if branch, err := c.Branch(); !errors.Is(err, ErrClone) {
+				t.Errorf("%s at %s: %q, %v", name, path, branch, err)
+			}
+			if err := c.RemoveStaleLocks(); !errors.Is(err, ErrClone) {
+				t.Errorf("%s at %s: %v", name, path, err)
+			}
+			if path == c.Dir {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				f.clone()
+			}
+		}
 	}
 }
 
@@ -958,20 +986,12 @@ func TestCloneTakesOwnersIdentity(t *testing.T) {
 	git(t, f.owner.Dir, "config", "user.name", "New Name")
 	git(t, f.owner.Dir, "config", "--unset", "user.signingKey")
 	git(t, f.owner.Dir, "config", "gpg.ssh.defaultKeyCommand", "cmd")
-	git(t, c.Dir, "config", "--add", "user.email", "builder@example.com")
+	git(t, c.Dir, "config", "user.email", "builder@example.com")
 	commit(t, c.Dir, "b.txt", "b\n")
 	f.upstream("a.txt", "a\n")
 	f.fetch()
+	// A checkout has those of now.
 	v, _ := f.merged(c)
-	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
-		t.Fatal(err)
-	}
-	want(map[string]string{
-		"user.name":                 "New Name",
-		"user.email":                "work@example.com",
-		"user.signingKey":           "",
-		"gpg.ssh.defaultKeyCommand": "cmd",
-	})
 	merge := git(t, v.Dir, "cat-file", "commit", "HEAD")
 	if !strings.Contains(merge, "author New Name <work@example.com>") || !strings.Contains(merge, "fake signature") {
 		t.Errorf("merge commit:\n%s", merge)
@@ -981,62 +1001,62 @@ func TestCloneTakesOwnersIdentity(t *testing.T) {
 func TestRemoveStaleLocks(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
-	commit(t, c.Dir, "b.txt", "b\n")
-	for i, lock := range []string{"index.lock", "HEAD.lock", "config.lock", "refs/factory/base.lock", "refs/heads/" + job + ".lock"} {
-		path := filepath.Join(c.Dir, ".git", lock)
-		writeFile(t, path, "")
-		git(t, f.owner.Dir, "config", "user.name", lock) // for config.lock
-		f.upstream("a.txt", lock)
-		f.fetch()
-		v, _ := f.merged(c)
-		head := git(t, v.Dir, "rev-parse", "HEAD")
-		update := func() error {
-			if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
-				return err
-			}
-			return c.FastForward(t.Context(), v, head)
-		}
-		if err := update(); !errors.Is(err, ErrClone) {
-			t.Errorf("%s: err = %v, so this test proves nothing", lock, err)
-		}
-		if err := c.RemoveStaleLocks(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if err := update(); err != nil {
+	locks := []string{"index.lock", "HEAD.lock", "refs/factory/base.lock", "refs/heads/" + job + ".lock"}
+	for _, lock := range locks {
+		writeFile(t, filepath.Join(c.Dir, ".git", lock), "")
+	}
+	if err := c.RemoveStaleLocks(); err != nil {
+		t.Fatal(err)
+	}
+	for _, lock := range locks {
+		if _, err := os.Lstat(filepath.Join(c.Dir, ".git", lock)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: %v", lock, err)
 		}
-		commit(t, c.Dir, "b.txt", strconv.Itoa(i))
 	}
 
-	// Only lock files go, and only from the clone's own repository.
-	kept := filepath.Join(c.Dir, ".git", "refs", "heads", "kept.lock.x")
-	writeFile(t, kept, "")
-	if err := c.RemoveStaleLocks(t.Context()); err != nil {
+	// Nothing else goes, and no link is followed.
+	outside := filepath.Join(f.root, "outside")
+	writeFile(t, filepath.Join(outside, "x.lock"), "")
+	writeFile(t, filepath.Join(c.Dir, "yarn.lock"), "")
+	for _, name := range []string{"refs/heads/kept.lock.x", "x.lock", "refs/heads/dir.lock/x"} {
+		writeFile(t, filepath.Join(c.Dir, ".git", name), "")
+	}
+	for name, target := range map[string]string{"refs/out": outside, "refs/in": c.Dir, "refs/heads/out.lock": filepath.Join(outside, "x.lock"), "index.lock": "x.lock"} {
+		if err := os.Symlink(target, filepath.Join(c.Dir, ".git", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, beforeOutside := snapshot(t, c.Dir), snapshot(t, outside)
+	if err := c.RemoveStaleLocks(); err != nil {
 		t.Fatal(err)
 	}
-	readFile(t, kept)
-	ownerLock := filepath.Join(f.owner.Dir, ".git", "index.lock")
-	writeFile(t, ownerLock, "")
-	impostor := filepath.Join(f.root, "impostor")
-	if err := os.Mkdir(impostor, 0o700); err != nil {
-		t.Fatal(err)
+	if after := snapshot(t, c.Dir); !maps.Equal(before, after) {
+		t.Errorf("before:\n%q\nafter:\n%q", before, after)
 	}
-	if err := os.Symlink(filepath.Join(f.owner.Dir, ".git"), filepath.Join(impostor, ".git")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{".git/refs", ".git"} {
+		for _, target := range []string{c.Dir, outside} {
+			path := filepath.Join(c.Dir, name)
+			if err := errors.Join(os.RemoveAll(path), os.Symlink(target, path)); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.RemoveStaleLocks(); !errors.Is(err, ErrClone) {
+				t.Errorf("%s linked to %s: %v", name, target, err)
+			}
+		}
 	}
-	if err := (&Clone{Dir: impostor}).RemoveStaleLocks(t.Context()); !errors.Is(err, ErrClone) {
-		t.Errorf("symlinked .git: %v", err)
+	readFile(t, filepath.Join(c.Dir, "yarn.lock"))
+	if after := snapshot(t, outside); !maps.Equal(beforeOutside, after) {
+		t.Errorf("before:\n%q\nafter:\n%q", beforeOutside, after)
 	}
 	for _, missing := range []string{".git", ".git/refs"} {
 		c := &Clone{Dir: filepath.Join(f.root, "broken")}
 		if err := os.MkdirAll(filepath.Join(c.Dir, filepath.Dir(missing)), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.RemoveStaleLocks(t.Context()); !errors.Is(err, ErrClone) {
+		if err := c.RemoveStaleLocks(); !errors.Is(err, ErrClone) {
 			t.Errorf("no %s: %v", missing, err)
 		}
 	}
-	readFile(t, ownerLock)
 }
 
 func TestShowAtReadsThatCommit(t *testing.T) {

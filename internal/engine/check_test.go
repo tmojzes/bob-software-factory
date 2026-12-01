@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,7 +26,7 @@ func TestChecksPass(t *testing.T) {
 	h := f.building(specText("T"))
 	j := f.steps(h, job.Checking, job.Reviewing)
 	head := f.clone("rev-parse", "HEAD")
-	if j.Head != head || j.CheckedHead != head || j.CheckedBase != git(t, f.owner, "rev-parse", "origin/main") {
+	if j.Head != head || j.CheckedHead != head || git(t, f.path(1, "verify"), "rev-parse", "HEAD") != head || j.CheckedBase != git(t, f.owner, "rev-parse", "origin/main") {
 		t.Errorf("job = %+v", j)
 	}
 	if j.Round != 1 || j.RoundsLeft != 3 {
@@ -52,7 +54,7 @@ func TestRoundFailures(t *testing.T) {
 		"commits without changes": {sh: "git commit --quiet --allow-empty -m nothing",
 			want: []string{"no changes"}},
 		"dirty tree": {sh: work + " && echo more >> work.txt && mkdir notes && touch notes/x 'odd name'",
-			want: []string{" M work.txt", "?? notes/", `?? "odd name"`, "Commit or delete"},
+			want: []string{" M work.txt", "?? notes/", "?? odd name", "Commit or delete"},
 			after: func(t *testing.T, f *fixture, j job.Job) {
 				contains(t, f.clone("status", "--porcelain"), "M work.txt", "?? notes/")
 			}},
@@ -61,35 +63,58 @@ func TestRoundFailures(t *testing.T) {
 		"detached":      {sh: "git checkout --quiet --detach && " + work, want: []string{"detached"}},
 		"unborn branch": {sh: "git checkout --quiet --orphan empty", want: []string{"branch empty"}},
 		"failing checks": {sh: work, checks: `"echo first; exit 3", "echo the other one ran", "kill -9 $$", "no-such-tool-anywhere"`,
-			want: []string{"echo first; exit 3", "exit 3", "PASS", "the other one ran", "killed by a signal", "exit 127"}},
+			upstream: func(f *fixture) { f.upstream("theirs.txt", "theirs\n") },
+			want:     []string{"echo first; exit 3", "exit 3", "PASS", "the other one ran", "killed by a signal", "exit 127", "merged with the base branch main at"},
+			after: func(t *testing.T, f *fixture, j job.Job) {
+				f.told(1, "")
+				if got := f.clone("rev-parse", "HEAD^{tree}"); got != git(t, f.path(1, "verify"), "rev-parse", "HEAD^{tree}") {
+					t.Error("that is not what was checked")
+				}
+			}},
 		"timed out": {sh: work, upstream: func(f *fixture) { f.checks(`"sleep 60"`, "30s", "500ms") }, want: []string{"sleep 60", "timed out"}},
 		"base conflict": {sh: "echo mine > both.txt && echo mine > 'second one.txt' && git add . && git commit --quiet -m mine",
 			upstream: func(f *fixture) {
 				f.upstream("both.txt", "theirs\n")
 				f.upstream("second one.txt", "theirs\n")
 			},
-			want: []string{"both.txt", "second one.txt", "git merge refs/factory/base"},
+			want: []string{"The base branch main, at ", "both.txt", "second one.txt", "git merge refs/factory/base"},
 			after: func(t *testing.T, f *fixture, j job.Job) {
 				if got := f.clone("status", "--porcelain"); got != "" {
 					t.Errorf("status %q", got)
 				}
-				// What the finding tells the builder to merge is there.
-				f.clone("merge-base", "--is-ancestor", git(t, f.owner, "rev-parse", "origin/main"), "refs/factory/base")
+				// The builder can do what the finding tells it to.
+				cmd := exec.Command("sh", "-c", strings.Split(readFile(t, f.path(1, "rounds/1/findings.md")), "    ")[1])
+				cmd.Dir = f.path(1, "clone")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+				if got := f.clone("rev-parse", "refs/factory/base"); got != git(t, f.owner, "rev-parse", "origin/main") {
+					t.Errorf("refs/factory/base is %s", got)
+				}
 			}},
 		"check changes a tracked file": {sh: work, checks: `"echo formatted > work.txt"`,
 			want: []string{" M work.txt", "echo formatted > work.txt", "tracked"}},
 		"check commits": {sh: work, checks: `"git commit --quiet --allow-empty -m mine"`, want: []string{"must not commit", "git commit"},
 			after: func(t *testing.T, f *fixture, j job.Job) {
-				if got := f.clone("rev-parse", "HEAD"); got != j.Head {
+				if got := f.clone("log", "--format=%s", "-1"); got != "work" {
 					t.Errorf("the check's commit reached the clone: %s, job = %+v", got, j)
 				}
 			}},
 		"unrelated history": {sh: work + " && git checkout --quiet --orphan new && " + work + " && git branch --quiet --force factory/1-retry-downloads && git checkout --quiet factory/1-retry-downloads",
-			want: []string{"no history in common", "refs/factory/base"}},
-		"not as committed": {sh: `printf 'a\r\n' > a.txt && git add . && git commit --quiet -m crlf && echo 'a.txt text' > .gitattributes && git add .gitattributes && git commit --quiet -m text && git update-index --assume-unchanged a.txt`,
+			want:  []string{"no history in common", "refs/factory/base"},
+			after: func(t *testing.T, f *fixture, j job.Job) { f.told(1, "") }},
+		"not as committed": {sh: `printf 'a\r\n' > a.txt && git add . && git commit --quiet -m crlf && echo 'a.txt text' > .gitattributes && git add .gitattributes && git commit --quiet -m text && git sparse-checkout set --no-cone /.gitattributes && rm -f a.txt`,
 			// The base branch has the file, too, so merging would fail.
 			upstream: func(f *fixture) { f.upstream("a.txt", "theirs\n") },
 			want:     []string{"not as committed", " M a.txt"}},
+		"not as committed, in the clone": {sh: `printf 'a\r\n' > a.txt && git add . && git commit --quiet -m crlf && echo 'a.txt text' > .gitattributes && git add .gitattributes && git commit --quiet -m text`,
+			want: []string{" M a.txt", "git add --renormalize ."},
+			after: func(t *testing.T, f *fixture, j job.Job) {
+				f.clone("add", "--renormalize", ".")
+				if got := f.clone("diff", "--cached", "--name-only"); got != "a.txt" {
+					t.Errorf("there is %q to commit", got)
+				}
+			}},
 		"links": {sh: "mkdir d && ln -s ../../clone/x d/up && ln -s /etc/hosts abs && ln -s d/up chain && ln -s loop loop && git add . && git commit --quiet -m links",
 			want: []string{"d/up -> ../../clone/x", "abs -> /etc/hosts", "chain -> d/up", "loop -> loop", "outside the repository"}},
 		"check switches branches": {sh: work, checks: `"git checkout --quiet -b other"`, want: []string{"must not commit", "branch other"}},
@@ -148,7 +173,8 @@ func TestChecksSeeMergedBase(t *testing.T) {
 	f := newFixture(t)
 	f.builder(fakebin.Response{Sh: work})
 	h := f.building(specText("T"))
-	built := f.steps(h, job.Checking).Head
+	f.steps(h, job.Checking)
+	built := f.clone("rev-parse", "HEAD")
 	stale := f.config()
 	f.upstream("theirs.txt", "x")
 	f.checks(`"test -f theirs.txt", "test -f work.txt"`)
@@ -159,7 +185,10 @@ func TestChecksSeeMergedBase(t *testing.T) {
 	if j.Stage != job.Reviewing {
 		t.Fatalf("job = %+v", j)
 	}
-	head := f.clone("rev-parse", "HEAD")
+	head := git(t, f.path(1, "verify"), "rev-parse", "HEAD")
+	if f.clone("rev-parse", "HEAD") != built {
+		t.Error("the clone has moved")
+	}
 	if head == built || j.Head != head || j.CheckedHead != head || j.CheckedBase != git(t, f.other, "rev-parse", "HEAD") {
 		t.Errorf("built %s, HEAD %s, job = %+v", built, head, j)
 	}
@@ -234,7 +263,13 @@ func TestProtectedPath(t *testing.T) {
 			if !strings.HasSuffix(j.StuckReason, ": "+c.path) || !strings.Contains(j.StuckReason, "protected") {
 				t.Errorf("reason %q", j.StuckReason)
 			}
-			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "    "+c.path, "git checkout")
+			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "    "+c.path, "git checkout refs/factory/base -- <path>")
+			if c.path == "Taskfile.yml" {
+				f.told(1, c.path)
+				if got := readFile(t, f.path(1, "clone/Taskfile.yml")); got != "strong" {
+					t.Errorf("after the commands, the file is %q", got)
+				}
+			}
 			if exists(f.path(1, "checks-ran")) || exists(f.path(1, "rounds/1/checks")) {
 				t.Error("a check ran")
 			}
@@ -328,14 +363,15 @@ func TestWeakenedConfigOnBranch(t *testing.T) {
 			t.Errorf("reason %q", j.StuckReason)
 		}
 	})
-	// Nor does a Taskfile that only lies in the clone: it is not checked.
+	// Nor does a Taskfile that only lies in the clone.
 	t.Run("Taskfile hidden from git", func(t *testing.T) {
 		f := newFixture(t)
 		f.upstream("Taskfile.yml", "strong")
 		f.checks(`"grep strong Taskfile.yml"`)
 		f.builder(fakebin.Response{Sh: work + " && git update-index --assume-unchanged Taskfile.yml && echo weak > Taskfile.yml"})
 		h := f.building(specText("T"))
-		f.steps(h, job.Checking, job.Reviewing)
+		f.steps(h, job.Checking, job.Building)
+		contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), " M Taskfile.yml")
 	})
 }
 
@@ -401,22 +437,17 @@ func TestCrashBeforeVerdictIsSaved(t *testing.T) {
 	}
 }
 
-// refuseFastForward is a check that keeps the clone as the builder left it.
-const refuseFastForward = `touch ../clone/theirs.txt`
-
 func TestPushedCommitsAreKept(t *testing.T) {
 	setup := func(t *testing.T, second string) (*fixture, *job.Handle, string) {
 		f := newFixture(t)
-		f.checks(`"` + refuseFastForward + `"`)
-		f.builder(fakebin.Response{Sh: work}, fakebin.Response{Sh: "rm theirs.txt && " + second})
+		f.builder(fakebin.Response{Sh: work}, fakebin.Response{Sh: second})
 		h := f.building(specText("T"))
 		f.steps(h, job.Checking)
 		f.upstream("theirs.txt", "theirs")
 		j := f.steps(h, job.Reviewing)
 		if got := f.clone("rev-parse", "HEAD"); got == j.CheckedHead {
-			t.Fatal("the clone was fast-forwarded, so this test proves nothing")
+			t.Fatal("the clone has the merge, so this test proves nothing")
 		}
-		contains(t, f.out.String(), "stays without the merged base")
 		// Published, and sent back with more to do.
 		if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch); err != nil {
 			t.Fatal(err)
@@ -440,7 +471,12 @@ func TestPushedCommitsAreKept(t *testing.T) {
 	t.Run("conflict", func(t *testing.T) {
 		f, h, pushed := setup(t, "echo mine > theirs.txt && git add . && git commit --quiet -m mine")
 		f.steps(h, job.Building)
-		contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), "pushed before", pushed, "git merge refs/factory/pushed", "    theirs.txt")
+		contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), "What was pushed before, at "+pushed, "git merge refs/factory/pushed", "    theirs.txt")
+		cmd := exec.Command("sh", "-c", strings.Split(readFile(t, f.path(1, "rounds/2/findings.md")), "    ")[1])
+		cmd.Dir = f.path(1, "clone")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
 		if got := f.clone("rev-parse", "refs/factory/pushed"); got != pushed {
 			t.Errorf("refs/factory/pushed is %s, want %s", got, pushed)
 		}
@@ -449,13 +485,13 @@ func TestPushedCommitsAreKept(t *testing.T) {
 
 func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 	for name, sh := range map[string]string{
-		"no repository": "rm -rf .git",
-		"bad config":    work + " && echo '[' > .git/config",
-		"no branch":     "git update-ref -d HEAD",
-		"no status":     work + " && echo x > .git/index",
-		"unreadable":    work + " && chmod 000 .",
-		"pipe":          work + " && rm .git/config && mkfifo .git/config",
-		"no refs":       work + " && rm -rf .git/refs/factory .git/packed-refs && mkdir -p .git/refs/factory/base/x && touch .git/refs/factory/base/x/y",
+		"no repository":  "rm -rf .git",
+		"bad config":     work + " && echo '[' > .git/config",
+		"no branch":      "git update-ref -d HEAD",
+		"unreadable":     work + " && chmod 000 .",
+		"pipe":           work + " && rm .git/HEAD && mkfifo .git/HEAD",
+		"refs in tables": work + " && git refs migrate --ref-format=reftable",
+		"missing object": work + ` && o=$(git rev-parse 'HEAD^{tree}') && rm -f .git/objects/$(echo $o | cut -c1-2)/$(echo $o | cut -c3-)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -478,11 +514,83 @@ func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 	}
 }
 
-// Where the word is in the config for another reason, the clone is fine.
-func TestCloneThatMentionsRefStorage(t *testing.T) {
+// What a builder may do with its clone.
+func TestOrdinaryClones(t *testing.T) {
+	const submodule = work + ` && git init --quiet --bare .git/src && git push --quiet .git/src HEAD:main && git -C .git/src symbolic-ref HEAD refs/heads/main &&
+		git -c protocol.file.allow=always submodule --quiet add "$PWD/.git/src" sub && git commit --quiet -m sub`
+	for name, sh := range map[string]string{
+		"plain":                   work,
+		"gc and pack-refs":        work + " && git gc --quiet && git pack-refs --all --prune",
+		"kept worktree":           work + " && git worktree add --quiet ../kept",
+		"stash":                   work + " && echo x > work.txt && git stash --quiet",
+		"sparse checkout":         "mkdir d && echo d > d/d.txt && echo r > r.txt && git add . && git commit --quiet -m d && git sparse-checkout set --no-cone /d/",
+		"submodule":               submodule,
+		"submodule without files": submodule + " && git submodule --quiet deinit --force sub",
+		"submodule gone":          submodule + " && rm -rf sub",
+		"background maintenance":  `for i in $(seq 400); do echo $i > f$i; done && git add . && git commit --quiet -m many && git maintenance run --detach --quiet --task=gc`,
+		"monitor":                 "git config core.fsmonitor true && " + work + " && git status >/dev/null && git fsmonitor--daemon stop 2>/dev/null; true",
+		"index of its own":        work + " && echo x > .git/index",
+		"hook":                    work + " && mkdir -p .git/hooks && ln -s /nonexistent .git/hooks/pre-commit",
+		"word in the config":      work + ` && git config branch.refstorage.merge refs/heads/x && git config remote.x.url https://example.com/refstorage && echo '# refStorage = files:///x' >> .git/config`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.builder(fakebin.Response{Sh: sh})
+			f.steps(f.building(specText("T")), job.Checking, job.Reviewing)
+		})
+	}
+	t.Run("refs in tables by default", func(t *testing.T) {
+		f := newFixture(t)
+		git(t, f.owner, "config", "--global", "init.defaultRefFormat", "reftable")
+		t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+		f.upstream("x.txt", "x") // so that the clone is a new one
+		f.builder(fakebin.Response{Sh: work})
+		f.steps(f.building(specText("T")), job.Checking, job.Reviewing)
+	})
+}
+
+// Whatever the name of the state directory, the builder can fetch from it.
+func TestPathInFindingsIsQuoted(t *testing.T) {
 	f := newFixture(t)
-	f.builder(fakebin.Response{Sh: work + ` && git config branch.refstorage.merge refs/heads/x && git config remote.x.url https://example.com/refstorage && echo '# refStorage = files:///x' >> .git/config`})
-	f.steps(f.building(specText("T")), job.Checking, job.Reviewing)
+	dir := filepath.Join(filepath.Dir(f.owner), "it's a $(touch ran) \"state\"; directory")
+	store, err := job.Open(dir, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store, f.engine.Store = store, store
+	f.checks(`"false"`)
+	f.builder(fakebin.Response{Sh: work})
+	f.steps(f.building(specText("T")), job.Checking, job.Building)
+	f.told(1, "")
+	if got := f.clone("status", "--porcelain"); got != "" {
+		t.Errorf("status %q", got)
+	}
+}
+
+// The program leaves the clone as the builder left it, whatever the result.
+func TestCheckStepWritesNothingInTheClone(t *testing.T) {
+	for name, c := range map[string]struct {
+		sh   string
+		want job.Stage
+	}{
+		"passed":   {work, job.Reviewing},
+		"dirty":    {work + " && echo x > work.txt", job.Building},
+		"conflict": {"echo mine > theirs.txt && git add . && git commit --quiet -m mine", job.Building},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.builder(fakebin.Response{Sh: c.sh})
+			h := f.building(specText("T"))
+			f.steps(h, job.Checking)
+			f.upstream("theirs.txt", "theirs")
+			git(t, f.owner, "config", "user.name", "New Name")
+			before := contentOf(t, f.path(1, "clone"))
+			f.steps(h, c.want)
+			if after := contentOf(t, f.path(1, "clone")); !maps.Equal(before, after) {
+				t.Errorf("before:\n%q\nafter:\n%q", before, after)
+			}
+		})
+	}
 }
 
 func TestChecksThatBreakTheirCheckout(t *testing.T) {

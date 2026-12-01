@@ -42,7 +42,7 @@ var errSpecChanged = errors.New("the spec has changed since it was approved")
 // interrupted attempt committed is still on the branch, and the findings and
 // notes are kept until Bob has finished.
 func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
-	clone, err := e.openClone(ctx, h.Job.ID)
+	clone, err := e.openClone(h.Job.ID)
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
@@ -50,7 +50,7 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 	if err != nil {
 		return halt(ctx, h, err)
 	}
-	findings, err := e.startRound(h)
+	findings, begun, err := e.startRound(h)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -62,20 +62,20 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 		if failed != nil || !bob.CurrentFacts().ResumeWorks {
 			resume = "" // also when it may be the resuming that failed
 		}
-		text, err := builderPrompt(ctx, h.Job, cfg, clone, specMD, findings, resume != "")
+		text, err := builderPrompt(h.Job, cfg, clone, specMD, findings, begun || failed != nil, resume != "")
 		if err != nil {
 			return e.giveUp(ctx, h, err)
 		}
 		res, err := e.callBuilder(ctx, h, cfg, clone, text, resume)
 		if err == nil {
-			return e.built(ctx, h, clone, res.Final)
+			return e.built(h, res.Final)
 		}
 		err = afterFailure(err, failed)
 		if failed != nil || ctx.Err() != nil || !errors.Is(err, bob.ErrFailed) {
 			return e.giveUp(ctx, h, err)
 		}
 		failed = err
-		if clone, err = e.openClone(ctx, h.Job.ID); err != nil {
+		if clone, err = e.openClone(h.Job.ID); err != nil {
 			return e.giveUp(ctx, h, err)
 		}
 	}
@@ -83,7 +83,7 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 
 // openClone returns the job's clone, with nothing of an interrupted step
 // running in it.
-func (e *Engine) openClone(ctx context.Context, id int) (*gitx.Clone, error) {
+func (e *Engine) openClone(id int) (*gitx.Clone, error) {
 	if err := e.killLeftovers(id); err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (e *Engine) openClone(ctx context.Context, id int) (*gitx.Clone, error) {
 		return nil, err
 	}
 	clone := &gitx.Clone{Dir: dir}
-	return clone, clone.RemoveStaleLocks(ctx)
+	return clone, clone.RemoveStaleLocks()
 }
 
 // approvedSpec returns the spec that was approved, or errSpecChanged.
@@ -109,35 +109,39 @@ func (e *Engine) approvedSpec(j job.Job) (string, spec.Spec, error) {
 }
 
 // startRound saves which round is being built and returns the findings of
-// the one before it. What an interrupted build left of this round is removed.
-func (e *Engine) startRound(h *job.Handle) (findings string, err error) {
+// the one before it, and whether the builder may have worked on the job before.
+// What an interrupted build left of this round is removed.
+func (e *Engine) startRound(h *job.Handle) (findings string, begun bool, err error) {
 	j := &h.Job
 	if j.Round == 0 {
 		j.Round = 1
 	} else if over, err := e.roundOver(*j); err != nil {
-		return "", err
+		return "", false, err
 	} else if over {
 		j.Round++
 	}
 	dir := e.Store.RoundDir(j.ID, j.Round)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", false, err
 	}
+	// Every run of the builder starts by making its log.
+	_, err = os.Lstat(filepath.Join(dir, buildLog))
+	begun = err == nil || j.Round > 1
 	for _, name := range []string{buildLog, buildLog + ".stderr", buildMessage} {
 		if err := removeFile(filepath.Join(dir, name)); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	j.Stage = job.Building
 	forgetResults(j)
 	if err := h.Save(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	data, err := os.ReadFile(filepath.Join(e.Store.RoundDir(j.ID, j.Round-1), findingsFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return "", begun, nil
 	}
-	return string(data), err
+	return string(data), begun, err
 }
 
 // roundOver tells whether the job's round got beyond its build. A job that
@@ -156,10 +160,10 @@ func (e *Engine) roundOver(j job.Job) (bool, error) {
 	return false, nil
 }
 
-// builderPrompt is what the builder is told. resumed says whether it
-// continues its earlier task.
-func builderPrompt(ctx context.Context, j job.Job, cfg config.Config, clone *gitx.Clone, specMD, findings string, resumed bool) (string, error) {
-	branch, err := clone.Branch(ctx)
+// builderPrompt is what the builder is told. begun says whether there may be
+// earlier work, and resumed whether it continues its earlier task.
+func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, specMD, findings string, begun, resumed bool) (string, error) {
+	branch, err := clone.Branch()
 	if err != nil {
 		return "", err
 	}
@@ -167,14 +171,8 @@ func builderPrompt(ctx context.Context, j job.Job, cfg config.Config, clone *git
 	if branch != j.Branch {
 		notes = append(notes, wrongBranch(branch, j.Branch))
 	}
-	if findings == "" && len(notes) == 0 {
-		ahead, err := clone.CommitsAhead(ctx)
-		if err != nil {
-			return "", err
-		}
-		if ahead == 0 {
-			return prompt.Build(specMD, cfg.Protected), nil
-		}
+	if findings == "" && len(notes) == 0 && !begun {
+		return prompt.Build(specMD, cfg.Protected), nil
 	}
 	return prompt.Rebuild(specMD, findings, notes, resumed, cfg.Protected), nil
 }
@@ -211,23 +209,13 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 }
 
 // built ends a build that succeeded with the final message.
-func (e *Engine) built(ctx context.Context, h *job.Handle, clone *gitx.Clone, final string) error {
-	j := &h.Job
-	branch, err := clone.Branch(ctx)
-	if err != nil {
-		return e.giveUp(ctx, h, err)
-	}
-	if branch == j.Branch { // if not, the check step says so
-		if j.Head, err = clone.Head(ctx); err != nil {
-			return e.giveUp(ctx, h, err)
-		}
-	}
+func (e *Engine) built(h *job.Handle, final string) error {
 	if reason, ok := stuckReason(final); ok {
 		return e.stick(h, reason, job.Building)
 	}
 	// Not before the builder has done what they ask for.
-	j.Notes = nil
-	j.Stage = job.Checking
+	h.Job.Notes = nil
+	h.Job.Stage = job.Checking
 	return h.Save()
 }
 

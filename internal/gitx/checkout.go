@@ -22,7 +22,6 @@ type Checkout struct{ Dir string }
 
 const (
 	// jobRef is the commit to verify, and pushedRef the one pushed before.
-	// A clone has the latter too.
 	jobRef    = "refs/factory/job"
 	pushedRef = "refs/factory/pushed"
 )
@@ -95,6 +94,11 @@ func (v *Checkout) FetchBase(ctx context.Context, o Owner, base string) (string,
 	return r.fetchBase(ctx, o, base)
 }
 
+// fromClone is the environment of git when it reads a clone. What the clone
+// lacks must not be fetched, since the clone says where from, and git would
+// write it there.
+var fromClone = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=file"}
+
 // FetchJob fetches the branch from the job's clone and returns the commit
 // that is. If that fails, it is the clone's doing, so the error is ErrClone.
 func (v *Checkout) FetchJob(ctx context.Context, c *Clone, branch string) (string, error) {
@@ -105,10 +109,8 @@ func (v *Checkout) FetchJob(ctx context.Context, c *Clone, branch string) (strin
 	if err != nil {
 		return "", err
 	}
-	if err := checkContained(ctx, filepath.Join(dir, ".git")); err != nil {
-		return "", err
-	}
 	r := v.repo()
+	r.env = fromClone
 	r.fault, r.hangs = ErrClone, ErrClone
 	if err := r.fetch(ctx, filepath.Join(dir, ".git"), "refs/heads/"+branch, jobRef); err != nil {
 		return "", err
@@ -138,6 +140,75 @@ func (v *Checkout) Ahead(ctx context.Context, base, commit string) (int, error) 
 		return 0, err
 	}
 	return v.repo().ahead(ctx, base, commit)
+}
+
+// Uncommitted lists how the files of the clone differ from commit, which must
+// be in the checkout, and the untracked files, one per line as in git status
+// --porcelain. It is only advice, and leaves out submodules, and missing files
+// of a sparse checkout. If it fails, it is the clone's doing, so the error is
+// ErrClone.
+//
+// It uses the repository of the checkout and an index of its own, so the
+// clone's have no say in it. Git runs nothing in embedded repositories.
+func (v *Checkout) Uncommitted(ctx context.Context, c *Clone, commit string) (list []string, err error) {
+	if err := checkCommit(commit); err != nil {
+		return nil, err
+	}
+	sparse, err := c.sparse()
+	if err != nil {
+		return nil, err
+	}
+	// A directory, for the lock that goes with the index. A killed attempt may
+	// have left it.
+	temp := v.Dir + indexSuffix
+	if err := os.RemoveAll(temp); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(temp, 0o700); err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(temp)) }()
+
+	r := repo{dir: c.Dir, gitDir: filepath.Join(v.Dir, ".git"), fault: ErrClone, hangs: ErrClone,
+		// The checkout's own setting is relative, so the clone's hooks would
+		// run when the index changes.
+		hooks: os.DevNull,
+		env:   slices.Concat(fromClone, []string{"GIT_INDEX_FILE=" + filepath.Join(temp, "index")})}
+	if _, err := r.output(ctx, "read-tree", commit); err != nil {
+		return nil, err
+	}
+	// Its exit status is 1 if something differs.
+	res, err := r.run(ctx, "update-index", "-q", "--ignore-submodules", "--really-refresh")
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 && res.ExitCode != 1 {
+		return nil, r.failure(res, "update-index")
+	}
+	diff := []string{"diff-files", "--name-status", "--ignore-submodules=all", "-z"}
+	if sparse {
+		diff = append(diff, "--diff-filter=d")
+	}
+	out, err := r.output(ctx, diff...)
+	if err != nil {
+		return nil, err
+	}
+	// <status> NUL <path> NUL
+	for entry := range slices.Chunk(strings.Split(out, "\x00"), 2) {
+		if len(entry) == 2 {
+			list = append(list, " "+entry[0]+" "+printable(entry[1]))
+		}
+	}
+	out, err = r.output(ctx, "ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory", "-z")
+	if err != nil {
+		return nil, err
+	}
+	for path := range strings.SplitSeq(out, "\x00") {
+		if path != "" {
+			list = append(list, "?? "+printable(path))
+		}
+	}
+	return list, nil
 }
 
 // Start checks out commit on the branch. If that cannot be done, the reason
@@ -256,7 +327,8 @@ func (v *Checkout) Head(ctx context.Context) (string, error) { return v.repo().h
 // Branch is the current branch, or "" when HEAD is detached.
 func (v *Checkout) Branch(ctx context.Context) (string, error) { return v.repo().branch(ctx) }
 
-// Dirty is Clone.Dirty.
+// Dirty lists uncommitted changes and untracked files, one per line as in git
+// status --porcelain. It is "" for a clean tree.
 func (v *Checkout) Dirty(ctx context.Context) (string, error) {
 	return v.repo().status(ctx, "normal")
 }

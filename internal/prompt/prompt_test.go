@@ -215,7 +215,7 @@ func TestBuilderRules(t *testing.T) {
 func TestRebuildSaysWhetherEarlierWorkIsKnown(t *testing.T) {
 	fresh := Rebuild("spec", "findings", nil, false, protected)
 	resumed := Rebuild("spec", "findings", nil, true, protected)
-	const earlier = "Earlier work exists on this branch. Read it first"
+	const earlier = "Earlier work may exist on this branch. Read it first"
 	if !strings.Contains(fresh, earlier) {
 		t.Errorf("a rebuild that is not resumed must say earlier work exists:\n%s", fresh)
 	}
