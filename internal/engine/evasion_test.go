@@ -265,6 +265,11 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 		"commit graph":        `git config fetch.writeCommitGraph true && mkdir -p .git/objects/info && ln -s "$victim/.git/objects/info/commit-graphs" .git/objects/info/commit-graphs`,
 		"reflog":              `mkdir -p .git/logs && rm -f .git/logs/HEAD && ln -s "$victim/a.txt" .git/logs/HEAD`,
 		"ref storage":         `git fetch --quiet "$victim" HEAD && git config core.repositoryFormatVersion 1 && git config extensions.refStorage "files://$victim/.git"`,
+		"hooks":               `rm -rf .git/hooks && ln -s "$victim/.git" .git/hooks && echo "ref: hooks/refs/heads/made" > .git/refs/factory/base`,
+		"in hooks":            `mkdir -p .git/hooks && ln -s "$victim/.git" .git/hooks/v && echo "ref: hooks/v/refs/heads/made" > .git/refs/factory/base`,
+		"hooks of submodule":  `mkdir -p .git/modules/x && ln -s "$victim/.git" .git/modules/x/hooks && echo "ref: modules/x/hooks/refs/heads/made" > .git/refs/factory/base`,
+		"hooks as alternates": `rm -rf .git/hooks && ln -s "$victim/.git" .git/hooks && echo "ref: hooks/objects/info/alternates" > .git/refs/factory/base`,
+		"reflog hard-linked":  `ln -f "$victim/a.txt" .git/logs/HEAD`,
 		"embedded":            `git clone --quiet "$victim" sub && git add sub && git commit --quiet -m sub && rm -rf sub/.git && echo "gitdir: $victim/.git" > sub/.git`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -308,6 +313,36 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 			unchanged("check")
 			// What is in an embedded repository is nothing to git.
 			if j := f.job(1); name != "embedded" && (j.Stage != job.Stuck || j.Next != job.Building || !strings.Contains(j.StuckReason, "clone cannot be used")) {
+				t.Errorf("job = %+v", j)
+			}
+		})
+	}
+}
+
+// The owner's repository is another one, too.
+func TestOwnersBranchIsNotChanged(t *testing.T) {
+	for name, redirect := range map[string]string{
+		"hooks":    `rm -rf .git/hooks && ln -s "$owner/.git" .git/hooks && echo "ref: hooks/refs/heads/main" > .git/refs/factory/base`,
+		"in hooks": `mkdir -p .git/hooks && ln -s "$owner/.git" .git/hooks/v && echo "ref: hooks/v/refs/heads/main" > .git/refs/factory/base`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			git(t, f.owner, "commit", "--quiet", "--allow-empty", "-m", "not pushed")
+			mine := git(t, f.owner, "rev-parse", "refs/heads/main")
+			f.builder(fakebin.Response{Sh: work + ` && owner='` + f.owner + `' && git fetch --quiet "$owner" main && ` + redirect})
+			h := f.building(specText("T"))
+			for range 2 {
+				if f.job(1).Stage == job.Stuck {
+					break
+				}
+				if err := f.step(h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := git(t, f.owner, "rev-parse", "refs/heads/main"); got != mine {
+				t.Errorf("the owner's main is %s, was %s", got, mine)
+			}
+			if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Building || !strings.Contains(j.StuckReason, "hooks") {
 				t.Errorf("job = %+v", j)
 			}
 		})

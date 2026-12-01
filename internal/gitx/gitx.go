@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	neturl "net/url"
 	"os"
+	slashpath "path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -291,8 +292,11 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 	}
 	// Nobody but the program has been in it yet.
 	fresh := repo{dir: partial, isRoot: true}
-	// The owner's template may have links, which checkContained refuses.
-	if _, err := fresh.output(ctx, "init", "--quiet", "--template="); err != nil {
+	// The owner's template may have links, and the owner may want refs in
+	// tables. checkContained refuses both.
+	start := fresh
+	start.settings = []string{"init.defaultRefFormat=files"}
+	if _, err := start.output(ctx, "init", "--quiet", "--template="); err != nil {
 		return nil, err
 	}
 	if _, err := fresh.fetchBase(ctx, o, base); err != nil {
@@ -418,8 +422,9 @@ func (o Owner) removeWorktree(ctx context.Context, path string) error {
 	return err
 }
 
-// maxConfig is how large the configuration of a clone may be.
-const maxConfig = 1 << 20
+// maxRead is how large a file of a clone's repository may be that the program
+// reads: the configuration and each ref.
+const maxRead = 1 << 20
 
 // monitorSocket is what git calls the socket of its file system monitor. There
 // may be one in the repository of a submodule, which has the owner's setting.
@@ -434,22 +439,31 @@ func checkContained(ctx context.Context, gitDir string) error {
 		}
 		return fmt.Errorf("%w: %w", ErrClone, err)
 	}
-	hooks := filepath.Join(gitDir, "hooks")
 	err := walk(ctx, gitDir, func(path string, d fs.DirEntry) error {
 		switch {
-		case path == hooks: // they do not run
-			if d.IsDir() {
-				return fs.SkipDir
-			}
+		case d.IsDir():
 			return nil
 		case d.Type() == fs.ModeSocket && d.Name() == monitorSocket:
 			return nil // core.fsmonitor is false, so git does not use it
-		case !d.IsDir() && (!d.Type().IsRegular() || path == gitDir):
+		case !d.Type().IsRegular() || path == gitDir:
 			return fmt.Errorf("%s is not a regular file or a directory", path)
+		case shared(gitDir, path):
+			return nil
+		}
+		// Git appends to reflogs, which under another name may be any file.
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Nlink > 1 {
+			return fmt.Errorf("%s is a hard link: the file has other names", path)
 		}
 		return nil
 	})
 	if err != nil {
+		return refused(err)
+	}
+	if err := checkRefs(ctx, gitDir); err != nil {
 		return refused(err)
 	}
 	for _, name := range []string{"commondir", "objects/info/alternates"} {
@@ -465,8 +479,8 @@ func checkContained(ctx context.Context, gitDir string) error {
 	config := filepath.Join(gitDir, "config")
 	if info, err := os.Lstat(config); err != nil {
 		return refused(err)
-	} else if info.Size() > maxConfig {
-		return refused(fmt.Errorf("%s is larger than %d bytes", config, maxConfig))
+	} else if info.Size() > maxRead {
+		return refused(fmt.Errorf("%s is larger than %d bytes", config, maxRead))
 	}
 	text, err := os.ReadFile(config)
 	if err != nil {
@@ -482,9 +496,65 @@ func checkContained(ctx context.Context, gitDir string) error {
 		return err
 	}
 	for _, kind := range settings["extensions.refstorage"] {
-		if kind != "files" && kind != "reftable" {
+		// Git removes the files that a list of tables names, wherever they are.
+		if kind != "files" {
 			return refused(fmt.Errorf("%s keeps the refs in %s", config, kind))
 		}
+	}
+	return nil
+}
+
+// shared tells whether path is in a directory where a local clone, such as that
+// of a submodule, has hard links to the objects of its source. The program's
+// git commands only add files to the first and do not write to the second.
+func shared(gitDir, path string) bool {
+	for _, name := range []string{"objects", "modules"} {
+		if strings.HasPrefix(path, filepath.Join(gitDir, name)+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// refsOutside are the refs that git keeps beside the directory refs.
+var refsOutside = []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+	"BISECT_HEAD", "AUTO_MERGE", "MERGE_AUTOSTASH"}
+
+// checkRefs refuses a ref that stands for a file of the repository that is not
+// below refs. There must be no links in the repository.
+func checkRefs(ctx context.Context, gitDir string) error {
+	for _, name := range refsOutside {
+		if err := checkRef(filepath.Join(gitDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return walk(ctx, filepath.Join(gitDir, "refs"), func(path string, d fs.DirEntry) error {
+		if d.IsDir() {
+			return nil
+		}
+		return checkRef(path)
+	})
+}
+
+func checkRef(file string) error {
+	info, err := os.Lstat(file)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", file)
+	}
+	if info.Size() > maxRead {
+		return fmt.Errorf("%s is larger than %d bytes", file, maxRead)
+	}
+	text, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	target, symbolic := strings.CutPrefix(string(text), "ref:")
+	target = strings.Trim(target, " \t\r\n")
+	if symbolic && !strings.HasPrefix(slashpath.Clean(target), "refs/") {
+		return fmt.Errorf("%s stands for %q, which is not below refs", file, target[:min(len(target), 200)])
 	}
 	return nil
 }
@@ -759,7 +829,11 @@ func (o Owner) repo() repo { return repo{dir: o.Dir} }
 func (c *Clone) repo() repo {
 	return repo{dir: c.Dir, isRoot: true, gitDir: filepath.Join(c.Dir, ".git"), hooks: os.DevNull,
 		fault: ErrClone, hangs: ErrClone,
-		settings: []string{"submodule.recurse=false", "fetch.writeCommitGraph=false", "core.fsmonitor=false"}}
+		settings: []string{"submodule.recurse=false", "fetch.writeCommitGraph=false", "core.fsmonitor=false",
+			// It would write to the paths that the repository has on record.
+			"rerere.enabled=false",
+			// It is not subject to GIT_ALLOW_PROTOCOL.
+			"fetch.bundleURI="}}
 }
 
 // output runs git and returns what it prints. A non-zero exit is an error.
@@ -819,7 +893,9 @@ func (r repo) run(ctx context.Context, args ...string) (proc.Result, error) {
 		argv = append(argv, "--git-dir="+gitDir, "--work-tree="+dir)
 		// Reading must not write either, such as the index of an embedded
 		// repository, which may be anywhere.
-		env = append(env, "GIT_COMMON_DIR="+gitDir, "GIT_OPTIONAL_LOCKS=0")
+		// The clone's settings may name other places to fetch from, and files
+		// to write what those send.
+		env = append(env, "GIT_COMMON_DIR="+gitDir, "GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=file")
 	}
 	if r.fault != nil {
 		// diskFull knows English.

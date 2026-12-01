@@ -3,7 +3,7 @@ package gitx
 import (
 	"encoding/hex"
 	"errors"
-	"maps"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -798,10 +798,10 @@ func TestCloneWithAPartElsewhere(t *testing.T) {
 	}
 	for _, name := range []string{"config", "refs", "objects", "index", "HEAD", "packed-refs", "logs", "objects/info", "objects/pack",
 		"objects/info/alternates", "objects/info/commit-graphs", "objects/aa/x", "refs/factory", "refs/heads/x", "logs/HEAD", "ORIG_HEAD",
-		"info", "modules/x/config", "modules/x/fsmonitor--daemon.ipc", "anything/else"} {
+		"info", "modules/x/config", "modules/x/fsmonitor--daemon.ipc", "anything/else", "hooks", "hooks/v", "hooks/v/w", "modules/x/hooks"} {
 		cases["link "+name] = func(t *testing.T) { link(t, name) }
 	}
-	for _, name := range []string{"config", "HEAD", "refs/heads/x", "fsmonitor--daemon.ipc", "anything/else"} {
+	for _, name := range []string{"config", "HEAD", "refs/heads/x", "fsmonitor--daemon.ipc", "anything/else", "hooks"} {
 		cases["pipe "+name] = func(t *testing.T) {
 			path := filepath.Join(dir, name)
 			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path), syscall.Mkfifo(path, 0o600)); err != nil {
@@ -812,8 +812,28 @@ func TestCloneWithAPartElsewhere(t *testing.T) {
 	for _, name := range []string{"HEAD", "anything/else"} {
 		cases["socket "+name] = func(t *testing.T) { listen(t, filepath.Join(dir, name)) }
 	}
+	for _, name := range []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+		"BISECT_HEAD", "AUTO_MERGE", "MERGE_AUTOSTASH", "refs/x", "refs/factory/base", "refs/heads/" + job} {
+		cases["ref "+name] = func(t *testing.T) { writeFile(t, filepath.Join(dir, name), "ref: hooks/x\n") }
+	}
+	for _, text := range []string{"ref:hooks/x", "ref:\t\n hooks/x", "ref: HEAD", "ref: refs", "ref: refs/", "ref: refs/../hooks/x", "ref: /refs/x",
+		"ref: ./hooks/refs/x", "ref: \vrefs/x", "ref:", "ref: refs/heads/x" + strings.Repeat("\n", maxRead)} {
+		cases[fmt.Sprintf("ref with %.30q", text)] = func(t *testing.T) { writeFile(t, filepath.Join(dir, "refs/heads/x"), text) }
+	}
+	for _, name := range []string{"logs/HEAD", "logs/refs/factory/base", "index", "packed-refs", "hooks/x", "logs/objects/x"} {
+		cases["second name for "+name] = func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path), os.Link(filepath.Join(f.owner.Dir, "Taskfile.yml"), path))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cases["ref storage in tables"] = func(t *testing.T) {
+		writeFile(t, filepath.Join(dir, "config"), config+"[extensions]\n\trefstorage = reftable\n")
+	}
 	cases["large config"] = func(t *testing.T) {
-		writeFile(t, filepath.Join(dir, "config"), config+"#"+strings.Repeat("x", maxConfig))
+		writeFile(t, filepath.Join(dir, "config"), config+"#"+strings.Repeat("x", maxRead))
 	}
 	cases["ref storage on the line of the section"] = func(t *testing.T) {
 		writeFile(t, filepath.Join(dir, "config"), config+"[extensions] REFSTORAGE = \"fi\"les:///x\n")
@@ -836,10 +856,20 @@ func TestCloneWithAPartElsewhere(t *testing.T) {
 			}
 		})
 	}
-	// Other settings and links are fine.
+	// Other settings, refs and hooks are fine, and so are objects that a local
+	// clone, as of a submodule, shares with where it is from.
 	writeFile(t, filepath.Join(dir, "config"), strings.Replace(config, "repositoryformatversion = 0", "repositoryformatversion = 1", 1)+
 		"[extensions]\n\trefstorage = files\n")
-	link(t, "hooks/post-merge")
+	for name, text := range map[string]string{"refs/remotes/x/HEAD": "ref: refs/heads/" + job + "\n", "refs/heads/x": "ref:\t refs/heads/y",
+		"COMMIT_EDITMSG": "ref: hooks/x\n", "hooks/post-merge": "ref: hooks/x\n"} {
+		writeFile(t, filepath.Join(dir, name), text)
+	}
+	for _, name := range []string{"objects/aa/" + strings.Repeat("a", 38), "modules/x/objects/aa/x"} {
+		path := filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.Link(filepath.Join(f.owner.Dir, "Taskfile.yml"), path)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
 		t.Error(err)
 	}
@@ -883,51 +913,6 @@ func everyCommand(t *testing.T, f *fixture, c *Clone) {
 	}
 	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); err != nil {
 		t.Errorf("FastForward: %v", err)
-	}
-}
-
-// What is at hooks is never used.
-func TestCloneWithAnyHooks(t *testing.T) {
-	for name, put := range map[string]func(path, victim string) error{
-		"link":            func(path, victim string) error { return os.Symlink(victim, path) },
-		"link to nothing": func(path, _ string) error { return os.Symlink("nothing", path) },
-		"pipe":            func(path, _ string) error { return syscall.Mkfifo(path, 0o600) },
-		"file":            func(path, _ string) error { return os.WriteFile(path, []byte("x"), 0o600) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			c := f.clone()
-			commit(t, c.Dir, "a.txt", "a\n")
-			f.upstream("b.txt", "b\n")
-			f.fetch()
-			victim, ran := filepath.Join(f.root, "victim"), filepath.Join(f.root, "hook-ran")
-			for _, hook := range []string{"post-merge", "post-checkout", "reference-transaction", "post-index-change"} {
-				writeScript(t, filepath.Join(victim, hook), "touch '"+ran+"'\n")
-			}
-			before := snapshot(t, victim)
-			hooks := filepath.Join(c.Dir, ".git", "hooks")
-			if err := errors.Join(os.RemoveAll(hooks), put(hooks, victim)); err != nil {
-				t.Fatal(err)
-			}
-			// What follows in the walk is looked at all the same.
-			beyond := filepath.Join(c.Dir, ".git", "zzz")
-			if err := os.Symlink(victim, beyond); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := c.Dirty(t.Context()); !errors.Is(err, ErrClone) {
-				t.Errorf("a link after hooks: %v", err)
-			}
-			if err := os.Remove(beyond); err != nil {
-				t.Fatal(err)
-			}
-			everyCommand(t, f, c)
-			if _, err := os.Lstat(ran); err == nil {
-				t.Error("a hook ran")
-			}
-			if after := snapshot(t, victim); !maps.Equal(before, after) {
-				t.Errorf("the directory that hooks leads to is now %v", after)
-			}
-		})
 	}
 }
 

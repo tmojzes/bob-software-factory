@@ -431,6 +431,17 @@ func TestCloneWithoutOwnersTemplate(t *testing.T) {
 	}
 }
 
+// Refs in tables would make the clone one that is refused.
+func TestCloneKeepsRefsInFiles(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.root, "config", "--global", "init.defaultRefFormat", "reftable")
+	c := f.clone()
+	if dirty, err := c.Dirty(t.Context()); err != nil || dirty != "" {
+		t.Errorf("dirty %q, %v", dirty, err)
+	}
+	readFile(t, filepath.Join(c.Dir, ".git", "refs", "heads", job))
+}
+
 // meddler is a context that does something when it is asked for its error for
 // the nth time, which a walk does before each name.
 type meddler struct {
@@ -716,23 +727,41 @@ func TestPushNeverForces(t *testing.T) {
 	wantRefused("mirror remote")
 }
 
-// snapshot is every file of a checkout, outside .git, with its content.
+// snapshot is every file below dir, also of a repository, with its mode and
+// content.
 func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		switch {
-		case err != nil:
+		if err != nil {
 			return err
-		case d.IsDir() && d.Name() == ".git":
-			return filepath.SkipDir
-		case !d.IsDir():
-			files[path] = readFile(t, path)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files[path] = info.Mode().String()
+		if info.Mode().IsRegular() {
+			files[path] += " " + readFile(t, path)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	return files
+}
+
+// workingTree is snapshot without the repository itself.
+func workingTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := snapshot(t, dir)
+	maps.DeleteFunc(files, func(path, _ string) bool {
+		rel, err := filepath.Rel(filepath.Join(dir, ".git"), path)
+		return err != nil || filepath.IsLocal(rel)
+	})
+	if len(files) < 2 {
+		t.Fatalf("only %v", files)
 	}
 	return files
 }
@@ -756,11 +785,11 @@ func TestPushHooksSeeTheJob(t *testing.T) {
 			commit(t, c.Dir, "tools/hooks/pre-push", "#!/bin/sh\necho job hook >'"+ran+"'\n")
 			git(t, c.Dir, "update-index", "--chmod=+x", "tools/hooks/pre-push")
 			git(t, c.Dir, "commit", "--quiet", "-m", "executable")
-			files, trees := snapshot(t, f.owner.Dir), git(t, f.owner.Dir, "worktree", "list")
+			files, trees := workingTree(t, f.owner.Dir), git(t, f.owner.Dir, "worktree", "list")
 			if err := f.push(c); err != nil {
 				t.Fatal(err)
 			}
-			if after := snapshot(t, f.owner.Dir); !maps.Equal(files, after) {
+			if after := workingTree(t, f.owner.Dir); !maps.Equal(files, after) {
 				t.Errorf("before:\n%q\nafter:\n%q", files, after)
 			}
 			if after := git(t, f.owner.Dir, "worktree", "list"); after != trees {
