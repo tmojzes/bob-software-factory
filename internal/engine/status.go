@@ -1,0 +1,236 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/tmojzes/bob-software-factory/internal/job"
+)
+
+// outdatedText is the comment on a PR that is not for the current spec.
+const outdatedText = "This pull request is outdated: its spec has been changed, and the change is not in here yet. " +
+	"Please do not merge it. It will be updated once the changed spec has been approved, built, checked and reviewed."
+
+// Settle brings the jobs that have a PR up to date with it. If it was merged
+// or closed, so the job is done or closed, and what it no longer needs is
+// removed. A PR that is outdated gets a comment that says so. Jobs in use are
+// left alone, and what fails for one job alone, as the forge may, is a warning.
+// An error is one of the job store, or ctx's own.
+func (e *Engine) Settle(ctx context.Context) error {
+	jobs, err := e.Store.List()
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, j := range jobs {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failed, err)...)
+		}
+		switch {
+		case j.Stage == job.Done || j.Stage == job.Closed:
+			failed = append(failed, e.finishCleanup(j.ID))
+		case j.PRURL != "" && !ended(j):
+			failed = append(failed, e.settle(ctx, j.ID))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// ended tells whether the job is in a stage that it goes nowhere from.
+func ended(j job.Job) bool {
+	return j.Stage == job.Done || j.Stage == job.Closed || j.Stage == job.Dropped
+}
+
+func (e *Engine) settle(ctx context.Context, id int) error {
+	url := ""
+	err := e.ifFree(id, func(h *job.Handle) error {
+		if ended(h.Job) {
+			return nil
+		}
+		url = h.Job.PRURL
+		return e.noteOutdated(h)
+	})
+	if err != nil || url == "" {
+		return err
+	}
+	// The job is free meanwhile: a run would end if all that is left to do is
+	// in use.
+	state, err := e.Forge.State(ctx, e.Owner.Dir, url)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		e.warn(id, err)
+		return nil
+	}
+	return e.ifFree(id, func(h *job.Handle) error {
+		if ended(h.Job) || h.Job.PRURL != url {
+			return nil
+		}
+		switch state {
+		case prMerged:
+			return e.end(h, job.Done, "merged")
+		case prClosed:
+			return e.end(h, job.Closed, "closed")
+		}
+		return e.commentOutdated(ctx, h)
+	})
+}
+
+// ifFree calls do with the job, unless it is in use.
+func (e *Engine) ifFree(id int, do func(h *job.Handle) error) error {
+	h, err := e.acquire(id)
+	if errors.Is(err, job.ErrBusy) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer h.Release()
+	return do(h)
+}
+
+func (e *Engine) warn(id int, err error) {
+	e.say("warning: job %d: %v", id, err)
+}
+
+// end gives a job its last stage because of what became of its PR, and removes
+// what it no longer needs.
+func (e *Engine) end(h *job.Handle, stage job.Stage, why string) error {
+	id := h.Job.ID
+	if err := e.prepareCleanup(id); err != nil {
+		e.warn(id, fmt.Errorf("its PR was %s, but: %w", why, err))
+		return nil
+	}
+	h.Job.Stage, h.Job.Next, h.Job.StuckReason = stage, "", ""
+	if err := h.Save(); err != nil {
+		return fmt.Errorf("job %d: %w", id, err)
+	}
+	e.say("job %d: %s, its PR was %s", id, stage, why)
+	e.tidy(id)
+	return nil
+}
+
+// tidy is cleanUp after which, if it fails, the next Settle tries again.
+func (e *Engine) tidy(id int) {
+	if err := e.cleanUp(id); err != nil {
+		e.warn(id, fmt.Errorf("not all that it no longer needs is removed: %w", err))
+	}
+}
+
+// finishCleanup does what is left of a cleanup that was interrupted.
+func (e *Engine) finishCleanup(id int) error {
+	left, err := e.unneeded(id)
+	if err != nil {
+		e.warn(id, err)
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	return e.ifFree(id, func(*job.Handle) error {
+		if err := e.prepareCleanup(id); err != nil {
+			e.warn(id, err)
+			return nil
+		}
+		e.tidy(id)
+		return nil
+	})
+}
+
+// outdated tells whether a job has a PR that is not for its current spec. No
+// step looks at the spec while the PR is open, so that is done here.
+func (e *Engine) outdated(j job.Job) bool {
+	if j.Stage != job.PROpen {
+		return j.PROutdated
+	}
+	current, err := e.specApproved(j)
+	if err != nil {
+		e.warn(j.ID, err)
+		return j.PROutdated
+	}
+	return !current
+}
+
+// noteOutdated saves whether the job's PR is outdated.
+func (e *Engine) noteOutdated(h *job.Handle) error {
+	outdated := e.outdated(h.Job)
+	if outdated == h.Job.PROutdated {
+		return nil
+	}
+	h.Job.PROutdated, h.Job.OutdatedComment = outdated, false
+	if err := h.Save(); err != nil {
+		return fmt.Errorf("job %d: %w", h.Job.ID, err)
+	}
+	return nil
+}
+
+// commentOutdated says on an open PR that it is outdated, once.
+func (e *Engine) commentOutdated(ctx context.Context, h *job.Handle) error {
+	j := &h.Job
+	if !j.PROutdated || j.OutdatedComment {
+		return nil
+	}
+	if err := e.Forge.Comment(ctx, e.Owner.Dir, j.PRURL, outdatedText); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		e.warn(j.ID, err)
+		return nil
+	}
+	j.OutdatedComment = true
+	if err := h.Save(); err != nil {
+		return fmt.Errorf("job %d: %w", j.ID, err)
+	}
+	return nil
+}
+
+// Row is a job in the table of jobs.
+type Row struct {
+	ID             int
+	Feature, Stage string
+	Round          int
+	Cost           float64
+	// NeedsYou is what the owner has to do for it, or "".
+	NeedsYou string
+}
+
+// Rows returns all jobs by ID, those in use as they were saved last. If what
+// it finds out cannot be saved, that is an error, but the rows are there.
+func (e *Engine) Rows(ctx context.Context) ([]Row, error) {
+	jobs, err := e.Store.List()
+	if err != nil {
+		return nil, err
+	}
+	var rows []Row
+	var failed []error
+	for _, j := range jobs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if outdated := e.outdated(j); outdated != j.PROutdated {
+			j.PROutdated = outdated
+			failed = append(failed, e.ifFree(j.ID, func(h *job.Handle) error {
+				err := e.noteOutdated(h)
+				j = h.Job
+				return err
+			}))
+		}
+		rows = append(rows, Row{ID: j.ID, Feature: job.Title(j.Feature), Stage: string(j.Stage), Round: j.Round, Cost: j.Cost, NeedsYou: needsYou(j)})
+	}
+	return rows, errors.Join(failed...)
+}
+
+func needsYou(j job.Job) string {
+	switch {
+	case j.PROutdated && (j.Stage == job.SpecReady || j.Stage == job.PROpen):
+		return "approve spec (PR outdated)"
+	case j.Stage == job.SpecReady:
+		return "approve spec"
+	case j.Stage == job.PROpen:
+		return "review PR"
+	case j.Stage == job.Stuck:
+		return "read " + stuckFile
+	}
+	return ""
+}

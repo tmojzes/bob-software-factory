@@ -15,9 +15,10 @@
 // Nor may anything in there make the program change files elsewhere. Once it
 // has made the clone, its own git writes nothing in it, and runs no command
 // that the builder has configured there. The one git command that uses the
-// clone's repository sends the job's branch, which only reads. Uncommitted work
-// is found with the verify directory's repository, by looking at the clone's
-// files. The builder itself fetches what it needs from the verify directory.
+// clone's repository tells where the job's branch is and sends it, which only
+// reads. Uncommitted work is found with the verify directory's repository, by
+// looking at the clone's files. The builder itself fetches what it needs from
+// the verify directory.
 //
 // Out of scope is a builder that writes outside its clone, since the owner
 // chose to run it without isolation, and so is committed code or a check
@@ -288,8 +289,14 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 	fmt.Fprintf(&b, "## What you can do\n\n")
 	fmt.Fprintf(&b, "- See the job's files, which are in %s: `factory show %d`\n", e.Store.Dir(j.ID), j.ID)
 	fmt.Fprintf(&b, "- Try again from stage %s: `factory rework %d`, then `%s`\n", next, j.ID, proceed)
-	if next == job.Building {
-		fmt.Fprintf(&b, "- Try again and tell the builder what to do: `factory rework %d \"<note>\"`, then `%s`\n", j.ID, proceed)
+	note := fmt.Sprintf("`factory rework %d \"<note>\"`, then `%s`", j.ID, proceed)
+	switch next {
+	case job.Building:
+		fmt.Fprintf(&b, "- Try again and tell the builder what to do: %s\n", note)
+	case job.Queued:
+		fmt.Fprintf(&b, "- Try again and say what the spec is to be like: %s\n", note)
+	default:
+		fmt.Fprintf(&b, "- Tell the builder what to do: %s. Only the builder reads notes, so with one the job goes back to stage %s\n", note, job.Building)
 	}
 	if j.SpecHash != "" {
 		fmt.Fprintf(&b, "- Change the spec: edit %s, then `factory approve %d`, then `factory run`\n", e.path(j.ID, specFile), j.ID)
@@ -310,7 +317,12 @@ func (e *Engine) specCurrent(ctx context.Context, h *job.Handle) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	data, err := os.ReadFile(e.path(h.Job.ID, specFile))
+	return e.specApproved(h.Job)
+}
+
+// specApproved is specCurrent for a job as it was read, also one in use.
+func (e *Engine) specApproved(j job.Job) (bool, error) {
+	data, err := os.ReadFile(e.path(j.ID, specFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -320,7 +332,7 @@ func (e *Engine) specCurrent(ctx context.Context, h *job.Handle) (bool, error) {
 	if _, err := spec.Parse(string(data)); err != nil {
 		return false, nil
 	}
-	return spec.Hash(data) == h.Job.SpecHash, nil
+	return spec.Hash(data) == j.SpecHash, nil
 }
 
 // clonePath is the job's clone. It is an error if that is not a place in the

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
@@ -53,8 +54,8 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	h.Job.Stage, h.Job.SpecHash = job.Approved, hash
 	h.Job.StuckReason, h.Job.Next = "", ""
 	forgetResults(&h.Job)
-	h.Job.RoundsLeft = cfg.Limits.Rounds
-	h.Job.CostBudget = h.Job.Cost + cfg.Limits.JobCost
+	h.Job.PROutdated = h.Job.PROutdated || h.Job.PRURL != ""
+	renew(&h.Job, cfg.Limits)
 	if err := h.Save(); err != nil {
 		return err
 	}
@@ -63,6 +64,11 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	}
 	e.say("job %d: approved", id)
 	return nil
+}
+
+// renew lets a job that the owner sends on use up its limits anew.
+func renew(j *job.Job, limits config.Limits) {
+	j.RoundsLeft, j.CostBudget, j.BaseReturns = limits.Rounds, j.Cost+limits.JobCost, 0
 }
 
 // Reject sends a spec back to be written again, with the reason why.
@@ -92,7 +98,7 @@ func (e *Engine) Reject(ctx context.Context, id int, why string) error {
 	return nil
 }
 
-// Drop abandons a job. Its clone is removed, its other files are kept.
+// Drop abandons a job. Its clone is removed, its records are kept.
 func (e *Engine) Drop(ctx context.Context, id int) error {
 	h, err := e.acquire(id)
 	if err != nil {
@@ -103,11 +109,7 @@ func (e *Engine) Drop(ctx context.Context, id int) error {
 	if h.Job.Stage == job.Done {
 		return fmt.Errorf("job %d is done", id)
 	}
-	clone, err := e.clonePath(id)
-	if err != nil {
-		return fmt.Errorf("job %d: %w", id, err)
-	}
-	if err := e.killLeftovers(id); err != nil {
+	if err := e.prepareCleanup(id); err != nil {
 		return fmt.Errorf("job %d: %w", id, err)
 	}
 	// In this order no step can find half a clone. Dropping again finishes
@@ -116,11 +118,51 @@ func (e *Engine) Drop(ctx context.Context, id int) error {
 	if err := h.Save(); err != nil {
 		return err
 	}
-	for _, dir := range []string{clone, e.path(id, verifyDir), e.path(id, verifyDir+newSuffix), e.path(id, verifyDir+oldSuffix)} {
-		if err := gitx.RemoveTree(dir); err != nil {
-			return fmt.Errorf("job %d is dropped, but its clone is not removed: %w", id, err)
-		}
+	if err := e.cleanUp(id); err != nil {
+		return fmt.Errorf("job %d is dropped, but not all that it no longer needs is removed: %w", id, err)
 	}
 	e.say("job %d: dropped", id)
 	return nil
+}
+
+// prepareCleanup comes before a job gets its last stage, so that nothing of it
+// is left running then, and it is known that cleanUp removes only what is the
+// job's.
+func (e *Engine) prepareCleanup(id int) error {
+	if _, err := e.clonePath(id); err != nil {
+		return err
+	}
+	return e.killLeftovers(id)
+}
+
+// cleanUp removes what a job in its last stage no longer needs. It may be
+// repeated.
+func (e *Engine) cleanUp(id int) error {
+	names, err := e.unneeded(id)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, name := range names {
+		failed = append(failed, gitx.RemoveTree(e.path(id, name)))
+	}
+	return errors.Join(failed...)
+}
+
+// unneeded is what is there that a job in its last stage no longer needs: its
+// clone, its verify directory, what is made beside that, and stuck.md. All
+// else in the job's directory is kept.
+func (e *Engine) unneeded(id int) ([]string, error) {
+	entries, err := os.ReadDir(e.Store.Dir(id))
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		switch name := entry.Name(); {
+		case name == cloneDir, name == verifyDir, name == stuckFile, strings.HasPrefix(name, verifyDir+"."):
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }

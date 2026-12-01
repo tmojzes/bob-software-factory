@@ -59,7 +59,7 @@ type Owner struct{ Dir string }
 // remote. The builder controls all of it, so what it says about itself is
 // only advice; see Checkout. Once it is made, the program does not write in
 // it, other than to remove stale locks, and no git command uses it as its
-// repository but the one that FetchJob takes commits from.
+// repository but the one that Tip asks and FetchJob takes commits from.
 type Clone struct{ Dir string }
 
 // RepoID names the repo in the state directory. It depends only on the
@@ -416,15 +416,19 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 
 // Has tells whether the owner's repo has a commit, given by its full hash.
 func (o Owner) Has(ctx context.Context, commit string) (bool, error) {
+	return o.repo().has(ctx, commit)
+}
+
+func (r repo) has(ctx context.Context, commit string) (bool, error) {
 	if err := checkCommit(commit); err != nil {
 		return false, err
 	}
-	res, err := o.repo().run(ctx, "cat-file", "-e", commit)
+	res, err := r.run(ctx, "cat-file", "-e", commit)
 	if err != nil {
 		return false, err
 	}
 	if res.ExitCode > 1 || res.ExitCode < 0 {
-		return false, o.repo().failure(res, "cat-file")
+		return false, r.failure(res, "cat-file")
 	}
 	return res.ExitCode == 0, nil
 }

@@ -112,7 +112,7 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if err != nil {
 		return verdict{}, err
 	}
-	j.Head = work
+	j.BuiltHead, j.Head = work, work
 	ahead, err := repo.Ahead(ctx, base, work)
 	if err != nil {
 		return verdict{}, err

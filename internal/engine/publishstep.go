@@ -91,7 +91,8 @@ func (e *Engine) publishStep(ctx context.Context, h *job.Handle, cfg config.Conf
 	if err != nil {
 		return e.notPublished(ctx, h, host, err)
 	}
-	j.Stage, j.PRURL, j.PROutdated, j.BaseReturns = job.PROpen, url, false, 0
+	j.Stage, j.PRURL, j.BaseReturns = job.PROpen, url, 0
+	j.PROutdated, j.OutdatedComment = false, false
 	if err := h.Save(); err != nil {
 		return halt(ctx, h, err)
 	}
@@ -174,6 +175,16 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	return p, nil
 }
 
+// contains tells whether the commit to publish has another in its history.
+func (p proof) contains(ctx context.Context, commit string) (bool, error) {
+	// About one that is not there, git would not answer.
+	known, err := p.repo.Has(ctx, commit)
+	if err != nil || !known {
+		return false, err
+	}
+	return p.repo.Contains(ctx, commit)
+}
+
 // baseMoved fetches the base branch and tells whether it has anything that
 // the commit was not checked with.
 func (e *Engine) baseMoved(ctx context.Context, p proof, branch string) (bool, error) {
@@ -198,8 +209,9 @@ func (e *Engine) baseMoved(ctx context.Context, p proof, branch string) (bool, e
 // push makes the proven commit that of the job's branch at origin. Origin is
 // asked what it has, before and after: what a push that was interrupted, or
 // that failed, has done there cannot be known otherwise, and what is there has
-// to be in all later commits, since nothing is ever forced. If the push fails for
-// a reason that is the job's own, the job is stuck.
+// to be in all later commits, since nothing is ever forced: if it is not, the
+// job goes back to its checks. If the push fails for a reason that is the job's
+// own, the job is stuck.
 func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) error {
 	j := &h.Job
 	at, err := e.Owner.RemoteHead(ctx, j.Branch)
@@ -213,6 +225,17 @@ func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) 
 		// Before it makes room for the next.
 		if err := e.arrived(ctx, h, at); err != nil {
 			return err
+		}
+	}
+	if at != "" && at == j.PushedHead {
+		contained, err := p.contains(ctx, at)
+		if err != nil {
+			return halt(ctx, h, err)
+		}
+		if !contained {
+			// It arrived after the check step had asked. The next check step
+			// builds on it, so each push leads here once at most.
+			return e.recheck(h, "a commit that was pushed before has arrived since")
 		}
 	}
 	j.PushingHead = p.head

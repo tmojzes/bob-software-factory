@@ -187,6 +187,7 @@ func TestNothingIsChangedByAClone(t *testing.T) {
 			}{
 				{"RemoveStaleLocks", c.RemoveStaleLocks},
 				{"Branch", func() error { _, err := c.Branch(); return err }},
+				{"Tip", func() error { _, err := c.Tip(t.Context(), job); return err }},
 				{"FetchJob", func() error { _, err := v.FetchJob(t.Context(), c, job); return err }},
 				{"Uncommitted", func() error { _, err := v.Uncommitted(t.Context(), c, work); return err }},
 			} {
@@ -244,6 +245,9 @@ func TestCloneContactsNobody(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := snapshot(t, c.Dir)
+			if tip, err := c.Tip(t.Context(), job); tip != work || err != nil {
+				t.Errorf("Tip: %q, %v", tip, err)
+			}
 			v := f.checkout()
 			if _, err := v.FetchJob(t.Context(), c, job); !errors.Is(err, ErrClone) {
 				t.Errorf("FetchJob: %v", err)

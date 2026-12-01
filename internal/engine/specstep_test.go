@@ -577,8 +577,8 @@ func TestStickWritesWhatTheOwnerCanDo(t *testing.T) {
 			[]string{"factory approve", "factory run"}},
 		job.Building: {"abc", []string{"`factory rework 1`", "`factory rework 1 \"<note>\"`", "`factory approve 1`", "`factory run`", "spec.md", "`factory drop 1`"},
 			[]string{"`factory spec`"}},
-		job.Reviewing: {"abc", []string{"`factory rework 1`", "`factory approve 1`", "`factory run`"},
-			[]string{"<note>", "`factory spec`"}},
+		job.Reviewing: {"abc", []string{"`factory rework 1`", "`factory rework 1 \"<note>\"`", "goes back to stage building", "`factory approve 1`", "`factory run`"},
+			[]string{"`factory spec`"}},
 	} {
 		t.Run(string(next), func(t *testing.T) {
 			f := newFixture(t)

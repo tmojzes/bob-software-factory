@@ -746,6 +746,74 @@ func TestCloneNeverUsesEnclosingRepo(t *testing.T) {
 	}
 }
 
+func TestTipOfClone(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	tip := func(branch string) string {
+		t.Helper()
+		got, err := c.Tip(t.Context(), branch)
+		if err != nil {
+			t.Error(err)
+		}
+		return got
+	}
+	first := git(t, c.Dir, "rev-parse", "HEAD")
+	if got := tip(job); got != first {
+		t.Errorf("got %q, want %s", got, first)
+	}
+	// What else the clone has checked out does not count.
+	git(t, c.Dir, "checkout", "--quiet", "-b", "other")
+	commit(t, c.Dir, "a.txt", "a\n")
+	git(t, c.Dir, "update-ref", "refs/heads/x/refs/heads/"+job, "HEAD")
+	if got := tip(job); got != first {
+		t.Errorf("got %q, want %s", got, first)
+	}
+	if got, want := tip("other"), git(t, c.Dir, "rev-parse", "HEAD"); got != want {
+		t.Errorf("got %q, want %s", got, want)
+	}
+	git(t, c.Dir, "branch", "--quiet", "-D", job)
+	if got := tip(job); got != "" {
+		t.Errorf("got %q", got)
+	}
+	if got, err := c.Tip(t.Context(), "--all"); err == nil || !strings.Contains(err.Error(), "invalid branch name") {
+		t.Errorf("%q, %v", got, err)
+	}
+	// Wherever it is run, it asks no other repository.
+	inside := &Clone{Dir: filepath.Join(f.owner.Dir, "jobs", "1", "clone")}
+	writeFile(t, filepath.Join(inside.Dir, "keep"), "x")
+	git(t, f.owner.Dir, "branch", "--quiet", job)
+	for _, broken := range []*Clone{inside, {Dir: filepath.Join(f.root, "none")}, {Dir: filepath.Join(f.root, "none", "none")}} {
+		if got, err := broken.Tip(t.Context(), job); !errors.Is(err, ErrClone) {
+			t.Errorf("%s: %q, %v", broken.Dir, got, err)
+		}
+	}
+	git(t, c.Dir, "config", "core.repositoryFormatVersion", "9")
+	if got, err := c.Tip(t.Context(), job); !errors.Is(err, ErrClone) {
+		t.Errorf("%q, %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.Tip(ctx, job); !errors.Is(err, context.Canceled) || errors.Is(err, ErrClone) {
+		t.Errorf("cancelled: %v", err)
+	}
+}
+
+// A clone can make git wait, as FetchJob's.
+func TestTipOfCloneThatHangs(t *testing.T) {
+	old := gitTimeout
+	t.Cleanup(func() { gitTimeout = old })
+	gitTimeout = 2 * time.Second
+	f := newFixture(t)
+	c := f.clone()
+	config := filepath.Join(c.Dir, ".git", "config")
+	if err := errors.Join(os.Remove(config), syscall.Mkfifo(config, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Tip(t.Context(), job); !errors.Is(err, ErrClone) || !errors.Is(err, proc.ErrTimeout) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestBranchOfClone(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
@@ -1119,6 +1187,15 @@ func TestHas(t *testing.T) {
 	}
 	if _, err := (Owner{Dir: t.TempDir()}).Has(t.Context(), head); err == nil {
 		t.Error("that is not a repository")
+	}
+	v, base := f.started(f.clone())
+	for commit, want := range map[string]bool{base: true, strings.Repeat("0", len(head)-1) + "1": false} {
+		if got, err := v.Has(t.Context(), commit); got != want || err != nil {
+			t.Errorf("checkout: %s: %v, %v", commit, got, err)
+		}
+	}
+	if _, err := v.Has(t.Context(), "HEAD"); err == nil {
+		t.Error("HEAD is not a hash")
 	}
 }
 

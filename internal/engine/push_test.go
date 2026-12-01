@@ -309,3 +309,52 @@ if kill -0 $(cat '%s') 2>/dev/null; then echo alive > '%s'; else echo dead > '%s
 		t.Error("there is a PID file")
 	}
 }
+
+// A push arrives after the check step has asked for it, so the next commit is
+// not built on it.
+func TestLateArrivalIsBuiltOn(t *testing.T) {
+	late := func(t *testing.T) (f *fixture, a string) {
+		f = newFixture(t)
+		j := f.mergedJob()
+		a = j.CheckedHead
+		git(t, f.owner, "fetch", "--quiet", f.path(1, "verify"), a+":refs/factory/jobs/"+j.Branch)
+		f.change(1, func(j *job.Job) { j.PushingHead = a })
+		f.upstream("theirs.txt", "y")
+		return f, a
+	}
+	arrives := func(f *fixture, a string) {
+		git(f.t, f.owner, "push", "--quiet", "origin", a+":refs/heads/"+f.job(1).Branch)
+	}
+	t.Run("before the push", func(t *testing.T) {
+		f, a := late(t)
+		f.during("reviewer", func() {
+			if j := f.job(1); j.PushingHead != a || j.PushedHead != "" || j.CheckedHead == a {
+				t.Errorf("job = %+v", j)
+			}
+			arrives(f, a)
+		})
+		f.run()
+		f.published(1)
+		f.notForced()
+		// For the base branch, and then for what has arrived.
+		if n := strings.Count(f.out.String(), "back to the checks"); n != 2 || f.job(1).CheckedHead == a {
+			t.Errorf("back %d times\n%s", n, f.out)
+		}
+		if n := len(callsTo(t, "builder")); n != 1 {
+			t.Errorf("%d builds", n)
+		}
+	})
+	// As it is left when the next push was refused because of it.
+	t.Run("rework from publishing", func(t *testing.T) {
+		f, a := late(t)
+		f.during("reviewer", func() { arrives(f, a) })
+		h := f.acquire(1)
+		f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+		f.set(h, func(j *job.Job) { j.PushedHead, j.PushingHead = a, j.CheckedHead })
+		h.Release()
+		f.rework(job.Publishing)
+		f.run()
+		f.published(1)
+		f.notForced()
+	})
+}

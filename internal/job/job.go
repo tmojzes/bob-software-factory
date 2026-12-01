@@ -48,7 +48,10 @@ type Job struct {
 	// work of the job already.
 	BuilderBegun bool
 	Branch       string
-	Head         string
+	// BuiltHead is the builder's commit that was last taken from the clone, and
+	// Head what it became in the checks.
+	BuiltHead string
+	Head      string
 	// CheckedHead is the commit that passed the checks, and CheckedBase the
 	// commit of the base branch that is merged into it.
 	CheckedHead string
@@ -59,14 +62,18 @@ type Job struct {
 	// PushingHead is a commit whose push was begun, if origin is not known to
 	// have it. It may have arrived.
 	PushingHead string
-	// BaseReturns is how often, since it was last published, the job went back
-	// from publishing to its checks because the base branch had moved.
+	// BaseReturns is how often the job went back from publishing to its checks
+	// because the base branch had moved, since it was last published, approved
+	// or reworked.
 	BaseReturns int
 	// ReviewedHead is the Head the reviewers last approved.
 	ReviewedHead string
 	PRURL        string
-	PROutdated   bool
-	StuckReason  string
+	// PROutdated means the PR is not for the spec as it is now, and
+	// OutdatedComment that a comment on the PR says so.
+	PROutdated      bool
+	OutdatedComment bool
+	StuckReason     string
 	// BobFailed means the job is stuck because Bob failed, which may have
 	// nothing to do with the job.
 	BobFailed    bool

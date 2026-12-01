@@ -119,6 +119,30 @@ func (v *Checkout) FetchJob(ctx context.Context, c *Clone, branch string) (strin
 	return strings.TrimSpace(out), err
 }
 
+// Tip asks the clone which commit its branch is at. It is "" if there is no
+// such branch. If that fails, it is the clone's doing, so the error is ErrClone.
+func (c *Clone) Tip(ctx context.Context, branch string) (string, error) {
+	if err := checkBranch(ctx, branch); err != nil {
+		return "", err
+	}
+	dir, err := filepath.Abs(c.Dir)
+	if err != nil {
+		return "", err
+	}
+	// Asking takes no repository of one's own, so it is none. Without --heads,
+	// git would look at all other refs, too.
+	r := repo{dir: filepath.Dir(dir), isRoot: true, env: fromClone, fault: ErrClone, hangs: ErrClone}
+	out, err := r.output(ctx, "ls-remote", "--quiet", "--heads", "--", filepath.Join(dir, ".git"), "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	tip, err := parseRemoteHead(out, branch)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrClone, err)
+	}
+	return tip, nil
+}
+
 // FetchPushed fetches a commit that was pushed earlier, which the owner's
 // repository has from that push.
 func (v *Checkout) FetchPushed(ctx context.Context, o Owner, commit string) error {
@@ -244,12 +268,18 @@ func (v *Checkout) Start(ctx context.Context, branch, commit string) error {
 	return err
 }
 
+// Has tells whether the checkout has a commit, given by its full hash.
+func (v *Checkout) Has(ctx context.Context, commit string) (bool, error) {
+	return v.repo().has(ctx, commit)
+}
+
 // Related tells whether HEAD and commit have any history in common.
 func (v *Checkout) Related(ctx context.Context, commit string) (bool, error) {
 	return v.ask(ctx, commit, "merge-base", commit, "HEAD")
 }
 
-// Contains tells whether commit is HEAD or an ancestor of it.
+// Contains tells whether commit, which the checkout must have, is HEAD or an
+// ancestor of it.
 func (v *Checkout) Contains(ctx context.Context, commit string) (bool, error) {
 	return v.ask(ctx, commit, "merge-base", "--is-ancestor", commit, "HEAD")
 }
