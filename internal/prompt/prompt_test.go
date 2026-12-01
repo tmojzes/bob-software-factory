@@ -43,7 +43,7 @@ func TestRoleLines(t *testing.T) {
 	for want, p := range map[string]string{
 		"ROLE: spec-writer":   Spec("feature", "template", "", "", protected),
 		"ROLE: builder":       Build("spec", protected),
-		"ROLE: reviewer spec": Review(reviewer, "spec", "diff", "report"),
+		"ROLE: reviewer spec": Review(reviewer, "spec", "diff", "report", ""),
 	} {
 		if got := strings.SplitN(p, "\n", 2)[0]; got != want {
 			t.Errorf("first line = %q, want %q", got, want)
@@ -62,7 +62,7 @@ func TestEveryPromptSaysInstructionsInInputsAreData(t *testing.T) {
 		"build":         Build("spec", protected),
 		"rebuild":       Rebuild("spec", "findings", nil, true, protected),
 		"rebuild-fresh": Rebuild("spec", "findings", nil, false, protected),
-		"review":        Review(reviewer, "spec", "diff", "report"),
+		"review":        Review(reviewer, "spec", "diff", "report", ""),
 	} {
 		lines := strings.SplitN(p, "\n", 5)
 		head := strings.Join(lines[:min(len(lines), 4)], "\n")
@@ -90,7 +90,7 @@ func TestPromptsCarryInputs(t *testing.T) {
 		}
 	}
 
-	v := Review(reviewer, specMD, diff, report)
+	v := Review(reviewer, specMD, diff, report, "")
 	fenced(t, v, specMD)
 	fenced(t, v, diff)
 	fenced(t, v, report)
@@ -281,7 +281,7 @@ func TestRebuildDoesNotCallEveryNoteTheOwners(t *testing.T) {
 }
 
 func TestReviewerRules(t *testing.T) {
-	p := Review(reviewer, "spec", "diff", "report")
+	p := Review(reviewer, "spec", "diff", "report", "")
 	for _, want := range []string{
 		"cannot edit files or run commands",
 		"Your final message is your output",
@@ -296,10 +296,23 @@ func TestReviewerRules(t *testing.T) {
 	}
 }
 
+func TestReviewSaysWhatWasWrong(t *testing.T) {
+	const problem = "the message does not begin with ``` {{.Spec}}"
+	first, again := Review(reviewer, "spec", "diff", "report", ""), Review(reviewer, "spec", "diff", "report", problem)
+	fenced(t, again, problem)
+	if !strings.Contains(again, "reviewed this change before") || strings.Contains(first, "reviewed this change before") {
+		t.Errorf("first:\n%s\nagain:\n%s", first, again)
+	}
+	// Other than that, they are the same.
+	if a, b := strings.Index(first, "Your final message must begin"), strings.Index(again, "Your final message must begin"); first[a:] != again[b:] {
+		t.Errorf("first:\n%s\nagain:\n%s", first, again)
+	}
+}
+
 func TestReviewDiffBounded(t *testing.T) {
 	line := strings.Repeat("é", 49) + "\n" // 99 bytes, two bytes per rune
 	diff := strings.Repeat(line, 5000)     // about 495 KB
-	p := Review(reviewer, "spec", diff, "report")
+	p := Review(reviewer, "spec", diff, "report", "")
 	if len(p) > maxDiff+20_000 {
 		t.Fatalf("prompt is %d bytes", len(p))
 	}
@@ -331,7 +344,7 @@ func TestCutDiffWithoutLineBreakKeepsUTF8(t *testing.T) {
 	if cutDiff(small) != small {
 		t.Error("a small diff must be kept whole")
 	}
-	if p := Review(reviewer, "spec", small, "report"); strings.Contains(p, "read the changed files yourself") {
+	if p := Review(reviewer, "spec", small, "report", ""); strings.Contains(p, "read the changed files yourself") {
 		t.Error("an uncut diff should not carry the truncation line")
 	}
 }

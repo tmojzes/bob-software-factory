@@ -25,6 +25,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv(envCrash) != "" {
+		os.Exit(runUntilCrash())
+	}
 	code := fakebin.Run(m)
 	os.RemoveAll(template.dir)
 	os.Exit(code)
@@ -43,6 +46,13 @@ protected: [Taskfile.yml]
 limits: { rounds: 3, step-timeout: 30s, step-cost: 5, step-turns: 77, job-cost: 20 }
 `
 
+const (
+	// originURL is what the owner's checkout calls the origin.
+	originURL = "https://git.example.com/team/repo.git"
+	// logPushes is a hook of the origin that records what is pushed.
+	logPushes = "#!/bin/sh\ncat >> pushes\n"
+)
+
 // fixture is a bare origin, the owner's checkout of it, another developer's
 // checkout to change the origin with, a store, and an engine on top that uses
 // the fake bob and the fake gh. Both fakes refuse every call until the test
@@ -53,6 +63,8 @@ type fixture struct {
 	store                *job.Store
 	engine               *Engine
 	out                  *bytes.Buffer
+	// moved means that the base branch is not as it was in the template.
+	moved bool
 	// cfg is what config has read.
 	cfg *config.Config
 }
@@ -77,6 +89,12 @@ func newFixture(t *testing.T) *fixture {
 		git(t, dir, "clone", "--quiet", f.origin, f.other)
 		f.upstream(".factory.yml", testConfig)
 		git(t, dir, "clone", "--quiet", f.origin, f.owner)
+		git(t, f.owner, "config", "remote.origin.url", originURL)
+		git(t, f.owner, "config", "url."+f.origin+".insteadOf", originURL)
+		writeFile(t, filepath.Join(f.origin, "hooks", "post-receive"), logPushes)
+		if err := os.Chmod(filepath.Join(f.origin, "hooks", "post-receive"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	})
 	root := t.TempDir()
 	if err := os.CopyFS(root, os.DirFS(template.dir)); err != nil {
@@ -147,6 +165,7 @@ func hermetic(t *testing.T) {
 // upstream commits a file to the origin's main branch.
 func (f *fixture) upstream(path, content string) {
 	f.t.Helper()
+	f.moved = true
 	writeFile(f.t, filepath.Join(f.other, path), content)
 	git(f.t, f.other, "add", "--", path)
 	git(f.t, f.other, "commit", "--quiet", "-m", "change "+path)
@@ -377,11 +396,11 @@ func (f *fixture) giveClone(j job.Job) {
 			f.t.Fatal(err)
 		}
 	}
-	if git(f.t, f.owner, "rev-list", "--count", "origin/main") != "1" || j.ID != 1 {
+	if f.moved {
 		clone(dir)
 		return
 	}
-	kept := filepath.Join(template.dir, "clone")
+	kept := filepath.Join(template.dir, fmt.Sprintf("clone-%d", j.ID))
 	if !exists(kept) {
 		clone(kept)
 	}
@@ -407,8 +426,13 @@ func (f *fixture) config() config.Config {
 func (f *fixture) step(h *job.Handle) error {
 	f.t.Helper()
 	h.Job = f.job(h.Job.ID)
-	if h.Job.Stage == job.Building {
+	switch h.Job.Stage {
+	case job.Building:
 		return f.engine.buildStep(f.t.Context(), h, f.config())
+	case job.Reviewing:
+		return f.engine.reviewStep(f.t.Context(), h, f.config())
+	case job.Publishing:
+		return f.engine.publishStep(f.t.Context(), h, f.config())
 	}
 	return f.engine.checkStep(f.t.Context(), h, f.config())
 }
@@ -455,3 +479,208 @@ func (f *fixture) told(round int, path string) {
 		f.t.Fatalf("%q: %v\n%s", commands, err, out)
 	}
 }
+
+// The final messages of reviewers.
+const (
+	pass    = "VERDICT: PASS\n\nNothing to change.\n"
+	changes = "VERDICT: CHANGES\n\nwork.txt:1: it does not work\n"
+)
+
+// bobs makes the fake bob answer calls of the builder and of reviewers. A
+// reviewer that is not named passes everything.
+func (f *fixture) bobs(builder []fakebin.Response, reviewers map[string][]fakebin.Response) {
+	f.t.Helper()
+	rules := []fakebin.Rule{{Match: "ROLE: builder", Responses: builder}}
+	for _, name := range []string{"spec", "concurrency", "security"} {
+		responses := reviewers[name]
+		if responses == nil {
+			responses = []fakebin.Response{{Final: pass}}
+		}
+		rules = append(rules, fakebin.Rule{Match: "ROLE: reviewer " + name, Responses: responses})
+	}
+	fakebin.Script(f.t, rules)
+}
+
+// works is a builder that does its work each time.
+var works = []fakebin.Response{{Sh: work, Cost: 0.5}}
+
+// callsTo are the calls of the fake bob in a role.
+func callsTo(t *testing.T, role string) []fakebin.Call {
+	t.Helper()
+	return slices.DeleteFunc(fakebin.Calls(t), func(c fakebin.Call) bool { return !strings.HasPrefix(c.Prompt, "ROLE: "+role) })
+}
+
+func prURL(id int) string { return fmt.Sprintf("https://git.example.com/team/repo/pull/%d", 100+id) }
+
+// forge makes the fake gh answer as GitHub does for the first three jobs: the
+// first list of a job's PRs is empty, and later ones have its PR.
+func (f *fixture) forge() {
+	f.t.Helper()
+	rules := []fakebin.GHRule{{Match: "auth status"}}
+	for id := 1; id <= 3; id++ {
+		branch := fmt.Sprintf("factory/%d-retry-downloads", id)
+		listed := fmt.Sprintf(`[{"url":%q,"headRefName":%q,"isCrossRepository":false}]`, prURL(id), branch)
+		rules = append(rules,
+			fakebin.GHRule{Match: "pr list --head " + branch, Responses: []fakebin.GHResponse{{Stdout: "[]"}, {Stdout: listed}}},
+			fakebin.GHRule{Match: "--head " + branch, Responses: []fakebin.GHResponse{{Stdout: prURL(id) + "\n"}}},
+			fakebin.GHRule{Match: "pr edit " + prURL(id)})
+	}
+	fakebin.GHScript(f.t, rules)
+}
+
+// created counts the PRs that were opened.
+func created(t *testing.T) (n int) {
+	t.Helper()
+	for _, c := range fakebin.GHCalls(t) {
+		if slices.Contains(c.Args, "create") {
+			n++
+		}
+	}
+	return n
+}
+
+// pushes are the commits that were pushed to branches of jobs, in order.
+func (f *fixture) pushes() (commits []string) {
+	f.t.Helper()
+	if !exists(filepath.Join(f.origin, "pushes")) {
+		return nil
+	}
+	for line := range strings.Lines(readFile(f.t, filepath.Join(f.origin, "pushes"))) {
+		// <old> SP <new> SP <ref>
+		if fields := strings.Fields(line); strings.HasPrefix(fields[2], "refs/heads/factory/") {
+			commits = append(commits, fields[1])
+		}
+	}
+	return commits
+}
+
+// reviewingJob is a job that has passed its checks.
+func (f *fixture) reviewingJob() *job.Handle {
+	f.t.Helper()
+	return f.jobThrough(job.Checking, job.Reviewing)
+}
+
+// publishingJob is a job that has passed its checks and its reviews.
+func (f *fixture) publishingJob() *job.Handle {
+	f.t.Helper()
+	return f.jobThrough(job.Checking, job.Reviewing, job.Publishing)
+}
+
+// jobThrough is a job that has been through these stages. Getting it there
+// takes many git commands, so if the base branch is as it was in the template,
+// it is copied. This test's fake bob gets no calls for it.
+func (f *fixture) jobThrough(stages ...job.Stage) *job.Handle {
+	f.t.Helper()
+	get := func() *job.Handle {
+		h := f.building(specText("T"))
+		f.steps(h, stages...)
+		return h
+	}
+	if f.moved {
+		return get()
+	}
+	const here = "@JOB@"
+	dir, results := f.store.Dir(1), "rounds/1/checks/checks.json"
+	kept := filepath.Join(template.dir, "job-"+string(stages[len(stages)-1]))
+	if !exists(kept) {
+		script, state := os.Getenv("FAKEBIN_SCRIPT"), os.Getenv("FAKEBIN_STATE")
+		f.bobs(works, nil)
+		h := get()
+		f.t.Setenv("FAKEBIN_SCRIPT", script)
+		f.t.Setenv("FAKEBIN_STATE", state)
+		f.set(h, func(j *job.Job) { j.BuilderTask, j.BuilderCost = "", 0 })
+		h.Release()
+		if err := os.CopyFS(kept, os.DirFS(dir)); err != nil {
+			f.t.Fatal(err)
+		}
+		writeFile(f.t, filepath.Join(kept, results), strings.ReplaceAll(readFile(f.t, filepath.Join(kept, results)), dir, here))
+		if err := os.Remove(filepath.Join(kept, "job.lock")); err != nil {
+			f.t.Fatal(err)
+		}
+		return f.acquire(1)
+	}
+	f.add("retry downloads")
+	if err := os.Remove(filepath.Join(dir, "job.json")); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.CopyFS(dir, os.DirFS(kept)); err != nil {
+		f.t.Fatal(err)
+	}
+	writeFile(f.t, filepath.Join(dir, results), strings.ReplaceAll(readFile(f.t, filepath.Join(dir, results)), here, dir))
+	return f.acquire(1)
+}
+
+// approved adds a job that is approved, for a run to take.
+func (f *fixture) approved() job.Job {
+	f.t.Helper()
+	h := f.building(specText("T"))
+	defer h.Release()
+	h.Job.Stage = job.Approved
+	if err := h.Save(); err != nil {
+		f.t.Fatal(err)
+	}
+	return h.Job
+}
+
+// published fails the test unless the job has one PR, for a commit that
+// passed its checks and reviews and was pushed once.
+func (f *fixture) published(id int) {
+	f.t.Helper()
+	j := f.job(id)
+	if j.Stage != job.PROpen || j.PRURL != prURL(id) {
+		f.t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	head := git(f.t, f.origin, "rev-parse", j.Branch)
+	if j.CheckedHead != head || j.ReviewedHead != head || j.PushedHead != head || j.PushingHead != "" {
+		f.t.Errorf("%s was pushed, job = %+v", head, j)
+	}
+	if git(f.t, f.path(id, "verify"), "rev-parse", "HEAD") != head {
+		f.t.Error("that is not what was verified")
+	}
+	seen := map[string]bool{}
+	for _, commit := range f.pushes() {
+		if seen[commit] {
+			f.t.Errorf("%s was pushed twice", commit)
+		}
+		seen[commit] = true
+	}
+	n := 0
+	for _, c := range fakebin.GHCalls(f.t) {
+		if slices.Contains(c.Args, "create") && slices.Contains(c.Args, j.Branch) {
+			n++
+		}
+	}
+	if n != 1 {
+		f.t.Errorf("%d PRs, want 1", n)
+	}
+}
+
+// hook makes a script a hook of the owner's repo, or of the origin.
+func (f *fixture) hook(path, script string) {
+	f.t.Helper()
+	writeFile(f.t, path, "#!/bin/sh\n"+script)
+	if err := os.Chmod(path, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// set edits the job of a handle, as it was saved.
+func (f *fixture) set(h *job.Handle, edit func(j *job.Job)) {
+	f.t.Helper()
+	h.Job = f.job(h.Job.ID)
+	edit(&h.Job)
+	if err := h.Save(); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func sh(t *testing.T, dir, script string) {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, out)
+	}
+}
+
+func hashOf(specMD string) string { return spec.Hash([]byte(specMD)) }

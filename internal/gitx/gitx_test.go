@@ -392,6 +392,28 @@ func TestCloneStartsNoMaintenance(t *testing.T) {
 	}
 }
 
+// With the owner's setting, the builder's git would start a daemon that runs
+// on after the builder.
+func TestCloneStartsNoFileSystemMonitor(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.root, "config", "--global", "core.fsmonitor", "true")
+	t.Cleanup(func() {
+		for _, dir := range []string{"clone", "owner"} {
+			cmd := exec.Command("git", "fsmonitor--daemon", "stop")
+			cmd.Dir = filepath.Join(f.root, dir)
+			cmd.Run()
+		}
+	})
+	c := f.clone()
+	git(t, c.Dir, "status")
+	if got := git(t, c.Dir, "config", "core.fsmonitor"); got != "false" {
+		t.Errorf("core.fsmonitor is %s", got)
+	}
+	if _, err := os.Lstat(filepath.Join(c.Dir, ".git", "fsmonitor--daemon.ipc")); err == nil {
+		t.Error("git has started its daemon")
+	}
+}
+
 // Links in the owner's template, as a dotfile manager makes them, would lead
 // the builder to the owner's files.
 func TestCloneWithoutOwnersTemplate(t *testing.T) {
@@ -940,6 +962,85 @@ func TestPushAfterKilledPush(t *testing.T) {
 				t.Error("the worktree is still there")
 			}
 		})
+	}
+}
+
+func TestPushAfterHookThatLeavesReadOnlyDirectories(t *testing.T) {
+	f := newFixture(t)
+	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "pre-push"), "mkdir -p cache/x && touch cache/x/y && chmod 500 cache/x cache\n")
+	c := f.clone()
+	trees := git(t, f.owner.Dir, "worktree", "list")
+	for range 2 {
+		commit(t, c.Dir, "a.txt", "a\n"+git(t, c.Dir, "rev-parse", "HEAD"))
+		if err := f.push(c); err != nil {
+			t.Fatal(err)
+		}
+		if after := git(t, f.owner.Dir, "worktree", "list"); after != trees {
+			t.Errorf("worktrees before:\n%s\nafter:\n%s", trees, after)
+		}
+		if left, _ := filepath.Glob(c.Dir + pushSuffix + "*"); len(left) != 0 {
+			t.Errorf("left behind: %v", left)
+		}
+	}
+}
+
+// Files that nobody can remove are out of the way of later pushes.
+func TestPushAfterHookThatLeavesUnremovableFiles(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("needs chflags")
+	}
+	f := newFixture(t)
+	t.Cleanup(func() { exec.Command("chflags", "-R", "nouchg", f.root).Run() })
+	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "pre-push"), "mkdir cache && touch cache/y && chflags uchg cache/y\n")
+	c := f.clone()
+	trees := git(t, f.owner.Dir, "worktree", "list")
+	for range 2 {
+		commit(t, c.Dir, "a.txt", "a\n"+git(t, c.Dir, "rev-parse", "HEAD"))
+		if err := f.push(c); err != nil {
+			t.Fatal(err)
+		}
+		if after := git(t, f.owner.Dir, "worktree", "list"); after != trees {
+			t.Errorf("worktrees before:\n%s\nafter:\n%s", trees, after)
+		}
+	}
+}
+
+// A hook for checkouts may take long, as when it installs dependencies.
+func TestPushRunsNoCheckoutHook(t *testing.T) {
+	for name, hooks := range map[string]string{"default": ".git/hooks", "relative hooksPath": "tools/hooks"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if name != "default" {
+				git(t, f.owner.Dir, "config", "core.hooksPath", hooks)
+			}
+			ran := filepath.Join(f.root, "ran")
+			writeScript(t, filepath.Join(f.owner.Dir, hooks, "post-checkout"), "echo checkout >>'"+ran+"'\n")
+			writeScript(t, filepath.Join(f.owner.Dir, hooks, "pre-push"), "echo push >>'"+ran+"'\n")
+			c := f.clone()
+			commit(t, c.Dir, "a.txt", "a\n")
+			if err := f.push(c); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, ran); got != "push\n" {
+				t.Errorf("ran %q", got)
+			}
+		})
+	}
+}
+
+func TestHas(t *testing.T) {
+	f := newFixture(t)
+	head := git(t, f.owner.Dir, "rev-parse", "HEAD")
+	for commit, want := range map[string]bool{head: true, strings.Repeat("0", len(head)-1) + "1": false} {
+		if got, err := f.owner.Has(t.Context(), commit); got != want || err != nil {
+			t.Errorf("%s: %v, %v", commit, got, err)
+		}
+	}
+	if _, err := f.owner.Has(t.Context(), "HEAD"); err == nil {
+		t.Error("HEAD is not a hash")
+	}
+	if _, err := (Owner{Dir: t.TempDir()}).Has(t.Context(), head); err == nil {
+		t.Error("that is not a repository")
 	}
 }
 

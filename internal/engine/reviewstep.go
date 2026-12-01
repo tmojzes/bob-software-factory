@@ -1,0 +1,474 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/tmojzes/bob-software-factory/internal/bob"
+	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/prompt"
+	"github.com/tmojzes/bob-software-factory/internal/review"
+	"github.com/tmojzes/bob-software-factory/internal/spec"
+)
+
+// reviewAttempts is how often a reviewer may be asked: once and one retry.
+const reviewAttempts = 2
+
+// What the review step makes beside the verify directory, to replace it.
+const (
+	newSuffix = ".new"
+	oldSuffix = ".old"
+)
+
+var (
+	// errBadVerdict means a reviewer's final message has no verdict.
+	errBadVerdict = errors.New("the review has no usable verdict")
+	// errNoCheckout means the verify directory is gone. Only the check step
+	// makes another, since it is what merges the commit.
+	errNoCheckout = errors.New("the checkout of the checked commit is gone")
+)
+
+// reviewing is one reviewer's part of the review step.
+type reviewing struct {
+	review.Reviewer
+	// message is the review, once there is one with a verdict.
+	message string
+	// fresh means that the message is from this step.
+	fresh bool
+	// err is why there is none, if the reviewer has been asked.
+	err error
+}
+
+// retriable tells whether the reviewer, having failed, may be asked again.
+func (r *reviewing) retriable() bool {
+	return errors.Is(r.err, errBadVerdict) || errors.Is(r.err, bob.ErrFailed)
+}
+
+// problem is what was wrong with the reviewer's last verdict.
+func (r *reviewing) problem() string {
+	if errors.Is(r.err, errBadVerdict) {
+		return r.err.Error()
+	}
+	return ""
+}
+
+// answered takes in how Bob ended.
+func (r *reviewing) answered(res bob.Result, err error) {
+	if err == nil {
+		if _, err = review.ParseVerdict(res.Final); err != nil {
+			err = fmt.Errorf("%w: %w", errBadVerdict, err)
+		}
+	}
+	if r.err = err; err == nil {
+		r.message, r.fresh = res.Final, true
+	}
+}
+
+// reviewStep has the reviewers judge the commit that passed the checks. It
+// may be repeated at any point: it makes the checkout that they read anew, and
+// keeps only reviews of the same commit, for the same spec, by the same
+// instructions.
+func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
+	j := &h.Job
+	if err := e.killLeftovers(j.ID); err != nil {
+		return halt(ctx, h, err)
+	}
+	specMD, _, err := e.approvedSpec(*j)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	if j.CheckedHead == "" || j.CheckedBase == "" {
+		return e.recheck(h, "no commit has passed the checks")
+	}
+	j.ReviewedHead = ""
+	if err := h.Save(); err != nil {
+		return halt(ctx, h, err)
+	}
+	// Left by an attempt that was interrupted after it had failed the round.
+	if err := removeFile(e.findingsPath(*j)); err != nil {
+		return halt(ctx, h, err)
+	}
+	repo, err := e.renewCheckout(ctx, *j)
+	switch {
+	case err == nil:
+	case errors.Is(err, errNoCheckout):
+		return e.recheck(h, err.Error())
+	case ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout):
+		return e.stick(h, "the checked commit cannot be taken from the repository that the checks ran in: "+err.Error(), job.Checking)
+	default:
+		return e.giveUpAt(ctx, h, err, job.Reviewing)
+	}
+	reviewers, err := e.reviewers(ctx, *j, cfg.Base)
+	if err != nil {
+		// The base branch may not have any more what it had when the commit
+		// was checked.
+		if base, baseErr := repo.FetchBase(ctx, e.Owner, cfg.Base); baseErr == nil && base != j.CheckedBase {
+			return e.recheck(h, "the base branch has moved: "+err.Error())
+		}
+		return halt(ctx, h, err)
+	}
+	e.say("job %d: reviewing, round %d", j.ID, j.Round)
+	if err := e.askAll(ctx, h, cfg, repo, specMD, reviewers); err != nil {
+		return halt(ctx, h, err)
+	}
+	return e.concludeReview(ctx, h, repo, reviewers)
+}
+
+// concludeReview moves the job on to where the reviews send it.
+func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.Checkout, reviewers []*reviewing) error {
+	changed, err := changedSince(ctx, repo, h.Job.CheckedHead)
+	if err != nil {
+		return halt(ctx, h, errors.Join(notTheirs(reviewers), err))
+	}
+	if changed == "" {
+		// Not before it is known that this is what the reviewers have read.
+		if err := e.saveReviews(h.Job, reviewers); err != nil {
+			return halt(ctx, h, errors.Join(notTheirs(reviewers), err))
+		}
+	}
+	if err := notTheirs(reviewers); err != nil || ctx.Err() != nil {
+		return halt(ctx, h, err)
+	}
+	if changed != "" {
+		return e.stick(h, "what the reviewers read was changed while they did, so their reviews do not count:\n\n"+changed, job.Reviewing)
+	}
+	messages := map[string]string{}
+	passed := true
+	var failed []error
+	for _, r := range reviewers {
+		if r.err != nil {
+			failed = append(failed, fmt.Errorf("reviewer %s: %w", r.Name, r.err))
+			continue
+		}
+		verdict, err := review.ParseVerdict(r.message)
+		if err != nil {
+			return halt(ctx, h, err)
+		}
+		messages[r.Name] = r.message
+		passed = passed && verdict == review.Pass
+	}
+	switch {
+	case len(failed) > 0:
+		return e.giveUpAt(ctx, h, errors.Join(failed...), job.Reviewing)
+	case !passed:
+		return e.failRound(h, review.Findings(messages))
+	case len(messages) == 0:
+		return halt(ctx, h, errors.New("there are no reviewers"))
+	}
+	h.Job.ReviewedHead, h.Job.Stage = h.Job.CheckedHead, job.Publishing
+	if err := h.Save(); err != nil {
+		return halt(ctx, h, err)
+	}
+	e.say("job %d: the reviewers have passed it", h.Job.ID)
+	return nil
+}
+
+// notTheirs is the error that is not the job's own fault, if a reviewer has
+// one. Bob's being unavailable comes first, since it ends the others.
+func notTheirs(reviewers []*reviewing) error {
+	var found error
+	for _, r := range reviewers {
+		if r.err == nil || isOwnFault(r.err) {
+			continue
+		}
+		if errors.Is(r.err, bob.ErrUnavailable) {
+			return fmt.Errorf("reviewer %s: %w", r.Name, r.err)
+		}
+		if found == nil {
+			found = fmt.Errorf("reviewer %s: %w", r.Name, r.err)
+		}
+	}
+	return found
+}
+
+// recheck sends the job back to its checks, which uses no round.
+func (e *Engine) recheck(h *job.Handle, why string) error {
+	forgetResults(&h.Job)
+	h.Job.Stage = job.Checking
+	if err := h.Save(); err != nil {
+		return fmt.Errorf("job %d: %w", h.Job.ID, err)
+	}
+	e.say("job %d: back to the checks: %s", h.Job.ID, why)
+	return nil
+}
+
+// renewCheckout replaces the verify directory by a checkout of nothing but
+// the commit that passed the checks. What the checks, or an interrupted
+// attempt, have left there is gone, and can have changed nothing about the
+// commit, which is fetched by its hash.
+func (e *Engine) renewCheckout(ctx context.Context, j job.Job) (*gitx.Checkout, error) {
+	dir := e.path(j.ID, verifyDir)
+	for _, left := range []string{dir + newSuffix, dir + oldSuffix} {
+		if err := gitx.RemoveTree(left); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil, errNoCheckout
+	} else if err != nil {
+		return nil, err
+	}
+	repo, err := e.Owner.NewCheckout(ctx, dir+newSuffix)
+	if err != nil {
+		return nil, err
+	}
+	if err := repo.FetchFrom(ctx, &gitx.Checkout{Dir: dir}, j.CheckedHead); err != nil {
+		return nil, err
+	}
+	if err := repo.Start(ctx, j.Branch, j.CheckedHead); err != nil {
+		return nil, err
+	}
+	// A crash in between means that the checks are repeated.
+	if err := os.Rename(dir, dir+oldSuffix); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(dir+newSuffix, dir); err != nil {
+		return nil, err
+	}
+	return &gitx.Checkout{Dir: dir}, gitx.RemoveTree(dir + oldSuffix)
+}
+
+// changedSince tells how a checkout, which something ran in, differs from a
+// fresh one of head. It is "" if it does not.
+func changedSince(ctx context.Context, repo *gitx.Checkout, head string) (string, error) {
+	after, err := repo.After(ctx)
+	if errors.Is(err, gitx.ErrCheckout) {
+		return err.Error() + "\n", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if after.Head != head {
+		return fmt.Sprintf("The checkout is at %s instead of %s.\n", after.Head, head), nil
+	}
+	dirty, err := repo.Dirty(ctx)
+	if err != nil || dirty == "" {
+		return "", err
+	}
+	return lines(strings.Split(dirty, "\n")), nil
+}
+
+// reviewers are those that the config names on the commit of the base branch
+// that the job was checked with, with the reviews they have made already.
+func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*reviewing, error) {
+	cfg, err := e.configAt(ctx, j.CheckedBase, branch)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := review.Load(ctx, e.Owner, branch, cfg.Reviewers)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*reviewing, len(loaded))
+	for i, r := range loaded {
+		out[i] = &reviewing{Reviewer: r}
+		saved, err := e.readReview(j, r.Name)
+		if err != nil {
+			return nil, err
+		}
+		if saved.reviewOf == whatReviewed(j, r) {
+			if _, err := review.ParseVerdict(saved.Message); err == nil {
+				out[i].message = saved.Message
+			}
+		}
+	}
+	return out, nil
+}
+
+// askAll asks the reviewers that have no review yet, and once more those
+// whose verdict cannot be used and those for whom Bob failed. How it went is
+// in the reviewers: an error means that it could not be recorded.
+func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, specMD string, reviewers []*reviewing) error {
+	diff, err := repo.Diff(ctx, h.Job.CheckedBase)
+	if err != nil {
+		return err
+	}
+	outcomes, err := e.outcomes(h.Job)
+	if err != nil {
+		return err
+	}
+	report := check.Report(outcomes)
+	for attempt := range reviewAttempts {
+		var asked []*reviewing
+		var prompts []string
+		for _, r := range reviewers {
+			if attempt == 0 && r.message == "" || attempt > 0 && r.retriable() {
+				asked = append(asked, r)
+				prompts = append(prompts, prompt.Review(r.Reviewer, specMD, diff, report, r.problem()))
+			}
+		}
+		if len(asked) == 0 {
+			break
+		}
+		if attempt > 0 {
+			e.say("job %d: asking again: %s", h.Job.ID, names(asked))
+		}
+		if err := e.ask(ctx, h, cfg, repo, asked, prompts); err != nil {
+			return err
+		}
+		if ctx.Err() != nil || notTheirs(reviewers) != nil {
+			break
+		}
+	}
+	return nil
+}
+
+func names(reviewers []*reviewing) string {
+	list := make([]string, len(reviewers))
+	for i, r := range reviewers {
+		list[i] = r.Name
+	}
+	return strings.Join(list, ", ")
+}
+
+// ask runs Bob for all these reviewers at once, each with an equal share of
+// what is left to spend. It waits for all of them, and records what each one
+// cost and said. One that fails does not stop the others, unless that is
+// because Bob is unavailable.
+func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, asked []*reviewing, prompts []string) error {
+	common, err := withinLimits(h.Job, bob.Request{Dir: repo.Dir, ReadOnly: true}, cfg.Limits, len(asked))
+	if err != nil {
+		for _, r := range asked {
+			r.err = withFirst(err, r.err)
+		}
+		return nil
+	}
+	requests := make([]bob.Request, len(asked))
+	for i, r := range asked {
+		if r.err == nil {
+			// Left by an interrupted attempt. A retry adds to the log.
+			for _, ext := range []string{".jsonl", ".jsonl.stderr", ".md"} {
+				if err := removeFile(e.reviewPath(h.Job, r.Name, ext)); err != nil {
+					return err
+				}
+			}
+		}
+		requests[i] = common
+		requests[i].Prompt = prompts[i]
+		requests[i].LogPath = e.reviewPath(h.Job, r.Name, ".jsonl")
+		requests[i].PIDFile = e.path(h.Job.ID, "review-"+r.Name+pidSuffix)
+	}
+
+	type answer struct {
+		r   *reviewing
+		res bob.Result
+		err error
+	}
+	answers := make(chan answer, len(asked))
+	group, groupCtx := errgroup.WithContext(ctx)
+	for i, r := range asked {
+		group.Go(func() error {
+			res, err := e.callBob(groupCtx, requests[i])
+			answers <- answer{r, res, err}
+			if errors.Is(err, bob.ErrUnavailable) {
+				return err // which ends the others
+			}
+			return nil
+		})
+	}
+	var unsaved error
+	for range asked {
+		a := <-answers
+		unsaved = errors.Join(unsaved, addCost(h, a.res.Cost))
+		if a.res.TaskID != "" || a.err == nil {
+			unsaved = errors.Join(unsaved, writeAtomic(e.reviewPath(h.Job, a.r.Name, ".md"), a.res.Final))
+		}
+		a.r.answered(a.res, a.err)
+	}
+	group.Wait() // its error is that of a reviewer
+	if unsaved != nil {
+		return errors.Join(unsaved, notTheirs(asked))
+	}
+	return nil
+}
+
+// withFirst adds to err what went wrong before, as text.
+func withFirst(err, first error) error {
+	if first == nil {
+		return err
+	}
+	return fmt.Errorf("%w (after %v)", err, first)
+}
+
+// savedReview is a review and what it is of.
+type savedReview struct {
+	reviewOf
+	Message string
+}
+
+// reviewOf is what a review is of. For anything else, it does not count.
+type reviewOf struct {
+	Head, Base, SpecHash string
+	// Instructions is the hash of what the reviewer was told to look for.
+	Instructions string
+}
+
+// whatReviewed is what a review by r has to be of to count for the job.
+func whatReviewed(j job.Job, r review.Reviewer) reviewOf {
+	return reviewOf{Head: j.CheckedHead, Base: j.CheckedBase, SpecHash: j.SpecHash, Instructions: spec.Hash([]byte(r.Instructions))}
+}
+
+// reviewPath is a file of a reviewer in the job's round.
+func (e *Engine) reviewPath(j job.Job, name, ext string) string {
+	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), "review-"+name+ext)
+}
+
+// readReview returns a saved review of the job's round, if there is one that
+// can be read.
+func (e *Engine) readReview(j job.Job, name string) (savedReview, error) {
+	var saved savedReview
+	path := e.reviewPath(j, name, ".json")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return saved, nil
+	}
+	if err != nil {
+		return saved, err
+	}
+	if json.Unmarshal(data, &saved) != nil {
+		return savedReview{}, nil
+	}
+	return saved, nil
+}
+
+// saveReviews saves the reviews that were made in this step.
+func (e *Engine) saveReviews(j job.Job, reviewers []*reviewing) error {
+	for _, r := range reviewers {
+		if !r.fresh {
+			continue
+		}
+		data, err := json.MarshalIndent(savedReview{whatReviewed(j, r.Reviewer), r.message}, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeAtomic(e.reviewPath(j, r.Name, ".json"), string(data)+"\n"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// outcomes are those of the checks of the job's round.
+func (e *Engine) outcomes(j job.Job) ([]check.Outcome, error) {
+	path := filepath.Join(e.Store.RoundDir(j.ID, j.Round), checksDir, "checks.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var outcomes []check.Outcome
+	if err := json.Unmarshal(data, &outcomes); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return outcomes, nil
+}

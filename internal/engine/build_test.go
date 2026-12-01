@@ -392,6 +392,59 @@ func TestInterruptedBuildIsRepeated(t *testing.T) {
 	contains(t, fakebin.Calls(t)[1].Prompt, "Earlier work may exist", "the owner's note", specText("T"))
 }
 
+// bobFunc is a Bob that only the test knows.
+type bobFunc func(context.Context, bob.Request) (bob.Result, error)
+
+func (f bobFunc) Run(ctx context.Context, r bob.Request) (bob.Result, error) { return f(ctx, r) }
+
+// A factory may be killed more than once.
+func TestInterruptedBeforeBobStarts(t *testing.T) {
+	f := newFixture(t)
+	f.builder(fakebin.Response{Sh: work + " && touch ../started", Sleep: time.Minute}, fakebin.Response{Sh: work})
+	h := f.building(specText("T"))
+	if err := f.engine.buildStep(cancelWhen(t, f.path(1, "started")), h, f.config()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	real := f.engine.Bob
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		f.engine.Bob = bobFunc(func(ctx context.Context, r bob.Request) (bob.Result, error) {
+			cancel()
+			return bob.Result{}, ctx.Err()
+		})
+		h.Job = f.job(1)
+		if err := f.engine.buildStep(ctx, h, f.config()); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+		if exists(f.path(1, "rounds/1/build.jsonl")) {
+			t.Fatal("the log is still there, so this test proves nothing")
+		}
+	}
+	f.engine.Bob = real
+	f.steps(h, job.Checking)
+	contains(t, fakebin.Calls(t)[1].Prompt, "Earlier work may exist")
+}
+
+// The marker is saved before what else tells of an earlier run is removed.
+func TestBuilderMarkerIsSavedFirst(t *testing.T) {
+	f := newFixture(t)
+	f.builder()
+	h := f.building(specText("T"))
+	h.Job.Round = 1
+	writeFile(t, f.path(1, "rounds/1/build.jsonl"), "x")
+	// As if it had been killed while it removed files.
+	writeFile(t, f.path(1, "rounds/1/build.md/x"), "x")
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.step(h); err == nil {
+		t.Fatal("no error")
+	}
+	if j := f.job(1); !j.BuilderBegun {
+		t.Errorf("job = %+v", j)
+	}
+}
+
 func TestOwnFaults(t *testing.T) {
 	for _, err := range []error{
 		fmt.Errorf("%w: %w", gitx.ErrClone, proc.ErrTimeout),

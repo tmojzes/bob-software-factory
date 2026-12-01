@@ -134,6 +134,24 @@ func (v *Checkout) FetchPushed(ctx context.Context, o Owner, commit string) erro
 	return r.fetch(ctx, dir, commit, pushedRef)
 }
 
+// FetchFrom fetches a commit, with its history, from another checkout, which
+// something may have run in. If that fails, it is the other checkout's doing,
+// so the error is ErrCheckout.
+func (v *Checkout) FetchFrom(ctx context.Context, from *Checkout, commit string) error {
+	if err := checkCommit(commit); err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(from.Dir)
+	if err != nil {
+		return err
+	}
+	r := v.repo()
+	r.settings = slices.Concat(trusted, anyCommit)
+	r.env = fromClone
+	r.fault, r.hangs = ErrCheckout, ErrCheckout
+	return r.fetch(ctx, filepath.Join(dir, ".git"), commit, jobRef)
+}
+
 // Ahead counts the commits that commit has and base does not.
 func (v *Checkout) Ahead(ctx context.Context, base, commit string) (int, error) {
 	if err := errors.Join(checkCommit(base), checkCommit(commit)); err != nil {

@@ -44,8 +44,11 @@ type Job struct {
 	// it has cost so far, over all its runs.
 	BuilderTask string
 	BuilderCost float64
-	Branch      string
-	Head        string
+	// BuilderBegun means the builder has been started before, so there may be
+	// work of the job already.
+	BuilderBegun bool
+	Branch       string
+	Head         string
 	// CheckedHead is the commit that passed the checks, and CheckedBase the
 	// commit of the base branch that is merged into it.
 	CheckedHead string
@@ -53,11 +56,20 @@ type Job struct {
 	// PushedHead is the commit that was last pushed. Later ones descend from
 	// it, because nothing is ever force-pushed.
 	PushedHead string
+	// PushingHead is a commit whose push was begun. It may have arrived even
+	// if it is not PushedHead.
+	PushingHead string
+	// BaseReturns is how often, since it was last published, the job went back
+	// from publishing to its checks because the base branch had moved.
+	BaseReturns int
 	// ReviewedHead is the Head the reviewers last approved.
 	ReviewedHead string
 	PRURL        string
 	PROutdated   bool
 	StuckReason  string
+	// BobFailed means the job is stuck because Bob failed, which may have
+	// nothing to do with the job.
+	BobFailed    bool
 	RejectReason string
 	Notes        []string
 	Created      time.Time

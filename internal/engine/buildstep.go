@@ -124,18 +124,19 @@ func (e *Engine) startRound(h *job.Handle) (findings string, begun bool, err err
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", false, err
 	}
-	// Every run of the builder starts by making its log.
+	// Every run of the builder starts by making its log. What that tells is
+	// saved before the log is removed.
 	_, err = os.Lstat(filepath.Join(dir, buildLog))
-	begun = err == nil || j.Round > 1
+	begun = err == nil || j.Round > 1 || j.BuilderBegun
+	j.Stage, j.BuilderBegun = job.Building, begun
+	forgetResults(j)
+	if err := h.Save(); err != nil {
+		return "", false, err
+	}
 	for _, name := range []string{buildLog, buildLog + ".stderr", buildMessage} {
 		if err := removeFile(filepath.Join(dir, name)); err != nil {
 			return "", false, err
 		}
-	}
-	j.Stage = job.Building
-	forgetResults(j)
-	if err := h.Save(); err != nil {
-		return "", false, err
 	}
 	data, err := os.ReadFile(filepath.Join(e.Store.RoundDir(j.ID, j.Round-1), findingsFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -249,8 +250,13 @@ func forgetResults(j *job.Job) {
 // giveUp ends a step that failed: the job is stuck if that is its own fault,
 // and can continue with the builder.
 func (e *Engine) giveUp(ctx context.Context, h *job.Handle, err error) error {
+	return e.giveUpAt(ctx, h, err, job.Building)
+}
+
+// giveUpAt is giveUp for a job that can continue at stage next.
+func (e *Engine) giveUpAt(ctx context.Context, h *job.Handle, err error, next job.Stage) error {
 	if ctx.Err() == nil && isOwnFault(err) {
-		return e.stick(h, err.Error(), job.Building)
+		return e.stickFor(h, err.Error(), next, bobFailed(err))
 	}
 	return halt(ctx, h, err)
 }

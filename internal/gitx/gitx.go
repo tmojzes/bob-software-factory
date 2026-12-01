@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -307,6 +308,9 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 		return nil, err
 	}
 	for _, setting := range [][2]string{
+		// The owner's setting would have the builder's git start a daemon that
+		// runs on after the builder.
+		{"core.fsmonitor", "false"},
 		// A commit of the builder would start maintenance, which runs on in
 		// the background after the builder, when stale locks are removed.
 		{"gc.auto", "0"},
@@ -327,9 +331,9 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 
 // Push pushes a commit, given by its full hash, from the repository at from
 // to a branch of origin. It never forces: a remote branch that is not an
-// ancestor makes it fail. The owner's hooks run, but in a temporary worktree:
-// they see the job's files, and cannot see or change what the owner is
-// working on.
+// ancestor makes it fail. The owner's hooks for a push run, but in a temporary
+// worktree: they see the job's files, and cannot see or change what the owner
+// is working on.
 func (o Owner) Push(ctx context.Context, from, commit, branch string) (err error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return err
@@ -365,13 +369,30 @@ func (o Owner) Push(ctx context.Context, from, commit, branch string) (err error
 		err = errors.Join(err, o.removeWorktree(context.WithoutCancel(ctx), push.dir))
 	}()
 	add := o.repo()
-	add.hooks = push.hooks
+	// A hook for checkouts may take longer than adding a worktree may.
+	add.hooks = os.DevNull
 	if _, err := add.output(ctx, "worktree", "add", "--quiet", "--detach", push.dir, commit); err != nil {
 		return err
 	}
 	_, err = push.output(ctx, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no",
 		"origin", commit+":refs/heads/"+branch)
 	return err
+}
+
+// Has tells whether the owner's repo has a commit, given by its full hash.
+// Push puts it there before it contacts origin.
+func (o Owner) Has(ctx context.Context, commit string) (bool, error) {
+	if err := checkCommit(commit); err != nil {
+		return false, err
+	}
+	res, err := o.repo().run(ctx, "cat-file", "-e", commit)
+	if err != nil {
+		return false, err
+	}
+	if res.ExitCode > 1 || res.ExitCode < 0 {
+		return false, o.repo().failure(res, "cat-file")
+	}
+	return res.ExitCode == 0, nil
 }
 
 // relativeHooks is the absolute form of a relative core.hooksPath, or "".
@@ -400,8 +421,11 @@ func (o Owner) relativeHooks(ctx context.Context) (string, error) {
 // not git worktree prune, which would also forget worktrees of the owner
 // whose directories are only away.
 func (o Owner) removeWorktree(ctx context.Context, path string) error {
-	if err := os.RemoveAll(path); err != nil {
-		return err
+	if err := RemoveTree(path); err != nil {
+		// Git does not forget a worktree that it finds damaged.
+		if err := setAside(path); err != nil {
+			return err
+		}
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
@@ -418,6 +442,31 @@ func (o Owner) removeWorktree(ctx context.Context, path string) error {
 	// The second force is for a locked one, as it is while being added.
 	_, err = o.repo().output(ctx, "worktree", "remove", "--force", "--force", path)
 	return err
+}
+
+// setAside moves what cannot be removed out of the way, and leaves it there.
+func setAside(path string) error {
+	dir, err := os.MkdirTemp(filepath.Dir(path), filepath.Base(path)+".left-")
+	if err != nil {
+		return err
+	}
+	return os.Rename(path, filepath.Join(dir, filepath.Base(path)))
+}
+
+// RemoveTree removes a directory, also one with directories in it that
+// something has made read-only.
+func RemoveTree(dir string) error {
+	err := os.RemoveAll(dir)
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() {
+			os.Chmod(path, 0o700)
+		}
+		return nil // RemoveAll tells what is wrong
+	})
+	return os.RemoveAll(dir)
 }
 
 // maxHead is how large a HEAD may be.
@@ -625,6 +674,9 @@ func (r repo) fetch(ctx context.Context, from, src, dst string) error {
 // checkBranch refuses names that git could take for an option or for
 // something other than one branch.
 func checkBranch(ctx context.Context, name string) error {
+	if _, ok := validBranches.Load(name); ok {
+		return nil
+	}
 	invalid := fmt.Errorf("invalid branch name %q", name)
 	if strings.HasPrefix(name, "-") {
 		return invalid
@@ -636,8 +688,13 @@ func checkBranch(ctx context.Context, name string) error {
 	if res.ExitCode != 0 {
 		return invalid
 	}
+	validBranches.Store(name, true)
 	return nil
 }
+
+// validBranches are the names that git has accepted: there are few, and each
+// is used many times.
+var validBranches sync.Map
 
 var fullHash = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 

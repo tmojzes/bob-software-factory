@@ -100,7 +100,11 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if err := e.Owner.Fetch(ctx, cfg.Base); err != nil {
 		return verdict{}, err
 	}
-	repo, base, err := e.freshCheckout(ctx, *j, cfg.Base)
+	pushed, err := e.pushed(ctx, *j)
+	if err != nil {
+		return verdict{}, err
+	}
+	repo, base, err := e.freshCheckout(ctx, *j, cfg.Base, pushed)
 	if err != nil {
 		return verdict{}, err
 	}
@@ -125,7 +129,7 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 		return failed(uncommitted(dirty))
 	}
 
-	into := sources(*j, cfg.Base, base)
+	into := sources(pushed, cfg.Base, base)
 	findings, err := mergeAll(ctx, repo, *j, into)
 	if err != nil || findings != "" {
 		return verdict{findings: findings}, err
@@ -136,11 +140,25 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	return e.inspect(ctx, j, repo, into, base, cfg.Base, approved)
 }
 
+// pushed is the commit that may be on the job's branch of origin, or "". Later
+// ones have to descend from it. A push that was interrupted may have arrived,
+// unless it did not even get the commit to the owner's repo.
+func (e *Engine) pushed(ctx context.Context, j job.Job) (string, error) {
+	if j.PushingHead == "" {
+		return j.PushedHead, nil
+	}
+	begun, err := e.Owner.Has(ctx, j.PushingHead)
+	if err != nil || !begun {
+		return j.PushedHead, err
+	}
+	return j.PushingHead, nil
+}
+
 // freshCheckout makes the repository to verify the job in, with the owner's
 // origin/<branch>, which is the commit base, and what was pushed of the job.
-func (e *Engine) freshCheckout(ctx context.Context, j job.Job, branch string) (repo *gitx.Checkout, base string, err error) {
+func (e *Engine) freshCheckout(ctx context.Context, j job.Job, branch, pushed string) (repo *gitx.Checkout, base string, err error) {
 	dir := e.path(j.ID, verifyDir)
-	if err := removeTree(dir); err != nil {
+	if err := gitx.RemoveTree(dir); err != nil {
 		return nil, "", err
 	}
 	if repo, err = e.Owner.NewCheckout(ctx, dir); err != nil {
@@ -149,8 +167,8 @@ func (e *Engine) freshCheckout(ctx context.Context, j job.Job, branch string) (r
 	if base, err = repo.FetchBase(ctx, e.Owner, branch); err != nil {
 		return nil, "", err
 	}
-	if j.PushedHead != "" {
-		err = repo.FetchPushed(ctx, e.Owner, j.PushedHead)
+	if pushed != "" {
+		err = repo.FetchPushed(ctx, e.Owner, pushed)
 	}
 	return repo, base, err
 }
@@ -166,10 +184,10 @@ type source struct {
 
 // sources are what was pushed of the job before and the base branch, whose
 // commit is base.
-func sources(j job.Job, branch, base string) []source {
+func sources(pushed, branch, base string) []source {
 	into := []source{{base, "the base branch " + branch, "Merge branch '" + branch + "'", "refs/factory/base"}}
-	if j.PushedHead != "" {
-		into = slices.Insert(into, 0, source{j.PushedHead, "what was pushed before", "Merge what was pushed before", "refs/factory/pushed"})
+	if pushed != "" {
+		into = slices.Insert(into, 0, source{pushed, "what was pushed before", "Merge what was pushed before", "refs/factory/pushed"})
 	}
 	return into
 }
@@ -240,7 +258,7 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 
 	// Whatever is in the place of the results is not from this run.
 	dir := filepath.Join(e.Store.RoundDir(j.ID, j.Round), checksDir)
-	if err := removeTree(dir); err != nil {
+	if err := gitx.RemoveTree(dir); err != nil {
 		return verdict{}, err
 	}
 	outcomes, err := check.Run(ctx, repo.Dir, cfg.Checks, dir, e.path(j.ID, "checks"+pidSuffix), cfg.Limits.StepTimeout)
@@ -383,7 +401,8 @@ func nothingBuilt(branch string) string {
 func uncommitted(dirty []string) string {
 	return "The working tree is not clean. Commit or delete each of these, listed as by `git status --porcelain`. " +
 		"If `git status` does not list one, your index hides it: run `git update-index --really-refresh`, " +
-		"and `git add --renormalize .` if .gitattributes does not allow its line endings.\n\n" + lines(dirty)
+		"and `git add --renormalize .` if .gitattributes does not allow its line endings. " +
+		"This clone's own git settings and `.git/info` do not count: what is to be ignored belongs in a committed `.gitignore`.\n\n" + lines(dirty)
 }
 
 // toFetch is the command with which the builder gets a source from the

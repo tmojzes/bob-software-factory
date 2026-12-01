@@ -20,5 +20,10 @@ The diff of the change against its base:
 
 The diff is cut here: {{.Omitted}} more bytes are not shown. Do not judge the cut part from this prompt; read the changed files yourself.
 {{- end}}
+{{- if .Problem}}
+
+You have reviewed this change before, but your verdict could not be used. Review it again and get the first line right this time. What was wrong:
+{{fence .Problem}}
+{{- end}}
 
 Your final message must begin with a first line that is exactly `VERDICT: PASS` or `VERDICT: CHANGES`, with nothing before it. A message that does not begin that way is thrown away and you will be asked again. After that line, list your findings, each as `file:line` and the concrete failure.

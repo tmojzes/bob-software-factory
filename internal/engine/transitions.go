@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
@@ -79,7 +80,7 @@ func (e *Engine) Reject(ctx context.Context, id int, why string) error {
 		return fmt.Errorf("job %d is in stage %s, which has no spec to reject", id, h.Job.Stage)
 	}
 	// The spec step replaces the clone, and with it what has been built.
-	if h.Job.Head != "" || h.Job.BuilderTask != "" || h.Job.PRURL != "" {
+	if h.Job.Round > 0 || h.Job.Head != "" || h.Job.BuilderTask != "" || h.Job.PRURL != "" {
 		return fmt.Errorf("job %d has been built already: edit %s and use `factory approve %d`, or use `factory drop %d`",
 			id, e.path(id, specFile), id, id)
 	}
@@ -115,8 +116,8 @@ func (e *Engine) Drop(ctx context.Context, id int) error {
 	if err := h.Save(); err != nil {
 		return err
 	}
-	for _, dir := range []string{clone, e.path(id, verifyDir)} {
-		if err := removeTree(dir); err != nil {
+	for _, dir := range []string{clone, e.path(id, verifyDir), e.path(id, verifyDir+newSuffix), e.path(id, verifyDir+oldSuffix)} {
+		if err := gitx.RemoveTree(dir); err != nil {
 			return fmt.Errorf("job %d is dropped, but its clone is not removed: %w", id, err)
 		}
 	}

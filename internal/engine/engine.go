@@ -9,7 +9,8 @@
 // embedded repository. So the program takes only commits from the clone, and
 // merges the base branch, looks for protected paths and runs the checks in a
 // repository of its own, the job's verify directory, made afresh each time.
-// What is published is the commit that passed there.
+// What is published is the commit that passed there. The reviewers read a fresh
+// checkout of it, with nothing that the checks have left.
 //
 // Nor may anything in there make the program change files elsewhere. Once it
 // has made the clone, its own git writes nothing in it, and runs no command
@@ -136,7 +137,12 @@ func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
 	if err := e.Owner.Fetch(ctx, base); err != nil {
 		return config.Config{}, err
 	}
-	data, err = e.Owner.Show(ctx, base, config.Filename)
+	return e.fetchedConfig(ctx, base)
+}
+
+// fetchedConfig is the config on the base branch as it was last fetched.
+func (e *Engine) fetchedConfig(ctx context.Context, base string) (config.Config, error) {
+	data, err := e.Owner.Show(ctx, base, config.Filename)
 	return e.baseConfig(base, data, err)
 }
 
@@ -232,7 +238,7 @@ func isOwnFault(err error) bool {
 	if errors.Is(err, bob.ErrUnavailable) {
 		return false
 	}
-	for _, own := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, bob.ErrFailed, errBobTimeout, errBudget, errNoSpec, gitx.ErrClone} {
+	for _, own := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, bob.ErrFailed, errBobTimeout, errBudget, errNoSpec, errBadVerdict, gitx.ErrClone} {
 		if errors.Is(err, own) {
 			return true
 		}
@@ -243,16 +249,32 @@ func isOwnFault(err error) bool {
 // stick makes the job stuck: it tells the owner why and what to do about it
 // in stuck.md, then saves the stage. next is where rework continues.
 func (e *Engine) stick(h *job.Handle, reason string, next job.Stage) error {
+	return e.stickFor(h, reason, next, false)
+}
+
+// stickFor is stick for a job that, if bobFailed, is stuck because Bob failed.
+func (e *Engine) stickFor(h *job.Handle, reason string, next job.Stage, bobFailed bool) error {
 	if err := writeAtomic(e.path(h.Job.ID, stuckFile), e.stuckText(h.Job, reason, next)); err != nil {
 		return err
 	}
-	h.Job.Stage, h.Job.Next, h.Job.StuckReason = job.Stuck, next, reason
+	h.Job.Stage, h.Job.Next, h.Job.StuckReason, h.Job.BobFailed = job.Stuck, next, reason, bobFailed
 	if err := h.Save(); err != nil {
 		return err
 	}
 	first, _, _ := strings.Cut(reason, "\n")
 	e.say("job %d: stuck: %s", h.Job.ID, first)
 	return nil
+}
+
+// bobFailed tells whether a step failed only because Bob did, which may have
+// nothing to do with the job. If Bob worked in between, that is not so.
+func bobFailed(err error) bool {
+	for _, worked := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, errBobTimeout, errBadVerdict} {
+		if errors.Is(err, worked) {
+			return false
+		}
+	}
+	return errors.Is(err, bob.ErrFailed)
 }
 
 func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
@@ -339,22 +361,6 @@ func (e *Engine) killLeftovers(id int) error {
 		}
 	}
 	return nil
-}
-
-// removeTree removes a directory, also one with directories in it that a
-// check or a builder has made read-only.
-func removeTree(dir string) error {
-	err := os.RemoveAll(dir)
-	if !errors.Is(err, fs.ErrPermission) {
-		return err
-	}
-	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if d != nil && d.IsDir() {
-			os.Chmod(path, 0o700)
-		}
-		return nil // RemoveAll tells what is wrong
-	})
-	return os.RemoveAll(dir)
 }
 
 // writeAtomic replaces a file of a job, readable by the owner only. The

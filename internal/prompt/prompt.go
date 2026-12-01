@@ -90,13 +90,14 @@ func Rebuild(specMD, findings string, notes []string, resumed bool, protected []
 func lines(list []string) string { return strings.Join(list, "\n") }
 
 // Review asks reviewer r to judge a change. A diff beyond maxDiff bytes is cut
-// at a line, and the prompt says so.
-func Review(r review.Reviewer, specMD, diff, checkReport string) string {
+// at a line, and the prompt says so. problem is empty on a first attempt; it
+// says what was wrong with the verdict of the one before.
+func Review(r review.Reviewer, specMD, diff, checkReport, problem string) string {
 	kept := cutDiff(diff)
 	return render("review.tmpl", struct {
-		Name, Instructions, Spec, Report, Diff string
-		Omitted                                int
-	}{r.Name, r.Instructions, specMD, checkReport, kept, len(diff) - len(kept)})
+		Name, Instructions, Spec, Report, Diff, Problem string
+		Omitted                                         int
+	}{r.Name, r.Instructions, specMD, checkReport, kept, problem, len(diff) - len(kept)})
 }
 
 // cutDiff keeps at most maxDiff bytes of diff, ending at a line boundary. A

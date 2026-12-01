@@ -230,12 +230,13 @@ func TestRejectRefused(t *testing.T) {
 		"commits": func(j *job.Job) { j.Head = "abc" },
 		"task":    func(j *job.Job) { j.BuilderTask = "abc" },
 		"PR":      func(j *job.Job) { j.PRURL = "abc" },
+		"a round": func(j *job.Job) { j.Round = 1 },
 	} {
 		f.change(j.ID, edit)
 		if err := f.engine.Reject(t.Context(), j.ID, "why"); err == nil || !strings.Contains(err.Error(), "factory approve 1") {
 			t.Errorf("job with %s: err = %v", name, err)
 		}
-		f.change(j.ID, func(j *job.Job) { j.Head, j.BuilderTask, j.PRURL = "", "", "" })
+		f.change(j.ID, func(j *job.Job) { j.Head, j.BuilderTask, j.PRURL, j.Round = "", "", "", 0 })
 	}
 	f.change(j.ID, func(j *job.Job) { j.Stage = job.Building })
 	if err := f.engine.Reject(t.Context(), j.ID, "why"); err == nil || !strings.Contains(err.Error(), "building") {

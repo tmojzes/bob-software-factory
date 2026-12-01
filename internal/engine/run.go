@@ -1,0 +1,252 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/tmojzes/bob-software-factory/internal/bob"
+	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+)
+
+// ErrHalted means the run has ended before its time, for a reason that would
+// hit other jobs, too.
+var ErrHalted = errors.New("the run has halted")
+
+// maxBobFailures is how many jobs in a row may get stuck because Bob failed.
+const maxBobFailures = 2
+
+// runnable are the stages that a run works on.
+var runnable = []job.Stage{job.Approved, job.Rework, job.Building, job.Checking, job.Reviewing, job.Publishing}
+
+// run is what a run remembers.
+type run struct {
+	*Engine
+	base string
+	// busy are the jobs that were said to be in use.
+	busy map[int]bool
+	// unproven are the jobs that were sent back to their checks for want of
+	// proof.
+	unproven map[int]bool
+	// failed are the jobs that got stuck last, if that is because Bob failed.
+	failed []int
+}
+
+// Run works on all jobs that are approved or begun, the oldest first, until
+// there is none left that it can work on. A job that gets stuck does not stop
+// it. The error is ErrHalted if something else does, ctx's own if ctx is done,
+// and job.ErrRunLocked if there is another run.
+func (e *Engine) Run(ctx context.Context) error {
+	release, err := e.Store.LockRun()
+	if err != nil {
+		return err
+	}
+	defer release() // keeps the lock from being garbage collected, too
+
+	r := run{Engine: e, busy: map[int]bool{}, unproven: map[int]bool{}}
+	cfg, err := e.loadConfig(ctx)
+	if err != nil {
+		return halted(ctx, err)
+	}
+	r.base = cfg.Base
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		h, err := r.next()
+		if err != nil {
+			return halted(ctx, err)
+		}
+		if h == nil {
+			return nil
+		}
+		err = r.work(ctx, h)
+		h.Release()
+		if err != nil {
+			return halted(ctx, err)
+		}
+	}
+}
+
+// halted is what Run returns for an error that no job is to blame for.
+func halted(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	todo := "fix that"
+	if errors.Is(err, bob.ErrUnavailable) {
+		todo = "check BOB_API_KEY, the credit for Bob and the network"
+	}
+	return fmt.Errorf("%w: %w\n%s, then use `factory run` again", ErrHalted, err, todo)
+}
+
+// next returns the oldest job that there is something to do for, or nil. Jobs
+// in use are left out. They are tried again after the next step of another.
+func (r *run) next() (*job.Handle, error) {
+	jobs, err := r.Store.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		if !slices.Contains(runnable, j.Stage) {
+			continue
+		}
+		h, err := r.acquire(j.ID)
+		if errors.Is(err, job.ErrBusy) {
+			if !r.busy[j.ID] {
+				r.say("job %d: skipped for now, it is in use by another factory process", j.ID)
+			}
+			r.busy[j.ID] = true
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(runnable, h.Job.Stage) {
+			return h, nil
+		}
+		h.Release() // changed since it was listed
+	}
+	return nil, nil
+}
+
+// work does one step of a job. An error is one to halt for.
+func (r *run) work(ctx context.Context, h *job.Handle) error {
+	j := &h.Job
+	was := j.Stage
+	err := r.advance(ctx, h)
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return err
+	case errors.Is(err, errSpecChanged):
+		// It was edited just now.
+		err = r.toSpecReady(h)
+	case errors.Is(err, errUnproven) && !r.unproven[j.ID]:
+		// Once, so that a proof that cannot be had does not cost any more.
+		r.unproven[j.ID] = true
+		err = r.recheck(h, err.Error())
+	}
+	if err != nil {
+		return err
+	}
+	if j.Stage != was {
+		r.announce(*j)
+	}
+	return r.breaker(*j)
+}
+
+// advance does the next step of a job, if its spec is still the approved one.
+func (r *run) advance(ctx context.Context, h *job.Handle) error {
+	j := &h.Job
+	if err := r.killLeftovers(j.ID); err != nil {
+		return halt(ctx, h, err)
+	}
+	if j.Stage == job.Rework && j.Next == job.Queued {
+		// Its spec was never approved.
+		return r.reenter(h)
+	}
+	current, err := r.specCurrent(ctx, h)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	if !current {
+		return r.toSpecReady(h)
+	}
+	cfg, err := r.fetchedConfig(ctx, r.base)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	stage, next, reason := j.Stage, j.Next, j.StuckReason
+	if stage == job.Approved || stage == job.Rework {
+		if err := r.reenter(h); err != nil || j.Stage == job.Stuck {
+			return err
+		}
+		r.announce(*j)
+	}
+	err = r.step(ctx, h, cfg)
+	if err == nil || ctx.Err() != nil || errors.Is(err, errSpecChanged) || errors.Is(err, errUnproven) ||
+		stage != job.Approved && stage != job.Rework {
+		return err
+	}
+	// Nothing has become of it, so it is left as it was.
+	j.Stage, j.Next, j.StuckReason = stage, next, reason
+	return errors.Join(err, h.Save())
+}
+
+// reenter starts the work on a job that is approved or to be reworked.
+func (r *run) reenter(h *job.Handle) error {
+	j := &h.Job
+	next := job.Building
+	if j.Stage == job.Rework {
+		next = j.Next
+		if next != job.Queued && (!slices.Contains(runnable, next) || next == job.Approved || next == job.Rework) {
+			return r.stick(h, fmt.Sprintf("it is to continue from stage %q, which is not possible", next), job.Building)
+		}
+	}
+	j.Stage, j.Next, j.StuckReason = next, "", ""
+	if err := h.Save(); err != nil {
+		return halt(context.Background(), h, err)
+	}
+	if err := r.removeStuckFile(j.ID); err != nil {
+		return halt(context.Background(), h, err)
+	}
+	return nil
+}
+
+// step does the step of the job's stage.
+func (r *run) step(ctx context.Context, h *job.Handle, cfg config.Config) error {
+	switch h.Job.Stage {
+	case job.Building:
+		return r.buildStep(ctx, h, cfg)
+	case job.Checking:
+		return r.checkStep(ctx, h, cfg)
+	case job.Reviewing:
+		return r.reviewStep(ctx, h, cfg)
+	case job.Publishing:
+		return r.publishStep(ctx, h, cfg)
+	}
+	return fmt.Errorf("job %d: stage %s has no step", h.Job.ID, h.Job.Stage)
+}
+
+// toSpecReady sends a job whose spec has changed back to the owner. What has
+// been checked and reviewed no longer counts, and an open PR is outdated.
+func (e *Engine) toSpecReady(h *job.Handle) error {
+	j := &h.Job
+	forgetResults(j)
+	j.Stage, j.Next, j.StuckReason = job.SpecReady, "", ""
+	j.PROutdated = j.PROutdated || j.PRURL != ""
+	if err := h.Save(); err != nil {
+		return fmt.Errorf("job %d: %w", j.ID, err)
+	}
+	if err := e.removeStuckFile(j.ID); err != nil {
+		return fmt.Errorf("job %d: %w", j.ID, err)
+	}
+	e.say("job %d: the spec has changed since it was approved, so it needs `factory approve %d`", j.ID, j.ID)
+	return nil
+}
+
+// announce tells the owner where a job is now.
+func (e *Engine) announce(j job.Job) {
+	e.say("job %d (%s): %s, round %d, cost %.2f", j.ID, job.Title(j.Feature), j.Stage, j.Round, j.Cost)
+}
+
+// breaker halts the run if too many jobs in a row got stuck because Bob
+// failed: then it may not be the jobs.
+func (r *run) breaker(j job.Job) error {
+	switch {
+	case j.Stage == job.Stuck && j.BobFailed:
+		if !slices.Contains(r.failed, j.ID) {
+			r.failed = append(r.failed, j.ID)
+		}
+	case j.Stage == job.Stuck || j.Stage == job.PROpen:
+		r.failed = nil
+	}
+	if len(r.failed) < maxBobFailures {
+		return nil
+	}
+	return fmt.Errorf("Bob failed for jobs %v one after the other, so it may not be because of them. They are stuck, see their stuck.md and use `factory rework` on them. The last reason was: %s",
+		r.failed, j.StuckReason)
+}

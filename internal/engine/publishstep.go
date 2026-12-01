@@ -1,0 +1,301 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/forge"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/proc"
+	"github.com/tmojzes/bob-software-factory/internal/review"
+)
+
+// maxBaseReturns is how often a job may go back to its checks because the
+// base branch has moved. On a busy one it would never be published otherwise.
+const maxBaseReturns = 3
+
+// maxTail is how many bytes of a check's output the PR shows at most, and
+// maxTailLines how many lines.
+const (
+	maxTail      = 8 << 10
+	maxTailLines = 40
+)
+
+// errUnproven means there is no proof that the commit to publish has passed
+// the checks and all reviewers.
+var errUnproven = errors.New("the commit may not be published")
+
+// proof is the evidence that a commit may be published.
+type proof struct {
+	head, base string
+	repo       *gitx.Checkout
+	// cfg is the config that the commit was checked with.
+	cfg      config.Config
+	specMD   string
+	unproven []string
+	outcomes []check.Outcome
+	messages map[string]string
+}
+
+// publishStep pushes the commit that has passed the checks and all reviewers,
+// and opens a PR for it or updates the one there is. It may be repeated at any
+// point. Without proof it pushes nothing and calls gh for nothing.
+func (e *Engine) publishStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
+	j := &h.Job
+	if err := e.killLeftovers(j.ID); err != nil {
+		return halt(ctx, h, err)
+	}
+	p, err := e.prove(ctx, h, cfg.Base)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	host, err := e.Owner.OriginHost(ctx)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	e.say("job %d: publishing, round %d", j.ID, j.Round)
+	moved, err := e.baseMoved(ctx, p, cfg.Base)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	if moved && j.BaseReturns < maxBaseReturns {
+		j.BaseReturns++
+		return e.recheck(h, "the base branch has moved")
+	}
+	if moved {
+		p.unproven = append(p.unproven, fmt.Sprintf("The base branch %s has moved since this was checked. It was checked with %s at commit %s.", cfg.Base, cfg.Base, p.base))
+	}
+	body, err := e.body(ctx, *j, p)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	if err := e.push(ctx, h, host, p); err != nil || j.Stage != job.Publishing {
+		return err
+	}
+	url, err := e.Forge.Upsert(ctx, forge.PR{
+		Dir:    e.Owner.Dir,
+		Host:   host,
+		Base:   cfg.Base,
+		Branch: j.Branch,
+		Title:  job.Title(j.Feature),
+		Body:   body,
+	})
+	if err != nil {
+		return e.notPublished(ctx, h, host, err)
+	}
+	j.Stage, j.PRURL, j.PROutdated, j.BaseReturns = job.PROpen, url, false, 0
+	if err := h.Save(); err != nil {
+		return halt(ctx, h, err)
+	}
+	e.say("job %d: the PR is ready for you: %s", j.ID, url)
+	return nil
+}
+
+// prove returns the proof that the job's commit may be published, or an
+// error. It is errUnproven if the proof is not complete.
+func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof, error) {
+	j := h.Job
+	missing := func(format string, args ...any) (proof, error) {
+		return proof{}, fmt.Errorf("%w: "+format, append([]any{errUnproven}, args...)...)
+	}
+	if j.CheckedHead == "" || j.CheckedBase == "" {
+		return missing("no commit has passed the checks")
+	}
+	if j.ReviewedHead != j.CheckedHead {
+		return missing("%s has passed the checks, but the reviewers have passed %q", j.CheckedHead, j.ReviewedHead)
+	}
+	current, err := e.specCurrent(ctx, h)
+	if err != nil {
+		return proof{}, err
+	}
+	if !current {
+		return proof{}, errSpecChanged
+	}
+	p := proof{head: j.CheckedHead, base: j.CheckedBase, repo: &gitx.Checkout{Dir: e.path(j.ID, verifyDir)}, messages: map[string]string{}}
+	specMD, approved, err := e.approvedSpec(j)
+	if err != nil {
+		return proof{}, err
+	}
+	p.specMD, p.unproven = specMD, slices.Clone(approved.Unproven)
+
+	after, err := p.repo.After(ctx)
+	if ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout) {
+		return missing("%v", err)
+	}
+	if err != nil {
+		return proof{}, err
+	}
+	if after.Head != p.head {
+		return missing("%s was checked and reviewed, but the checkout is at %s", p.head, after.Head)
+	}
+	if known, err := e.Owner.Has(ctx, p.base); err != nil {
+		return proof{}, err
+	} else if !known {
+		return missing("%s is not a commit of the base branch", p.base)
+	}
+	if p.cfg, err = e.configAt(ctx, p.base, branch); err != nil {
+		return proof{}, err
+	}
+	if p.outcomes, err = e.outcomes(j); err != nil {
+		return missing("%v", err)
+	}
+	if err := allRan(p.outcomes, p.cfg.Checks); err != nil {
+		return missing("%v", err)
+	}
+	for _, o := range p.outcomes {
+		if !o.Passed() {
+			return missing("the check %q has not passed", o.Command)
+		}
+	}
+	if len(p.cfg.Reviewers) == 0 {
+		return missing("there are no reviewers")
+	}
+	for _, name := range p.cfg.Reviewers {
+		saved, err := e.readReview(j, name)
+		if err != nil {
+			return proof{}, err
+		}
+		if saved.Head != p.head || saved.Base != p.base || saved.SpecHash != j.SpecHash {
+			return missing("reviewer %s has not reviewed %s", name, p.head)
+		}
+		if verdict, err := review.ParseVerdict(saved.Message); err != nil || verdict != review.Pass {
+			return missing("reviewer %s has not passed %s", name, p.head)
+		}
+		p.messages[name] = saved.Message
+	}
+	return p, nil
+}
+
+// baseMoved fetches the base branch and tells whether it has anything that
+// the commit was not checked with.
+func (e *Engine) baseMoved(ctx context.Context, p proof, branch string) (bool, error) {
+	if err := e.Owner.Fetch(ctx, branch); err != nil {
+		return false, err
+	}
+	// The repository is the program's own, so nothing else has locked it.
+	if err := (&gitx.Clone{Dir: p.repo.Dir}).RemoveStaleLocks(); err != nil {
+		return false, fmt.Errorf("%w: %v", errUnproven, err)
+	}
+	base, err := p.repo.FetchBase(ctx, e.Owner, branch)
+	if err != nil {
+		return false, err
+	}
+	if base == p.base {
+		return false, nil
+	}
+	contained, err := p.repo.Contains(ctx, base)
+	return !contained, err
+}
+
+// push pushes the proven commit, unless that has been done. If that fails
+// for a reason that is the job's own, the job is stuck.
+func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) error {
+	j := &h.Job
+	if j.PushedHead == p.head {
+		return nil
+	}
+	j.PushingHead = p.head
+	if err := h.Save(); err != nil {
+		return halt(ctx, h, err)
+	}
+	if err := e.Owner.Push(ctx, p.repo.Dir, p.head, j.Branch); err != nil {
+		return e.notPublished(ctx, h, host, err)
+	}
+	j.PushedHead, j.PushingHead = p.head, ""
+	if err := h.Save(); err != nil {
+		return halt(ctx, h, err)
+	}
+	return nil
+}
+
+// notPublished ends a step in which a push or gh has failed. The job is stuck,
+// unless origin or the forge cannot be used at all.
+func (e *Engine) notPublished(ctx context.Context, h *job.Handle, host string, err error) error {
+	if ctx.Err() == nil {
+		if down := e.Owner.Reachable(ctx); down != nil {
+			return halt(ctx, h, fmt.Errorf("%w (and origin cannot be reached: %v)", err, down))
+		}
+		if down := e.Forge.Available(ctx, host); down != nil {
+			return halt(ctx, h, fmt.Errorf("%w (and %v)", err, down))
+		}
+	}
+	if ctx.Err() != nil {
+		return halt(ctx, h, err)
+	}
+	if !errors.Is(err, proc.ErrTimeout) {
+		// Refused, with origin in reach, so it did not arrive. The job need not
+		// build on it: what was refused may be why the owner changes it.
+		h.Job.PushingHead = ""
+	}
+	return e.stick(h, err.Error(), job.Publishing)
+}
+
+// body is the description of the PR.
+func (e *Engine) body(ctx context.Context, j job.Job, p proof) (string, error) {
+	paths, err := p.repo.ChangedPaths(ctx, p.base)
+	if err != nil {
+		return "", err
+	}
+	diff := ""
+	// Without paths, it would be the whole diff.
+	if protected := p.cfg.ProtectedMatches(paths); len(protected) > 0 {
+		if diff, err = p.repo.Diff(ctx, p.base, protected...); err != nil {
+			return "", err
+		}
+	}
+	tails := map[string]string{}
+	for _, o := range p.outcomes {
+		if tails[o.Command], err = tail(o.OutputPath); err != nil {
+			return "", err
+		}
+	}
+	return forge.Body(forge.Evidence{
+		SpecMD:        p.specMD,
+		ProtectedDiff: diff,
+		Unproven:      p.unproven,
+		Checks:        p.outcomes,
+		CheckTails:    tails,
+		Verdicts:      p.messages,
+		Rounds:        j.Round,
+		Cost:          j.Cost,
+	}), nil
+}
+
+// tail returns the last lines of a file, as plain text.
+func tail(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	start := max(0, info.Size()-maxTail)
+	data, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
+	if err != nil {
+		return "", err
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return unicode.ReplacementChar
+	}, strings.ToValidUTF8(text, string(unicode.ReplacementChar)))
+	kept := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if n := len(kept) - maxTailLines; n > 0 {
+		kept = kept[n:]
+	}
+	return strings.Join(kept, "\n"), nil
+}

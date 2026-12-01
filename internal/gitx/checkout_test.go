@@ -523,6 +523,46 @@ func TestPushedCommit(t *testing.T) {
 	}
 }
 
+// FetchFrom takes a commit and nothing else, whatever has become of the rest.
+func TestFetchFrom(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	commit(t, c.Dir, "a.txt", "a\n")
+	old, _ := f.merged(c)
+	want, err := old.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, old.Dir, "checkout", "--quiet", "--orphan", "elsewhere")
+	git(t, old.Dir, "branch", "-D", job)
+	writeFile(t, filepath.Join(old.Dir, ".git", "info", "exclude"), "*\n")
+	writeFile(t, filepath.Join(old.Dir, "a.txt"), "changed\n")
+
+	v, err := f.owner.NewCheckout(t.Context(), filepath.Join(f.root, "again"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.FetchFrom(t.Context(), old, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Start(t.Context(), job, want); err != nil {
+		t.Fatal(err)
+	}
+	wantClean(t, v)
+	if got := readFile(t, filepath.Join(v.Dir, "a.txt")); got != "a\n" {
+		t.Errorf("a.txt = %q", got)
+	}
+	if err := v.FetchFrom(t.Context(), old, strings.Repeat("1", len(want))); !errors.Is(err, ErrCheckout) {
+		t.Errorf("err = %v", err)
+	}
+	if err := v.FetchFrom(t.Context(), &Checkout{Dir: t.TempDir()}, strings.Repeat("1", len(want))); !errors.Is(err, ErrCheckout) {
+		t.Errorf("err = %v", err)
+	}
+	if err := v.FetchFrom(t.Context(), old, "HEAD"); err == nil || errors.Is(err, ErrCheckout) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestBadLinks(t *testing.T) {
 	f := newFixture(t)
 	link := func(dir, path, target string) {

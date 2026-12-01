@@ -9,6 +9,7 @@ import (
 
 	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
@@ -97,7 +98,7 @@ func (e *Engine) freshClone(ctx context.Context, j job.Job, cfg config.Config) (
 	if err != nil {
 		return "", err
 	}
-	if err := removeTree(dir); err != nil {
+	if err := gitx.RemoveTree(dir); err != nil {
 		return "", err
 	}
 	_, err = e.Owner.Clone(ctx, dir, cfg.Base, j.Branch)

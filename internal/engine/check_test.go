@@ -54,7 +54,7 @@ func TestRoundFailures(t *testing.T) {
 		"commits without changes": {sh: "git commit --quiet --allow-empty -m nothing",
 			want: []string{"no changes"}},
 		"dirty tree": {sh: work + " && echo more >> work.txt && mkdir notes && touch notes/x 'odd name'",
-			want: []string{" M work.txt", "?? notes/", "?? odd name", "Commit or delete"},
+			want: []string{" M work.txt", "?? notes/", "?? odd name", "Commit or delete", "This clone's own git settings", "`.git/info`", "committed `.gitignore`"},
 			after: func(t *testing.T, f *fixture, j job.Job) {
 				contains(t, f.clone("status", "--porcelain"), "M work.txt", "?? notes/")
 			}},

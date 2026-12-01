@@ -1,0 +1,470 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tmojzes/bob-software-factory/internal/bob"
+	"github.com/tmojzes/bob-software-factory/internal/fakebin"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+)
+
+// run is a run that must succeed.
+func (f *fixture) run() {
+	f.t.Helper()
+	if err := f.engine.Run(f.t.Context()); err != nil {
+		f.t.Fatalf("%v\n%s", err, f.out)
+	}
+}
+
+// during runs do when Bob is called for the first time in a role.
+func (f *fixture) during(role string, do func()) {
+	real := f.engine.Bob
+	var once sync.Once
+	f.engine.Bob = bobFunc(func(ctx context.Context, r bob.Request) (bob.Result, error) {
+		if strings.HasPrefix(r.Prompt, "ROLE: "+role) {
+			once.Do(do)
+		}
+		return real.Run(ctx, r)
+	})
+}
+
+// elsewhere is another factory process.
+func (f *fixture) elsewhere() *Engine {
+	e := *f.engine
+	e.Out = &bytes.Buffer{}
+	return &e
+}
+
+var failure = fakebin.Response{NoResult: true, Exit: 1}
+
+func TestHappyPath(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: pass, Cost: 0.25}}})
+	f.approved()
+	f.run()
+	f.published(1)
+	if len(callsTo(t, "builder")) != 1 || len(callsTo(t, "reviewer")) != 3 || created(t) != 1 {
+		t.Errorf("calls = %+v", fakebin.Calls(t))
+	}
+	if j := f.job(1); !near(j.Cost, 0.75) || j.Round != 1 || j.RoundsLeft != 3 {
+		t.Errorf("job = %+v", j)
+	}
+	contains(t, body(t), "## Spec", "## Checks", "## Review verdicts", "Rounds: 1", "Cost: $0.75")
+	for _, line := range []string{
+		"job 1 (retry downloads): building, round 0, cost 0.00\n",
+		"job 1 (retry downloads): checking, round 1, cost 0.50\n",
+		"job 1 (retry downloads): reviewing, round 1, cost 0.50\n",
+		"job 1 (retry downloads): publishing, round 1, cost 0.75\n",
+		"job 1 (retry downloads): pr-open, round 1, cost 0.75\n",
+	} {
+		if strings.Count(f.out.String(), line) != 1 {
+			t.Errorf("no %q in:\n%s", line, f.out)
+		}
+	}
+}
+
+func TestRoundsUntilThePR(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.checks(`"test -f second.txt"`)
+	f.bobs([]fakebin.Response{{Sh: work}, {Sh: "touch second.txt && git add . && git commit --quiet -m second"}, {Sh: work}},
+		map[string][]fakebin.Response{"security": {{Final: changes}, {Final: pass}}})
+	f.approved()
+	f.run()
+	f.published(1)
+	if j := f.job(1); j.Round != 3 || j.RoundsLeft != 1 || len(callsTo(t, "builder")) != 3 || len(callsTo(t, "reviewer")) != 6 {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestRunWithNothingToDo(t *testing.T) {
+	f := newFixture(t)
+	f.specReady(specText("T"))
+	f.run()
+	if j := f.job(1); j.Stage != job.SpecReady {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestSpecEditedMidRun(t *testing.T) {
+	// Where the spec is edited.
+	for name, c := range map[string]struct {
+		builder, reviewer, check string
+		// pr is whether the job has a PR already.
+		pr bool
+	}{
+		"while building":  {builder: "echo >> ../spec.md"},
+		"while checking":  {check: "echo >> ../spec.md"},
+		"while reviewing": {reviewer: "echo >> ../spec.md"},
+		"of an open PR":   {builder: "echo >> ../spec.md", pr: true},
+		"removed":         {builder: "rm ../spec.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if c.check != "" {
+				f.checks(`"` + c.check + `"`)
+			}
+			f.bobs([]fakebin.Response{{Sh: work + ";" + c.builder}}, map[string][]fakebin.Response{"spec": {{Final: pass, Sh: c.reviewer}}})
+			f.approved()
+			if c.pr {
+				f.change(1, func(j *job.Job) { j.PRURL = prURL(1) })
+			}
+			f.run()
+			j := f.job(1)
+			if j.Stage != job.SpecReady || j.CheckedHead != "" || j.ReviewedHead != "" || j.PROutdated != c.pr {
+				t.Errorf("job = %+v", j)
+			}
+			if f.pushes() != nil || len(fakebin.GHCalls(t)) != 0 {
+				t.Error("it was published")
+			}
+			contains(t, f.out.String(), "factory approve 1", "(retry downloads): spec-ready")
+			if !c.pr {
+				return
+			}
+			// Approving it again goes on from there.
+			f.forge()
+			f.bobs(works, nil)
+			if err := f.engine.Approve(t.Context(), 1); err != nil {
+				t.Fatal(err)
+			}
+			f.run()
+			f.published(1)
+		})
+	}
+}
+
+// Between the run's own look at the spec and that of the step.
+func TestSpecEditedAtTheLastMoment(t *testing.T) {
+	f := newFixture(t)
+	f.bobs(works, nil)
+	f.approved()
+	r := run{Engine: f.engine, base: "main", busy: map[int]bool{}, unproven: map[int]bool{}}
+	h := f.acquire(1)
+	f.set(h, func(j *job.Job) { j.Stage = job.Building })
+	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	if err := r.step(t.Context(), h, f.config()); !errors.Is(err, errSpecChanged) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := r.work(t.Context(), h); err != nil || f.job(1).Stage != job.SpecReady {
+		t.Errorf("err = %v, job = %+v", err, f.job(1))
+	}
+}
+
+func TestHaltLeavesJobs(t *testing.T) {
+	for _, stage := range []job.Stage{job.Approved, job.Rework, job.Building} {
+		t.Run(string(stage), func(t *testing.T) {
+			f := newFixture(t)
+			f.bobs([]fakebin.Response{{Stderr: noKey, NoResult: true, Exit: 1}}, nil)
+			f.approved()
+			f.approved()
+			f.change(1, func(j *job.Job) {
+				j.Stage = stage
+				if stage == job.Rework {
+					j.Next, j.StuckReason = job.Building, "why"
+				}
+			})
+			err := f.engine.Run(t.Context())
+			if !errors.Is(err, ErrHalted) || !errors.Is(err, bob.ErrUnavailable) {
+				t.Fatalf("err = %v", err)
+			}
+			contains(t, err.Error(), "job 1", noKey, "BOB_API_KEY", "factory run")
+			one, two := f.job(1), f.job(2)
+			if one.Stage != stage || two.Stage != job.Approved || len(fakebin.Calls(t)) != 1 {
+				t.Errorf("jobs = %+v, %+v", one, two)
+			}
+			if stage == job.Rework && (one.Next != job.Building || one.StuckReason != "why") {
+				t.Errorf("job = %+v", one)
+			}
+			if stage == job.Rework {
+				f.forge()
+				f.bobs(works, nil)
+				f.run()
+				f.published(1)
+				f.published(2)
+			}
+		})
+	}
+}
+
+func TestRunHaltsWithoutOrigin(t *testing.T) {
+	f := newFixture(t)
+	f.bobs(works, nil)
+	f.approved()
+	if err := os.Rename(f.origin, f.origin+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.engine.Run(t.Context()); !errors.Is(err, ErrHalted) || f.job(1).Stage != job.Approved {
+		t.Errorf("err = %v", err)
+	}
+	if err := os.Rename(f.origin+".away", f.origin); err != nil {
+		t.Fatal(err)
+	}
+	f.upstream(".factory.yml", strings.Replace(testConfig, `["true"]`, "[]", 1))
+	if err := f.engine.Run(t.Context()); !errors.Is(err, ErrHalted) || f.job(1).Stage != job.Approved || len(fakebin.Calls(t)) != 0 {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRunHaltsWhenAJobCannotBeSaved(t *testing.T) {
+	f := newFixture(t)
+	f.bobs([]fakebin.Response{{Sh: work + " && " + breakSaving}}, nil)
+	f.approved()
+	f.approved()
+	err := f.engine.Run(t.Context())
+	if !errors.Is(err, ErrHalted) {
+		t.Fatalf("err = %v", err)
+	}
+	contains(t, err.Error(), "job 1", "job.json")
+	if j := f.job(2); j.Stage != job.Approved {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestBreaker(t *testing.T) {
+	f := newFixture(t)
+	f.bobs([]fakebin.Response{failure}, nil)
+	for range 3 {
+		f.approved()
+	}
+	err := f.engine.Run(t.Context())
+	if !errors.Is(err, ErrHalted) {
+		t.Fatalf("err = %v", err)
+	}
+	contains(t, err.Error(), "[1 2]", "stuck", "factory rework")
+	for id, want := range map[int]job.Stage{1: job.Stuck, 2: job.Stuck, 3: job.Approved} {
+		if j := f.job(id); j.Stage != want {
+			t.Errorf("job = %+v", j)
+		}
+	}
+	if n := len(fakebin.Calls(t)); n != 4 {
+		t.Errorf("%d calls", n)
+	}
+}
+
+func TestBreakerCountsOnlyInARow(t *testing.T) {
+	for name, between := range map[string]fakebin.Response{
+		"works":               {Sh: work},
+		"stuck for itself":    {Final: "STUCK: no"},
+		"stuck at its limits": {ErrorEvent: "limit", Cost: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.forge()
+			f.bobs([]fakebin.Response{failure, failure, between, failure, failure}, nil)
+			for range 3 {
+				f.approved()
+			}
+			f.run()
+			if f.job(1).Stage != job.Stuck || f.job(3).Stage != job.Stuck || f.job(2).BobFailed {
+				t.Errorf("job = %+v", f.job(2))
+			}
+		})
+	}
+}
+
+func TestStuckDoesNotBlock(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.bobs([]fakebin.Response{{Final: "STUCK: no"}, {Sh: work}}, nil)
+	f.approved()
+	f.approved()
+	f.run()
+	if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Building {
+		t.Errorf("job = %+v", j)
+	}
+	f.published(2)
+}
+
+func TestPicksUpNewWork(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.bobs(works, nil)
+	f.approved()
+	f.approved()
+	f.change(2, func(j *job.Job) { j.Stage = job.SpecReady })
+	f.during("builder", func() {
+		if err := f.elsewhere().Approve(t.Context(), 2); err != nil {
+			t.Error(err)
+		}
+	})
+	f.run()
+	f.published(1)
+	f.published(2)
+	// The oldest first.
+	if calls := callsTo(t, "reviewer"); !strings.Contains(calls[0].Dir, "/1/") || !strings.Contains(calls[3].Dir, "/2/") {
+		t.Errorf("calls = %+v", calls)
+	}
+}
+
+func TestBusyJobIsSkipped(t *testing.T) {
+	t.Run("all the time", func(t *testing.T) {
+		f := newFixture(t)
+		f.forge()
+		f.bobs(works, nil)
+		f.approved()
+		f.approved()
+		h := f.acquire(1)
+		defer h.Release()
+		f.run()
+		f.published(2)
+		if j := f.job(1); j.Stage != job.Approved || strings.Count(f.out.String(), "in use") != 1 {
+			t.Errorf("job = %+v\n%s", j, f.out)
+		}
+	})
+	t.Run("for a while", func(t *testing.T) {
+		f := newFixture(t)
+		f.forge()
+		f.bobs(works, nil)
+		f.approved()
+		f.approved()
+		h := f.acquire(1)
+		f.during("reviewer", h.Release)
+		f.run()
+		f.published(1)
+		f.published(2)
+	})
+}
+
+func TestRunLocked(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.bobs(works, nil)
+	f.approved()
+	f.during("builder", func() {
+		if err := f.elsewhere().Run(t.Context()); !errors.Is(err, job.ErrRunLocked) {
+			t.Errorf("err = %v", err)
+		}
+	})
+	f.run()
+	f.published(1)
+	f.run() // it was released
+}
+
+func TestRunCancelled(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.bobs([]fakebin.Response{{Sh: "touch ../started", Sleep: time.Minute}, {Sh: work}}, nil)
+	f.approved()
+	f.approved()
+	if err := f.engine.Run(cancelWhen(t, f.path(1, "started"))); err != context.Canceled {
+		t.Fatalf("err = %v", err)
+	}
+	if f.job(1).Stage != job.Building || f.job(2).Stage != job.Approved || exists(f.path(1, "stuck.md")) {
+		t.Errorf("job = %+v", f.job(1))
+	}
+	f.run()
+	f.published(1)
+	f.published(2)
+}
+
+func TestReworkGoesToItsStage(t *testing.T) {
+	setup := func(t *testing.T, next job.Stage) (*fixture, job.Job) {
+		f := newFixture(t)
+		f.forge()
+		f.bobs(works, nil)
+		h := f.publishingJob()
+		before := f.job(1)
+		writeFile(t, f.path(1, "stuck.md"), "stuck")
+		f.set(h, func(j *job.Job) { j.Stage, j.Next, j.StuckReason = job.Rework, next, "why" })
+		h.Release()
+		f.run()
+		if next != job.Queued {
+			f.published(1)
+		}
+		j := f.job(1)
+		if j.Next != "" || j.StuckReason != "" || exists(f.path(1, "stuck.md")) {
+			t.Errorf("job = %+v", j)
+		}
+		return f, before
+	}
+	t.Run("publishing", func(t *testing.T) {
+		f, before := setup(t, job.Publishing)
+		if len(fakebin.Calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
+			t.Errorf("job = %+v", f.job(1))
+		}
+	})
+	t.Run("reviewing", func(t *testing.T) {
+		f, before := setup(t, job.Reviewing)
+		if len(fakebin.Calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
+			t.Errorf("job = %+v", f.job(1))
+		}
+	})
+	t.Run("checking", func(t *testing.T) {
+		setup(t, job.Checking)
+		if len(callsTo(t, "builder")) != 0 {
+			t.Error("it was built again")
+		}
+	})
+	t.Run("building", func(t *testing.T) {
+		f, _ := setup(t, job.Building)
+		if len(callsTo(t, "builder")) != 1 || f.job(1).Round != 2 {
+			t.Errorf("job = %+v", f.job(1))
+		}
+	})
+	t.Run("queued", func(t *testing.T) {
+		f, _ := setup(t, job.Queued)
+		if f.job(1).Stage != job.Queued || len(callsTo(t, "builder")) != 0 {
+			t.Errorf("job = %+v", f.job(1))
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		f := newFixture(t)
+		f.approved()
+		f.change(1, func(j *job.Job) { j.Stage = job.Rework })
+		f.run()
+		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Building {
+			t.Errorf("job = %+v", j)
+		}
+	})
+}
+
+// The commit has to be proven again, once.
+func TestRunChecksAgainWithoutProof(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.bobs(works, nil)
+	h := f.publishingJob()
+	h.Release()
+	if err := os.RemoveAll(f.path(1, "verify")); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	f.published(1)
+
+	f = newFixture(t)
+	f.forge()
+	f.bobs(works, nil)
+	h = f.publishingJob()
+	h.Release()
+	f.change(1, func(j *job.Job) { j.ReviewedHead = "" })
+	// So that it is not proven then, either.
+	f.during("builder", func() { t.Error("it was built again") })
+	r := run{Engine: f.engine, base: "main", busy: map[int]bool{}, unproven: map[int]bool{1: true}}
+	h = f.acquire(1)
+	if err := r.work(t.Context(), h); !errors.Is(err, errUnproven) || f.pushes() != nil {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDropRemovesUnfinishedCheckouts(t *testing.T) {
+	f := newFixture(t)
+	f.specReady(specText("T"))
+	for _, name := range []string{"verify", "verify.new", "verify.old"} {
+		writeFile(t, f.path(1, filepath.Join(name, "x")), "x")
+	}
+	if err := f.engine.Drop(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(f.path(1, "verify*")); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
+}
