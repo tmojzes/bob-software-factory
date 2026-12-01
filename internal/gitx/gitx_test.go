@@ -380,6 +380,119 @@ func TestCloneSetsNoMonitor(t *testing.T) {
 	}
 }
 
+// The program's commands would meet the maintenance that git starts in the
+// background after a commit.
+func TestCloneStartsNoMaintenance(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.root, "config", "--global", "maintenance.auto", "true")
+	git(t, f.root, "config", "--global", "gc.auto", "1")
+	// In the background it would go on after the test.
+	git(t, f.root, "config", "--global", "maintenance.autoDetach", "false")
+	commitTraced := func(dir string) string {
+		return git(t, dir, "-c", "alias.traced=!GIT_TRACE=1 git commit --quiet --allow-empty -m x", "traced")
+	}
+	const started = "git maintenance run"
+	if trace := commitTraced(f.other); !strings.Contains(trace, started) {
+		t.Errorf("no maintenance elsewhere either, so this test proves nothing:\n%s", trace)
+	}
+	c := f.clone()
+	if trace := commitTraced(c.Dir); strings.Contains(trace, started) {
+		t.Errorf("a commit starts maintenance:\n%s", trace)
+	}
+	for key, want := range map[string]string{"gc.auto": "0", "maintenance.auto": "false"} {
+		if got := git(t, c.Dir, "config", key); got != want {
+			t.Errorf("%s is %s", key, got)
+		}
+	}
+}
+
+// The owner's template is not for clones: links in it, as a dotfile manager
+// makes them, would make each one that is refused.
+func TestCloneWithoutOwnersTemplate(t *testing.T) {
+	f := newFixture(t)
+	dotfiles, template := filepath.Join(f.root, "dotfiles"), filepath.Join(f.root, "owners-template")
+	writeScript(t, filepath.Join(dotfiles, "hooks", "post-checkout"), "touch hook-ran\n")
+	writeFile(t, filepath.Join(dotfiles, "exclude"), "*.log\n")
+	err := errors.Join(os.MkdirAll(filepath.Join(template, "info"), 0o700),
+		os.Symlink(filepath.Join(dotfiles, "hooks"), filepath.Join(template, "hooks")),
+		os.Symlink(filepath.Join(dotfiles, "exclude"), filepath.Join(template, "info", "exclude")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.root, "config", "--global", "init.templateDir", template)
+	c := f.clone()
+	if dirty, err := c.Dirty(t.Context()); err != nil || dirty != "" {
+		t.Errorf("dirty %q, %v", dirty, err)
+	}
+	for _, name := range []string{"hooks", "info/exclude"} {
+		if _, err := os.Lstat(filepath.Join(c.Dir, ".git", name)); err == nil {
+			t.Errorf("the clone has the template's %s", name)
+		}
+	}
+}
+
+// meddler is a context that does something when it is asked for its error for
+// the nth time, which a walk does before each name.
+type meddler struct {
+	context.Context
+	asked, n int
+	do       func()
+}
+
+func (m *meddler) Err() error {
+	if m.asked++; m.asked == m.n {
+		m.do()
+	}
+	return m.Context.Err()
+}
+
+// Git may still be packing objects and refs in the background, and removes
+// files and directories as it does.
+func TestNamesThatVanish(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	dir := filepath.Join(c.Dir, ".git")
+	config := readFile(t, filepath.Join(dir, "config"))
+	for name, required := range map[string]bool{
+		"objects/00": false, "modules/x/objects/00": false, "refs/heads/y": false, "refs/heads/y/x.lock": false,
+		"config": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			// It vanishes at each moment there is, up to the one that is too late.
+			for n, done := 1, false; !done; n++ {
+				for _, path := range []string{"objects/00/x", "modules/x/objects/00/x", "refs/heads/y/x.lock"} {
+					writeFile(t, filepath.Join(dir, path), "")
+				}
+				writeFile(t, filepath.Join(dir, "config"), config)
+				ctx := &meddler{Context: t.Context(), n: n, do: func() {
+					if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+						t.Error(err)
+					}
+				}}
+				// Later on it does not matter whether the config is there.
+				walk := c.RemoveStaleLocks
+				if required {
+					walk = func(ctx context.Context) error { return checkContained(ctx, dir) }
+				}
+				err := walk(ctx)
+				done = ctx.asked < n
+				if want := required && !done; want != (err != nil) || (want && !errors.Is(err, ErrClone)) {
+					t.Fatalf("moment %d: err = %v", n, err)
+				}
+				if done && n < 30 {
+					t.Errorf("only %d moments, so this test proves nothing", n)
+				}
+			}
+		})
+	}
+
+	// The repository itself is required.
+	ctx := &meddler{Context: t.Context(), n: 1, do: func() { os.RemoveAll(dir) }}
+	if err := c.RemoveStaleLocks(ctx); !errors.Is(err, ErrClone) {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestCloneHasNoRemote(t *testing.T) {
 	f := newFixture(t)
 	f.upstream("new.txt", "new\n")

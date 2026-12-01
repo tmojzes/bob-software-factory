@@ -291,7 +291,8 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 	}
 	// Nobody but the program has been in it yet.
 	fresh := repo{dir: partial, isRoot: true}
-	if _, err := fresh.output(ctx, "init", "--quiet"); err != nil {
+	// The owner's template may have links, which checkContained refuses.
+	if _, err := fresh.output(ctx, "init", "--quiet", "--template="); err != nil {
 		return nil, err
 	}
 	if _, err := fresh.fetchBase(ctx, o, base); err != nil {
@@ -300,10 +301,18 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 	if err := fresh.copyIdentity(ctx, o); err != nil {
 		return nil, err
 	}
-	// The owner's setting would put a socket into the repository when the
-	// builder uses git.
-	if _, err := fresh.output(ctx, "config", "--local", "core.fsmonitor", "false"); err != nil {
-		return nil, err
+	for _, setting := range [][2]string{
+		// The owner's setting would put a socket into the repository when the
+		// builder uses git.
+		{"core.fsmonitor", "false"},
+		// A commit of the builder would start maintenance, which runs on in
+		// the background after the builder.
+		{"gc.auto", "0"},
+		{"maintenance.auto", "false"},
+	} {
+		if _, err := fresh.output(ctx, "config", "--local", setting[0], setting[1]); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := fresh.output(ctx, "checkout", "--quiet", "--no-track", "-b", branch, baseRef, "--"); err != nil {
 		return nil, err
@@ -412,6 +421,10 @@ func (o Owner) removeWorktree(ctx context.Context, path string) error {
 // maxConfig is how large the configuration of a clone may be.
 const maxConfig = 1 << 20
 
+// monitorSocket is what git calls the socket of its file system monitor. There
+// may be one in the repository of a submodule, which has the owner's setting.
+const monitorSocket = "fsmonitor--daemon.ipc"
+
 // checkContained refuses a clone's repository that has a part elsewhere, where
 // git would write to, too, or one that git could wait for. It is ErrClone.
 func checkContained(ctx context.Context, gitDir string) error {
@@ -422,15 +435,17 @@ func checkContained(ctx context.Context, gitDir string) error {
 		return fmt.Errorf("%w: %w", ErrClone, err)
 	}
 	hooks := filepath.Join(gitDir, "hooks")
-	err := filepath.WalkDir(gitDir, func(path string, d fs.DirEntry, err error) error {
-		if err = errors.Join(err, ctx.Err()); err != nil {
-			return err
-		}
-		if !d.IsDir() && (!d.Type().IsRegular() || path == gitDir) {
+	err := walk(ctx, gitDir, func(path string, d fs.DirEntry) error {
+		switch {
+		case path == hooks: // they do not run
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		case d.Type() == fs.ModeSocket && d.Name() == monitorSocket:
+			return nil // core.fsmonitor is false, so git does not use it
+		case !d.IsDir() && (!d.Type().IsRegular() || path == gitDir):
 			return fmt.Errorf("%s is not a regular file or a directory", path)
-		}
-		if path == hooks && d.IsDir() {
-			return fs.SkipDir // they do not run
 		}
 		return nil
 	})
@@ -525,14 +540,29 @@ func removeLocks(ctx context.Context, dir string) error {
 			return err
 		}
 	}
-	return filepath.WalkDir(filepath.Join(dir, "refs"), func(path string, d fs.DirEntry, err error) error {
-		if err = errors.Join(err, ctx.Err()); err != nil {
-			return err
-		}
+	return walk(ctx, filepath.Join(dir, "refs"), func(path string, d fs.DirEntry) error {
 		if !d.IsDir() && strings.HasSuffix(path, ".lock") {
 			return os.Remove(path)
 		}
 		return nil
+	})
+}
+
+// walk is filepath.WalkDir, except that a name below root that is gone when it
+// gets there is no error: git may be packing in the background, for which it
+// removes files and directories.
+func walk(ctx context.Context, root string, fn func(path string, d fs.DirEntry) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			err = fn(path, d)
+		}
+		if path != root && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
 	})
 }
 

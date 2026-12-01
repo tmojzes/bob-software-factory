@@ -3,6 +3,8 @@ package gitx
 import (
 	"encoding/hex"
 	"errors"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -792,19 +794,23 @@ func TestCloneWithAPartElsewhere(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "config"), config+"[Extensions]\n\tRefStorage = \"files:///x\"\n")
 		},
 		"no config": func(t *testing.T) { os.Remove(filepath.Join(dir, "config")) },
+		"no refs":   func(t *testing.T) { os.RemoveAll(filepath.Join(dir, "refs")) },
 	}
-	for _, name := range []string{"config", "refs", "objects", "index", "HEAD", "packed-refs", "logs", "hooks", "objects/info", "objects/pack",
+	for _, name := range []string{"config", "refs", "objects", "index", "HEAD", "packed-refs", "logs", "objects/info", "objects/pack",
 		"objects/info/alternates", "objects/info/commit-graphs", "objects/aa/x", "refs/factory", "refs/heads/x", "logs/HEAD", "ORIG_HEAD",
-		"info", "modules/x/config", "anything/else"} {
+		"info", "modules/x/config", "modules/x/fsmonitor--daemon.ipc", "anything/else"} {
 		cases["link "+name] = func(t *testing.T) { link(t, name) }
 	}
-	for _, name := range []string{"config", "HEAD", "refs/heads/x", "anything/else"} {
+	for _, name := range []string{"config", "HEAD", "refs/heads/x", "fsmonitor--daemon.ipc", "anything/else"} {
 		cases["pipe "+name] = func(t *testing.T) {
 			path := filepath.Join(dir, name)
 			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path), syscall.Mkfifo(path, 0o600)); err != nil {
 				t.Fatal(err)
 			}
 		}
+	}
+	for _, name := range []string{"HEAD", "anything/else"} {
+		cases["socket "+name] = func(t *testing.T) { listen(t, filepath.Join(dir, name)) }
 	}
 	cases["large config"] = func(t *testing.T) {
 		writeFile(t, filepath.Join(dir, "config"), config+"#"+strings.Repeat("x", maxConfig))
@@ -837,4 +843,117 @@ func TestCloneWithAPartElsewhere(t *testing.T) {
 	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
 		t.Error(err)
 	}
+}
+
+// listen puts a socket at path.
+func listen(t *testing.T, path string) net.Listener {
+	t.Helper()
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path)); err != nil {
+		t.Fatal(err)
+	}
+	// The path of a socket must be short.
+	back, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", filepath.Base(path))
+	if err := errors.Join(err, os.Chdir(back)); err != nil {
+		t.Fatal(err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false) // its path is relative
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+
+// everyCommand runs all that the program does with a clone.
+func everyCommand(t *testing.T, f *fixture, c *Clone) {
+	t.Helper()
+	if err := c.RemoveStaleLocks(t.Context()); err != nil {
+		t.Errorf("RemoveStaleLocks: %v", err)
+	}
+	if dirty, err := c.Dirty(t.Context()); err != nil || dirty != "" {
+		t.Errorf("Dirty: %q, %v", dirty, err)
+	}
+	v, _ := f.merged(c)
+	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
+		t.Errorf("Refresh: %v", err)
+	}
+	if err := c.FastForward(t.Context(), v, git(t, v.Dir, "rev-parse", "HEAD")); err != nil {
+		t.Errorf("FastForward: %v", err)
+	}
+}
+
+// What is at hooks is never used.
+func TestCloneWithAnyHooks(t *testing.T) {
+	for name, put := range map[string]func(path, victim string) error{
+		"link":            func(path, victim string) error { return os.Symlink(victim, path) },
+		"link to nothing": func(path, _ string) error { return os.Symlink("nothing", path) },
+		"pipe":            func(path, _ string) error { return syscall.Mkfifo(path, 0o600) },
+		"file":            func(path, _ string) error { return os.WriteFile(path, []byte("x"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			c := f.clone()
+			commit(t, c.Dir, "a.txt", "a\n")
+			f.upstream("b.txt", "b\n")
+			f.fetch()
+			victim, ran := filepath.Join(f.root, "victim"), filepath.Join(f.root, "hook-ran")
+			for _, hook := range []string{"post-merge", "post-checkout", "reference-transaction", "post-index-change"} {
+				writeScript(t, filepath.Join(victim, hook), "touch '"+ran+"'\n")
+			}
+			before := snapshot(t, victim)
+			hooks := filepath.Join(c.Dir, ".git", "hooks")
+			if err := errors.Join(os.RemoveAll(hooks), put(hooks, victim)); err != nil {
+				t.Fatal(err)
+			}
+			// What follows in the walk is looked at all the same.
+			beyond := filepath.Join(c.Dir, ".git", "zzz")
+			if err := os.Symlink(victim, beyond); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Dirty(t.Context()); !errors.Is(err, ErrClone) {
+				t.Errorf("a link after hooks: %v", err)
+			}
+			if err := os.Remove(beyond); err != nil {
+				t.Fatal(err)
+			}
+			everyCommand(t, f, c)
+			if _, err := os.Lstat(ran); err == nil {
+				t.Error("a hook ran")
+			}
+			if after := snapshot(t, victim); !maps.Equal(before, after) {
+				t.Errorf("the directory that hooks leads to is now %v", after)
+			}
+		})
+	}
+}
+
+// With the owner's core.fsmonitor, git puts a socket into the repository of a
+// submodule that the builder initialises. The program's commands do not use it.
+func TestCloneWithMonitorOfSubmodule(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	git(t, c.Dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", f.origin, "sub")
+	git(t, c.Dir, "commit", "--quiet", "-m", "submodule")
+	f.upstream("b.txt", "b\n")
+	f.fetch()
+	for _, name := range []string{".git", ".git/modules/sub"} {
+		dir := filepath.Join(c.Dir, name)
+		git(t, c.Dir, "config", "--file", filepath.Join(dir, "config"), "core.fsmonitor", "true")
+		l := listen(t, filepath.Join(dir, "fsmonitor--daemon.ipc"))
+		go func() {
+			for {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				conn.Close()
+				t.Errorf("git asked the monitor in %s", name)
+			}
+		}()
+	}
+	everyCommand(t, f, c)
 }
