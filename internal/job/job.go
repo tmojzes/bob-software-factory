@@ -56,8 +56,8 @@ type Job struct {
 	// PushedHead is the commit that was last pushed. Later ones descend from
 	// it, because nothing is ever force-pushed.
 	PushedHead string
-	// PushingHead is a commit whose push was begun. It may have arrived even
-	// if it is not PushedHead.
+	// PushingHead is a commit whose push was begun, if origin is not known to
+	// have it. It may have arrived.
 	PushingHead string
 	// BaseReturns is how often, since it was last published, the job went back
 	// from publishing to its checks because the base branch had moved.

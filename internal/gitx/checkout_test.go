@@ -490,14 +490,14 @@ func TestPushedCommit(t *testing.T) {
 	pushed := git(t, v.Dir, "rev-parse", "HEAD")
 	// Only the named commit is pushed, whatever the refs say.
 	git(t, v.Dir, "commit", "--quiet", "--allow-empty", "-m", "later")
-	if err := f.owner.Push(t.Context(), v.Dir, pushed, job); err != nil {
+	if err := f.owner.Push(t.Context(), v.Dir, pushed, job, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := git(t, f.origin, "rev-parse", job); got != pushed {
 		t.Errorf("pushed %s, want %s", got, pushed)
 	}
 	for _, name := range []string{"HEAD", job, ""} {
-		if err := f.owner.Push(t.Context(), v.Dir, name, job); err == nil {
+		if err := f.owner.Push(t.Context(), v.Dir, name, job, ""); err == nil {
 			t.Errorf("Push accepts %q", name)
 		}
 		if err := v.FetchPushed(t.Context(), f.owner, name); err == nil {
@@ -514,7 +514,7 @@ func TestPushedCommit(t *testing.T) {
 	if conflict, err := v.Merge(t.Context(), pushed, "m"); conflict != nil || err != nil {
 		t.Fatal(conflict, err)
 	}
-	if err := f.owner.Push(t.Context(), v.Dir, git(t, v.Dir, "rev-parse", "HEAD"), job); err != nil {
+	if err := f.owner.Push(t.Context(), v.Dir, git(t, v.Dir, "rev-parse", "HEAD"), job, ""); err != nil {
 		t.Error(err)
 	}
 	git(t, c.Dir, "fetch", "--quiet", v.Dir, "+refs/factory/pushed:refs/factory/pushed")

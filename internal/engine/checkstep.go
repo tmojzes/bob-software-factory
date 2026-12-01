@@ -100,7 +100,7 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if err := e.Owner.Fetch(ctx, cfg.Base); err != nil {
 		return verdict{}, err
 	}
-	pushed, err := e.pushed(ctx, *j)
+	pushed, err := e.pushed(ctx, h)
 	if err != nil {
 		return verdict{}, err
 	}
@@ -140,18 +140,24 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	return e.inspect(ctx, j, repo, into, base, cfg.Base, approved)
 }
 
-// pushed is the commit that may be on the job's branch of origin, or "". Later
-// ones have to descend from it. A push that was interrupted may have arrived,
-// unless it did not even get the commit to the owner's repo.
-func (e *Engine) pushed(ctx context.Context, j job.Job) (string, error) {
+// pushed is the last commit of the job that is known to be at origin, or "".
+// Later ones have to descend from it. Origin is asked about a push whose end is
+// not known. What did not arrive is not built on: it may have been refused.
+func (e *Engine) pushed(ctx context.Context, h *job.Handle) (string, error) {
+	j := &h.Job
 	if j.PushingHead == "" {
 		return j.PushedHead, nil
 	}
-	begun, err := e.Owner.Has(ctx, j.PushingHead)
-	if err != nil || !begun {
-		return j.PushedHead, err
+	at, err := e.Owner.RemoteHead(ctx, j.Branch)
+	if err != nil {
+		return "", fmt.Errorf("origin cannot be reached: %w", err)
 	}
-	return j.PushingHead, nil
+	if at == j.PushingHead {
+		if err := e.arrived(ctx, h, at); err != nil {
+			return "", err
+		}
+	}
+	return j.PushedHead, nil
 }
 
 // freshCheckout makes the repository to verify the job in, with the owner's

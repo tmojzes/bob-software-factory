@@ -15,7 +15,6 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/forge"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
-	"github.com/tmojzes/bob-software-factory/internal/proc"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 )
 
@@ -196,21 +195,50 @@ func (e *Engine) baseMoved(ctx context.Context, p proof, branch string) (bool, e
 	return !contained, err
 }
 
-// push pushes the proven commit, unless that has been done. If that fails
-// for a reason that is the job's own, the job is stuck.
+// push makes the proven commit that of the job's branch at origin. Origin is
+// asked what it has, before and after: what a push that was interrupted, or
+// that failed, has done there cannot be known otherwise, and what is there has
+// to be in all later commits, since nothing is ever forced. If the push fails for
+// a reason that is the job's own, the job is stuck.
 func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) error {
 	j := &h.Job
-	if j.PushedHead == p.head {
-		return nil
+	at, err := e.Owner.RemoteHead(ctx, j.Branch)
+	if err != nil {
+		return halt(ctx, h, fmt.Errorf("origin cannot be reached: %w", err))
+	}
+	if at == p.head {
+		return e.arrived(ctx, h, at)
+	}
+	if at != "" && at == j.PushingHead {
+		// Before it makes room for the next.
+		if err := e.arrived(ctx, h, at); err != nil {
+			return err
+		}
 	}
 	j.PushingHead = p.head
 	if err := h.Save(); err != nil {
 		return halt(ctx, h, err)
 	}
-	if err := e.Owner.Push(ctx, p.repo.Dir, p.head, j.Branch); err != nil {
-		return e.notPublished(ctx, h, host, err)
+	failed := e.Owner.Push(ctx, p.repo.Dir, p.head, j.Branch, e.path(j.ID, "push"+pidSuffix))
+	if failed == nil {
+		return e.arrived(ctx, h, p.head)
 	}
-	j.PushedHead, j.PushingHead = p.head, ""
+	if ctx.Err() != nil {
+		return halt(ctx, h, failed)
+	}
+	if at, err = e.Owner.RemoteHead(ctx, j.Branch); err != nil {
+		return halt(ctx, h, fmt.Errorf("%w (and origin cannot be reached: %v)", failed, err))
+	}
+	if at != p.head {
+		return e.notPublished(ctx, h, host, failed)
+	}
+	e.say("job %d: origin has the commit, although: %v", j.ID, failed)
+	return e.arrived(ctx, h, at)
+}
+
+// arrived records that origin has a commit whose push was begun.
+func (e *Engine) arrived(ctx context.Context, h *job.Handle, commit string) error {
+	h.Job.PushedHead, h.Job.PushingHead = commit, ""
 	if err := h.Save(); err != nil {
 		return halt(ctx, h, err)
 	}
@@ -230,11 +258,6 @@ func (e *Engine) notPublished(ctx context.Context, h *job.Handle, host string, e
 	}
 	if ctx.Err() != nil {
 		return halt(ctx, h, err)
-	}
-	if !errors.Is(err, proc.ErrTimeout) {
-		// Refused, with origin in reach, so it did not arrive. The job need not
-		// build on it: what was refused may be why the owner changes it.
-		h.Job.PushingHead = ""
 	}
 	return e.stick(h, err.Error(), job.Publishing)
 }

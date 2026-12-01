@@ -305,7 +305,7 @@ func TestInterruptedPushIsBuiltOn(t *testing.T) {
 			j := f.steps(h, job.Reviewing, job.Publishing)
 			// Killed before that was saved.
 			if c.arrived {
-				if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch); err != nil {
+				if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch, ""); err != nil {
 					t.Fatal(err)
 				}
 			} else if c.begun {

@@ -162,6 +162,39 @@ func (o Owner) Reachable(ctx context.Context) error {
 	return err
 }
 
+// RemoteHead asks origin which commit is at a branch. It is "" if there is no
+// such branch.
+func (o Owner) RemoteHead(ctx context.Context, branch string) (string, error) {
+	if err := checkBranch(ctx, branch); err != nil {
+		return "", err
+	}
+	repo, err := o.network(ctx)
+	if err != nil {
+		return "", err
+	}
+	out, err := repo.output(ctx, "ls-remote", "--quiet", "origin", "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	return parseRemoteHead(out, branch)
+}
+
+// parseRemoteHead finds a branch in the output of ls-remote, which also lists
+// refs whose name only ends in the one that was asked for.
+func parseRemoteHead(out, branch string) (string, error) {
+	for line := range strings.Lines(out) {
+		// <commit> TAB <ref>
+		commit, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok || checkCommit(commit) != nil {
+			return "", fmt.Errorf("git ls-remote: unexpected %q", line)
+		}
+		if ref == "refs/heads/"+branch {
+			return commit, nil
+		}
+	}
+	return "", nil
+}
+
 // Fetch updates origin/<base>.
 func (o Owner) Fetch(ctx context.Context, base string) error {
 	if err := checkBranch(ctx, base); err != nil {
@@ -333,8 +366,9 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 // to a branch of origin. It never forces: a remote branch that is not an
 // ancestor makes it fail. The owner's hooks for a push run, but in a temporary
 // worktree: they see the job's files, and cannot see or change what the owner
-// is working on.
-func (o Owner) Push(ctx context.Context, from, commit, branch string) (err error) {
+// is working on. The PID file records git push, with the hooks, while it runs.
+// After an error, RemoteHead tells whether the commit has arrived all the same.
+func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (err error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return err
 	}
@@ -360,6 +394,7 @@ func (o Owner) Push(ctx context.Context, from, commit, branch string) (err error
 	push.dir = from + pushSuffix
 	push.isRoot = true
 	push.timeout = pushTimeout
+	push.pidFile = pidFile
 
 	// A killed push may have left its worktree.
 	if err := o.removeWorktree(ctx, push.dir); err != nil {
@@ -380,7 +415,6 @@ func (o Owner) Push(ctx context.Context, from, commit, branch string) (err error
 }
 
 // Has tells whether the owner's repo has a commit, given by its full hash.
-// Push puts it there before it contacts origin.
 func (o Owner) Has(ctx context.Context, commit string) (bool, error) {
 	if err := checkCommit(commit); err != nil {
 		return false, err
@@ -720,6 +754,8 @@ type repo struct {
 	// timeout replaces gitTimeout if set, hooks core.hooksPath.
 	timeout time.Duration
 	hooks   string
+	// pidFile is where the process group is recorded while git runs.
+	pidFile string
 	// settings are more configuration, as name=value.
 	settings []string
 	// env is more environment.
@@ -796,6 +832,7 @@ func (r repo) run(ctx context.Context, args ...string) (proc.Result, error) {
 		Args:    append(argv, args...),
 		Env:     env,
 		Timeout: cmp.Or(r.timeout, gitTimeout),
+		PIDFile: r.pidFile,
 	})
 	if err != nil {
 		err = fmt.Errorf("git %s: %w", args[0], err)

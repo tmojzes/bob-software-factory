@@ -449,7 +449,7 @@ func TestPushedCommitsAreKept(t *testing.T) {
 			t.Fatal("the clone has the merge, so this test proves nothing")
 		}
 		// Published, and sent back with more to do.
-		if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch); err != nil {
+		if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch, ""); err != nil {
 			t.Fatal(err)
 		}
 		h.Job = j
@@ -464,7 +464,7 @@ func TestPushedCommitsAreKept(t *testing.T) {
 		f, h, pushed := setup(t, work)
 		j := f.steps(h, job.Reviewing)
 		git(t, f.path(1, "verify"), "merge-base", "--is-ancestor", pushed, j.CheckedHead)
-		if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch); err != nil {
+		if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch, ""); err != nil {
 			t.Error(err)
 		}
 	})

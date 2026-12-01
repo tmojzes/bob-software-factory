@@ -184,7 +184,7 @@ func commit(t *testing.T, dir, path, content string) {
 // push pushes what the clone has.
 func (f *fixture) push(c *Clone) error {
 	f.t.Helper()
-	return f.owner.Push(f.t.Context(), c.Dir, git(f.t, c.Dir, "rev-parse", "HEAD"), job)
+	return f.owner.Push(f.t.Context(), c.Dir, git(f.t, c.Dir, "rev-parse", "HEAD"), job, "")
 }
 
 func TestRepoIDAndOriginHost(t *testing.T) {
@@ -246,7 +246,7 @@ func TestErrorsHideCredentials(t *testing.T) {
 	wantHidden := func(url string) {
 		t.Helper()
 		fetchErr := f.owner.Fetch(ctx, "main")
-		pushErr := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job)
+		pushErr := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job, "")
 		_, hostErr := f.owner.OriginHost(ctx)
 		_, idErr := f.owner.RepoID(ctx)
 		all := fmt.Sprint(f.owner.Reachable(ctx), fetchErr, pushErr, hostErr, idErr)
@@ -294,6 +294,84 @@ func TestReachable(t *testing.T) {
 	}
 	if err := f.owner.Reachable(t.Context()); err == nil || !strings.Contains(err.Error(), "ls-remote") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestRemoteHead(t *testing.T) {
+	f := newFixture(t)
+	head := func(branch string) string {
+		t.Helper()
+		got, err := f.owner.RemoteHead(t.Context(), branch)
+		if err != nil {
+			t.Error(err)
+		}
+		return got
+	}
+	main := git(t, f.other, "rev-parse", "HEAD")
+	commit(t, f.other, "a.txt", "a\n")
+	later := git(t, f.other, "rev-parse", "HEAD")
+	// ls-remote takes a name for the end of one.
+	git(t, f.other, "push", "--quiet", "origin", "HEAD:refs/heads/a/b", "HEAD:refs/heads/x/refs/heads/b", "HEAD:refs/tags/b")
+	if got := head("b"); got != "" {
+		t.Errorf("b is at %s, but there is none", got)
+	}
+	git(t, f.other, "push", "--quiet", "origin", "HEAD~1:refs/heads/b")
+	for branch, want := range map[string]string{"b": main, "a/b": later, "main": main, "none": "", "refs/heads/b": ""} {
+		if got := head(branch); got != want {
+			t.Errorf("%s is at %q, want %q", branch, got, want)
+		}
+	}
+	// It asks origin, not what was fetched.
+	git(t, f.other, "push", "--quiet", "origin", "HEAD:refs/heads/b")
+	if got := head("b"); got != later {
+		t.Errorf("b is at %s", got)
+	}
+	if _, err := f.owner.RemoteHead(t.Context(), "--all"); err == nil {
+		t.Error("that is not a branch")
+	}
+	if err := os.Rename(f.origin, f.origin+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.RemoteHead(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "ls-remote") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestParseRemoteHead(t *testing.T) {
+	hash := strings.Repeat("a", 40)
+	for out, want := range map[string]string{
+		"":                           "",
+		hash + "\trefs/heads/b\n":    hash,
+		hash + "\tx/refs/heads/b\n":  "",
+		hash + "\trefs/heads/b/c\n":  "",
+		hash + "\trefs/heads/b^{}\n": "",
+		strings.Repeat("a", 64) + "\trefs/heads/b": strings.Repeat("a", 64),
+	} {
+		if got, err := parseRemoteHead(out, "b"); got != want || err != nil {
+			t.Errorf("%q: %q, %v", out, got, err)
+		}
+	}
+	for _, out := range []string{hash[:39] + "\trefs/heads/b\n", "HEAD\trefs/heads/b\n", hash + " refs/heads/b\n", "warning\n"} {
+		if got, err := parseRemoteHead(out, "b"); err == nil {
+			t.Errorf("%q: %q", out, got)
+		}
+	}
+}
+
+func TestPushLeavesAPIDFileOnlyWhileItRuns(t *testing.T) {
+	f := newFixture(t)
+	pidFile := filepath.Join(f.root, "push.pid")
+	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "pre-push"), "cp '"+pidFile+"' '"+pidFile+".seen'\n")
+	c := f.clone()
+	commit(t, c.Dir, "a.txt", "a\n")
+	if err := f.owner.Push(t.Context(), c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job, pidFile); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(readFile(t, pidFile+".seen"), "pgid") {
+		t.Error("nothing is recorded")
+	}
+	if _, err := os.Lstat(pidFile); err == nil {
+		t.Error("it is still there")
 	}
 }
 
@@ -529,7 +607,7 @@ func TestCloneFromLinkedWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(t, c.Dir, "a.txt", "a\n")
-	if err := (Owner{Dir: linked}).Push(t.Context(), c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job); err != nil {
+	if err := (Owner{Dir: linked}).Push(t.Context(), c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -542,7 +620,7 @@ func TestCloneRelativeOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(t, c.Dir, "a.txt", "a\n")
-	if err := (Owner{Dir: "owner"}).Push(t.Context(), c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job); err != nil {
+	if err := (Owner{Dir: "owner"}).Push(t.Context(), c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -592,7 +670,7 @@ func TestBadNamesAreRefused(t *testing.T) {
 		_, fetchErr := v.FetchBase(ctx, f.owner, name)
 		_, jobErr := v.FetchJob(ctx, c, name)
 		for i, err := range []error{f.owner.Fetch(ctx, name), showErr, baseErr, branchErr, fetchErr, jobErr,
-			v.Start(ctx, name, head), f.owner.Push(ctx, c.Dir, head, name)} {
+			v.Start(ctx, name, head), f.owner.Push(ctx, c.Dir, head, name, "")} {
 			if err == nil || !strings.Contains(err.Error(), "invalid branch name") {
 				t.Errorf("%q: call %d: %v", name, i, err)
 			}
@@ -637,7 +715,7 @@ func TestOwnerCheckoutUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.owner.Push(t.Context(), v.Dir, head, job); err != nil {
+	if err := f.owner.Push(t.Context(), v.Dir, head, job, ""); err != nil {
 		t.Fatal(err)
 	}
 	if after := state(); after != before {
@@ -899,7 +977,7 @@ func TestFailedPushLeavesNothing(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 		}()
-		if err := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job); !errors.Is(err, context.Canceled) {
+		if err := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job, ""); !errors.Is(err, context.Canceled) {
 			t.Errorf("got %v", err)
 		}
 		wantUnchanged()
