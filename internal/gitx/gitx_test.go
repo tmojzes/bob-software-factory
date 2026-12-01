@@ -1060,27 +1060,92 @@ func TestShowAtReadsThatCommit(t *testing.T) {
 }
 
 // expiring returns a context that ends with context.DeadlineExceeded when
-// expire is called, as one whose deadline passes does. It lets a test wait for
-// a command to be ready before timing it out.
+// expire is called, as one whose deadline passes does, or with its parent.
+// It lets a test wait for a command to be ready before timing it out.
 func expiring(parent context.Context) (ctx context.Context, expire func()) {
-	e := &expiringContext{Context: parent, done: make(chan struct{})}
-	return e, sync.OnceFunc(func() { close(e.done) })
+	inner, cancel := context.WithCancelCause(parent)
+	return &expiringContext{inner}, func() { cancel(context.DeadlineExceeded) }
 }
 
-type expiringContext struct {
-	context.Context
-	done chan struct{}
-}
-
-func (e *expiringContext) Done() <-chan struct{} { return e.done }
+type expiringContext struct{ context.Context }
 
 func (e *expiringContext) Err() error {
-	select {
-	case <-e.done:
+	if e.Context.Err() != nil && errors.Is(context.Cause(e.Context), context.DeadlineExceeded) {
 		return context.DeadlineExceeded
-	default:
-		return e.Context.Err()
 	}
+	return e.Context.Err()
+}
+
+// unauthorizedRemote makes the owner's origin a server that wants credentials.
+func unauthorizedRemote(t *testing.T, f *fixture) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("no_proxy", "*")
+	git(t, f.owner.Dir, "config", "remote.origin.url", srv.URL+"/org/thing.git")
+}
+
+// credentialPrompt makes a fetch ask program for credentials.
+func credentialPrompt(t *testing.T, f *fixture, program string) func(context.Context) error {
+	t.Helper()
+	unauthorizedRemote(t, f)
+	git(t, f.root, "config", "--global", "credential.helper", "!'"+program+"'")
+	return func(ctx context.Context) error { return f.owner.Fetch(ctx, "main") }
+}
+
+// signingPrompt makes a merge ask program to sign the commit.
+func signingPrompt(t *testing.T, f *fixture, program string) func(context.Context) (*Conflict, error) {
+	t.Helper()
+	c := f.clone()
+	commit(t, c.Dir, "b.txt", "b\n")
+	f.upstream("a.txt", "a\n")
+	f.fetch()
+	git(t, f.root, "config", "--global", "commit.gpgSign", "true")
+	git(t, f.root, "config", "--global", "gpg.program", program)
+	v, base := f.started(c)
+	return func(ctx context.Context) (*Conflict, error) { return v.Merge(ctx, base, "Merge branch 'main'") }
+}
+
+// A command that hangs ends on its own timeout, although the caller's context
+// never ends, and is not blamed on the job's clone.
+func TestGitOwnTimeout(t *testing.T) {
+	old := gitTimeout
+	t.Cleanup(func() { gitTimeout = old })
+	check := func(t *testing.T, start time.Time, err error, subcommand string) {
+		t.Helper()
+		if !errors.Is(err, proc.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, ErrClone) || !strings.Contains(err.Error(), subcommand) {
+			t.Errorf("got %v, want its own timeout naming %s", err, subcommand)
+		}
+		if took := time.Since(start); took < 5*time.Second || took > 13*time.Second {
+			t.Errorf("took %v", took)
+		}
+	}
+	t.Run("credential helper", func(t *testing.T) {
+		f := newFixture(t)
+		path := filepath.Join(f.root, "prompt")
+		writeScript(t, path, "exec sleep 60\n")
+		fetch := credentialPrompt(t, f, path)
+		gitTimeout = 5 * time.Second
+		start := time.Now()
+		check(t, start, fetch(t.Context()), "fetch")
+	})
+	t.Run("commit signing", func(t *testing.T) {
+		f := newFixture(t)
+		path := filepath.Join(f.root, "prompt")
+		writeScript(t, path, "exec sleep 60\n")
+		merge := signingPrompt(t, f, path)
+		gitTimeout = 5 * time.Second
+		start := time.Now()
+		conflict, err := merge(t.Context())
+		if conflict != nil {
+			t.Errorf("%+v", conflict)
+		}
+		check(t, start, err, "merge")
+	})
 }
 
 func TestGitNeverPrompts(t *testing.T) {
@@ -1127,26 +1192,17 @@ func TestGitNeverPrompts(t *testing.T) {
 	}
 	wantTimeout := func(t *testing.T, start time.Time, err error, subcommand string) {
 		t.Helper()
-		if !errors.Is(err, proc.ErrTimeout) || !strings.Contains(err.Error(), subcommand) {
+		if !errors.Is(err, proc.ErrTimeout) || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), subcommand) {
 			t.Errorf("got %v, want a timeout naming %s", err, subcommand)
 		}
 		if took := time.Since(start); took > 8*time.Second {
 			t.Errorf("took %v", took)
 		}
 	}
-	unauthorized := func(t *testing.T, f *fixture) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
-			w.WriteHeader(http.StatusUnauthorized)
-		}))
-		t.Cleanup(srv.Close)
-		t.Setenv("no_proxy", "*")
-		git(t, f.owner.Dir, "config", "remote.origin.url", srv.URL+"/org/thing.git")
-	}
 
 	t.Run("no credential helper", func(t *testing.T) {
 		f := newFixture(t)
-		unauthorized(t, f)
+		unauthorizedRemote(t, f)
 		err := f.owner.Reachable(t.Context())
 		if err == nil || errors.Is(err, proc.ErrTimeout) || !strings.Contains(err.Error(), "ls-remote") {
 			t.Errorf("got %v", err)
@@ -1154,30 +1210,23 @@ func TestGitNeverPrompts(t *testing.T) {
 	})
 	t.Run("credential helper", func(t *testing.T) {
 		f := newFixture(t)
-		unauthorized(t, f)
 		path, ready, wantKilled := prompt(t, f)
-		git(t, f.root, "config", "--global", "credential.helper", "!'"+path+"'")
-		start, err := timedOut(t, ready, func(ctx context.Context) error { return f.owner.Fetch(ctx, "main") })
+		fetch := credentialPrompt(t, f, path)
+		start, err := timedOut(t, ready, fetch)
 		wantTimeout(t, start, err, "fetch")
 		wantKilled()
 	})
 	t.Run("commit signing", func(t *testing.T) {
 		f := newFixture(t)
-		c := f.clone()
-		commit(t, c.Dir, "b.txt", "b\n")
-		f.upstream("a.txt", "a\n")
-		f.fetch()
 		path, ready, wantKilled := prompt(t, f)
-		git(t, f.root, "config", "--global", "commit.gpgSign", "true")
-		git(t, f.root, "config", "--global", "gpg.program", path)
-		v, base := f.started(c)
+		merge := signingPrompt(t, f, path)
 		var conflict *Conflict
 		start, err := timedOut(t, ready, func(ctx context.Context) (err error) {
-			conflict, err = v.Merge(ctx, base, "Merge branch 'main'")
+			conflict, err = merge(ctx)
 			return err
 		})
-		if conflict != nil || errors.Is(err, ErrClone) {
-			t.Errorf("%+v, %v", conflict, err)
+		if conflict != nil {
+			t.Errorf("%+v", conflict)
 		}
 		wantTimeout(t, start, err, "merge")
 		wantKilled()
