@@ -1,0 +1,575 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tmojzes/bob-software-factory/internal/fakebin"
+	"github.com/tmojzes/bob-software-factory/internal/job"
+)
+
+func TestCommands(t *testing.T) {
+	t.Run("init", func(t *testing.T) {
+		f := newFixture(t)
+		f.tool("go", "exit 0\n")
+		if err := os.Remove(filepath.Join(f.owner, ".factory.yml")); err != nil {
+			t.Fatal(err)
+		}
+		f.want(0, "init")
+		contains(t, readFile(t, filepath.Join(f.owner, ".factory.yml")), "go build ./...")
+	})
+	t.Run("add", func(t *testing.T) {
+		f := newFixture(t)
+		const feature = "retry downloads\n\nAll of them."
+		r := f.want(0, "add", feature)
+		contains(t, r.stdout, "job 1", "retry downloads", "`factory spec`")
+		if j := f.job(1); j.Stage != job.Queued || j.Feature != feature {
+			t.Errorf("job = %+v", j)
+		}
+		f.want(0, "add", "--", "-race for all tests")
+		if j := f.job(2); j.Feature != "-race for all tests" {
+			t.Errorf("job = %+v", j)
+		}
+	})
+	t.Run("spec", func(t *testing.T) {
+		f := newFixture(t)
+		t.Setenv("BOB_API_KEY", testKey)
+		f.bobs()
+		f.want(0, "add", "retry downloads")
+		r := f.want(0, "spec")
+		contains(t, r.stdout, "job 1", f.path(1, "spec.md"))
+		if j := f.job(1); j.Stage != job.SpecReady {
+			t.Errorf("job = %+v", j)
+		}
+		contains(t, f.want(0, "spec").stdout, "nothing to do")
+	})
+	t.Run("show", func(t *testing.T) {
+		f := newFixture(t)
+		f.add("retry downloads", job.SpecReady)
+		contains(t, f.want(0, "show", "1").stdout, specText("retry downloads"))
+		oneLineWith(t, f.want(1, "show", "9").stderr, "job 9", "`factory status`")
+	})
+	t.Run("approve", func(t *testing.T) {
+		f := newFixture(t)
+		for range 3 {
+			f.add("retry downloads", job.SpecReady)
+		}
+		writeFile(t, f.path(2, "spec.md"), "# no spec\n\nat all\n")
+		r := f.want(1, "approve", "1", "2", "9", "3")
+		for id, want := range map[int]job.Stage{1: job.Approved, 2: job.SpecReady, 3: job.Approved} {
+			if j := f.job(id); j.Stage != want {
+				t.Errorf("job %d is %s, want %s", id, j.Stage, want)
+			}
+		}
+		contains(t, r.stdout, "job 1: approved", "job 3: approved")
+		lines := strings.SplitAfter(r.stderr, "\n")
+		if len(lines) != 3 || lines[2] != "" {
+			t.Fatalf("want one line for each failure:\n%s", r.stderr)
+		}
+		contains(t, lines[0], "job 2", f.path(2, "spec.md"), "`factory approve 2`")
+		contains(t, lines[1], "job 9", "`factory status`")
+		writeFile(t, f.path(2, "spec.md"), specText("T"))
+		f.want(0, "approve", "2")
+	})
+	t.Run("reject", func(t *testing.T) {
+		f := newFixture(t)
+		f.add("retry downloads", job.SpecReady)
+		contains(t, f.want(0, "reject", "1", "too vague").stdout, "job 1: rejected", "`factory spec`")
+		if j := f.job(1); j.Stage != job.Queued || j.RejectReason != "too vague" {
+			t.Errorf("job = %+v", j)
+		}
+		oneLineWith(t, f.want(1, "reject", "1", "again").stderr, "job 1", "`factory spec`")
+	})
+	t.Run("run", func(t *testing.T) {
+		f := newFixture(t)
+		t.Setenv("BOB_API_KEY", testKey)
+		contains(t, f.want(0, "run").stdout, "nothing to do", "`factory status`")
+		f.bobs()
+		f.forge("OPEN")
+		f.want(0, "add", "retry downloads")
+		f.want(0, "spec")
+		f.want(0, "approve", "1")
+		contains(t, f.want(0, "run").stdout, prURL(1))
+		if j := f.job(1); j.Stage != job.PROpen {
+			t.Errorf("job = %+v", j)
+		}
+	})
+	t.Run("rework", func(t *testing.T) {
+		f := newFixture(t)
+		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+		contains(t, f.want(0, "rework", "1").stdout, "job 1", "`factory run`")
+		f.want(0, "rework", "2", "-use a timer")
+		if j := f.job(1); j.Stage != job.Rework || len(j.Notes) != 0 {
+			t.Errorf("job = %+v", j)
+		}
+		if j := f.job(2); j.Stage != job.Rework || !slices.Equal(j.Notes, []string{"-use a timer"}) {
+			t.Errorf("job = %+v", j)
+		}
+		oneLineWith(t, f.want(1, "rework", "1").stderr, "job 1", "`factory run`")
+	})
+	t.Run("status", func(t *testing.T) {
+		f := newFixture(t)
+		f.forge("MERGED")
+		f.add("retry downloads", job.PROpen, func(j *job.Job) { j.PRURL = prURL(1) })
+		contains(t, f.want(0, "status").stdout, "retry downloads  done")
+		if j := f.job(1); j.Stage != job.Done {
+			t.Errorf("job = %+v", j)
+		}
+	})
+	t.Run("drop", func(t *testing.T) {
+		f := newFixture(t)
+		f.add("retry downloads", job.SpecReady)
+		writeFile(t, f.path(1, "clone/file"), "")
+		contains(t, f.want(0, "drop", "1").stdout, "job 1: dropped")
+		if j := f.job(1); j.Stage != job.Dropped || exists(f.path(1, "clone")) {
+			t.Errorf("job = %+v", j)
+		}
+		oneLineWith(t, f.want(1, "drop", "9").stderr, "job 9", "`factory status`")
+	})
+}
+
+func TestWrongArguments(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.SpecReady)
+	t.Setenv("BOB_API_KEY", testKey)
+	for _, args := range [][]string{
+		{}, {"unknown"}, {"-x"}, {""},
+		{"init", "x"}, {"init", "-x"},
+		{"add"}, {"add", ""}, {"add", " \n"}, {"add", "two", "words"}, {"add", "-x"},
+		{"spec", "1"}, {"run", "1"}, {"status", "1"}, {"run", "-v"},
+		{"show"}, {"show", "0"}, {"show", "-1"}, {"show", "x"}, {"show", "01"}, {"show", "+1"}, {"show", "1", "2"},
+		{"show", "99999999999999999999"}, {"show", "1.0"}, {"show", ""},
+		{"approve"}, {"approve", "1", "x"}, {"approve", "1", "0"},
+		{"reject"}, {"reject", "1"}, {"reject", "1", " "}, {"reject", "x", "why"}, {"reject", "1", "two", "words"},
+		{"rework"}, {"rework", "x"}, {"rework", "1", "two", "words"},
+		{"drop"}, {"drop", "x"}, {"drop", "1", "2"},
+	} {
+		r := f.factory(args...)
+		if r.code != 2 || r.stdout != "" || !strings.Contains(r.stderr, "usage: factory") {
+			t.Errorf("factory %q: %v", args, r)
+		}
+		if strings.HasPrefix(r.stderr, "usage:") && len(args) > 0 {
+			t.Errorf("factory %q does not say what is wrong:\n%s", args, r.stderr)
+		}
+	}
+	if j := f.job(1); j.Stage != job.SpecReady || exists(f.path(2, "job.json")) {
+		t.Errorf("a command with wrong arguments has done something: %+v", j)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}} {
+		r := runMain(t.Context(), args...)
+		if r.code != 0 || r.stderr != "" {
+			t.Errorf("factory %q: %v", args, r)
+		}
+		for _, command := range []string{"init", `add "<feature>"`, "spec", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", `rework <id> ["note"]`, "status", "drop <id>"} {
+			contains(t, r.stdout, "factory "+command)
+		}
+	}
+	r := runMain(t.Context(), "approve", "-h")
+	if r.code != 0 || r.stderr != "" || !strings.HasPrefix(r.stdout, "usage: factory approve <id>...") {
+		t.Errorf("%v", r)
+	}
+}
+
+func TestOutsideARepo(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("BOB_API_KEY", testKey)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	all := [][]string{{"init"}, {"add", "x"}, {"spec"}, {"show", "1"}, {"approve", "1"}, {"reject", "1", "x"}, {"run"}, {"rework", "1"}, {"status"}, {"drop", "1"}}
+	for _, args := range all {
+		r := f.want(1, args...)
+		oneLineWith(t, r.stderr, "not in the working tree of a git repository")
+	}
+	git(t, dir, "init", "--quiet")
+	for _, args := range all[1:] {
+		r := f.want(1, args...)
+		oneLineWith(t, r.stderr, "no remote named origin")
+	}
+	if exists(filepath.Join(f.state, "factory")) {
+		t.Error("there is a job store")
+	}
+}
+
+func TestAnywhereInTheRepo(t *testing.T) {
+	f := newFixture(t)
+	sub := filepath.Join(f.owner, "a", "b")
+	writeFile(t, filepath.Join(sub, "file"), "")
+	linked := filepath.Join(filepath.Dir(f.owner), "linked")
+	git(t, f.owner, "worktree", "add", "--quiet", "--detach", linked)
+	f.want(0, "add", "from the top")
+	t.Chdir(sub)
+	f.want(0, "add", "from a directory")
+	t.Chdir(linked)
+	f.want(0, "add", "from a worktree")
+	contains(t, f.want(0, "status").stdout, "1   from the top", "2   from a directory", "3   from a worktree")
+}
+
+// Where jobs are kept, if the environment does not say it.
+func TestDefaultStateDirectory(t *testing.T) {
+	f := newFixture(t)
+	for _, dir := range []string{"", "not/absolute"} {
+		t.Setenv("XDG_STATE_HOME", dir)
+		f.want(0, "add", "retry downloads")
+	}
+	f.state = filepath.Join(os.Getenv("HOME"), ".local", "state")
+	if f.job(2).Feature != "retry downloads" {
+		t.Error("the jobs are somewhere else")
+	}
+	if exists("not") {
+		t.Error("a relative XDG_STATE_HOME was used")
+	}
+}
+
+func TestStatusTable(t *testing.T) {
+	f := newFixture(t)
+	f.forge("OPEN")
+	fakebin.GHScript(t, []fakebin.GHRule{{Match: "pr view", Responses: []fakebin.GHResponse{{Stdout: `{"state":"OPEN"}`}}}})
+	// The sample starts with job 7.
+	if err := os.MkdirAll(f.path(6, ""), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at := func(round int, cost float64) func(*job.Job) {
+		return func(j *job.Job) { j.Round, j.Cost = round, cost }
+	}
+	f.add("retry attach script download", job.PROpen, at(2, 4.1), func(j *job.Job) { j.PRURL = prURL(7) })
+	f.add("pagination for hosts", job.SpecReady, at(0, 0.3))
+	f.add("cluster name validation", job.Reviewing, at(1, 1.9))
+	f.add("parallel VSI delete", job.Stuck, at(2, 6.2))
+	r := f.want(0, "status")
+	const want = `ID  FEATURE                       STAGE       ROUND  COST  NEEDS YOU
+7   retry attach script download  pr-open     2      4.10  review PR
+8   pagination for hosts          spec-ready  -      0.30  approve spec
+9   cluster name validation       reviewing   1      1.90
+10  parallel VSI delete           stuck       2      6.20  read stuck.md
+`
+	if r.stdout != want || r.stderr != "" {
+		t.Errorf("want\n%s\ngot %v", want, r)
+	}
+}
+
+func TestStatusWithoutJobs(t *testing.T) {
+	f := newFixture(t)
+	contains(t, f.want(0, "status").stdout, "no jobs", "`factory add")
+}
+
+func TestStatusFeatureIsOnePlainLine(t *testing.T) {
+	f := newFixture(t)
+	f.add("\x1b[31mred\x1b]0;title\x07 é\u202e\u0085end\nsecond line", job.Approved)
+	f.add("x", job.Approved)
+	got := f.want(0, "status").stdout
+	for _, r := range got {
+		if r != '\n' && isControl(r) {
+			t.Errorf("%q in the table", r)
+		}
+	}
+	lines := strings.Split(got, "\n")
+	if len(lines) != 4 || lines[1] != "1   [31mred]0;title é end  approved  -      0.00" {
+		t.Errorf("got\n%s", got)
+	}
+	if strings.Index(lines[2], "approved") != strings.Index(strings.ReplaceAll(lines[1], "é", "e"), "approved") {
+		t.Errorf("the columns are not aligned:\n%s", got)
+	}
+}
+
+func TestStatusWithoutGH(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.PROpen, func(j *job.Job) { j.PRURL = prURL(1) })
+	path, err := gitExecPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", path)
+	r := f.want(0, "status")
+	if !strings.HasPrefix(r.stdout, "ID  FEATURE") || !strings.Contains(r.stdout, "review PR") {
+		t.Errorf("%v", r)
+	}
+	contains(t, r.stderr, "warning: job 1", "gh")
+}
+
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, errors.New("the disk is full") }
+
+func TestOutputFails(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.Approved)
+	var stderr bytes.Buffer
+	if code := Main(t.Context(), []string{"status"}, full{}, &stderr); code != 1 {
+		t.Errorf("exit code %d", code)
+	}
+	oneLineWith(t, stderr.String(), "the disk is full")
+}
+
+func TestStatusWhenTheStoreFails(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.Approved)
+	writeFile(t, f.path(1, "job.json"), "{")
+	contains(t, f.want(1, "status").stderr, f.path(1, "job.json"))
+}
+
+func TestWorksWhileARunIsActive(t *testing.T) {
+	f := newFixture(t)
+	f.add("being built", job.Building)
+	f.add("second", job.SpecReady)
+	f.add("third", job.SpecReady)
+	f.add("fourth", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+	f.add("fifth", job.SpecReady)
+	release, err := f.store().LockRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	h, err := f.store().Acquire(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Release()
+
+	f.want(0, "add", "sixth")
+	contains(t, f.want(0, "show", "1").stdout, "being built")
+	f.want(0, "approve", "2")
+	f.want(0, "reject", "3", "why")
+	f.want(0, "rework", "4")
+	f.want(0, "drop", "5")
+	contains(t, f.want(0, "status").stdout, "being built", "sixth")
+	oneLineWith(t, f.want(1, "drop", "1").stderr, "job 1", "in use", "`factory status`")
+
+	t.Setenv("BOB_API_KEY", testKey)
+	oneLineWith(t, f.want(1, "run").stderr, "another factory run is active")
+}
+
+func TestShow(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Round, j.Cost, j.PRURL = 2, 1.5, prURL(1) })
+	for name, content := range map[string]string{
+		"stuck.md":                          "why it is stuck",
+		"rounds/1/build.md":                 "built the first time",
+		"rounds/1/findings.md":              "findings of round 1",
+		"rounds/2/checks/checks.json":       "[]",
+		"rounds/2/checks/1.log":             "output of check 1",
+		"rounds/2/checks/2.log":             "output of check 2",
+		"rounds/2/checks/10.log":            "output of check 10",
+		"rounds/2/review-spec.md":           "review by spec",
+		"rounds/10/findings.md":             "findings of round 10",
+		"rounds/2/build.jsonl":              "the log of Bob",
+		"clone/rounds/1/findings.md":        "from the clone",
+		"verify/spec.md":                    "from the checkout",
+		"rounds/2/checks/planted/secret.md": "planted",
+	} {
+		writeFile(t, f.path(1, name), content)
+	}
+	got := f.want(0, "show", "1").stdout
+	at := 0
+	for _, want := range []string{
+		f.path(1, "spec.md"), "# retry downloads", f.path(1, "stuck.md"), "why it is stuck",
+		f.path(1, "rounds/1/build.md"), "built the first time", f.path(1, "rounds/1/findings.md"), "findings of round 1",
+		f.path(1, "rounds/2/checks/checks.json"), f.path(1, "rounds/2/checks/1.log"), "output of check 1", "output of check 2", "output of check 10",
+		f.path(1, "rounds/2/review-spec.md"), "review by spec",
+		f.path(1, "rounds/10/findings.md"), "findings of round 10",
+		"stuck", "round 2", "cost 1.50", prURL(1), f.path(1, ""),
+	} {
+		i := strings.Index(got[at:], want)
+		if i < 0 {
+			t.Fatalf("no %q after the first %d bytes of:\n%s", want, at, got)
+		}
+		at += i + len(want)
+	}
+	for _, not := range []string{"the log of Bob", "from the clone", "from the checkout", "planted"} {
+		if strings.Contains(got, not) {
+			t.Errorf("it shows %q", not)
+		}
+	}
+}
+
+func TestShowWithoutASpec(t *testing.T) {
+	f := newFixture(t)
+	f.want(0, "add", "retry downloads\n\nAll of them.")
+	contains(t, f.want(0, "show", "1").stdout, "no spec yet", "`factory spec`", "All of them.")
+}
+
+func TestShowIsCleaned(t *testing.T) {
+	f := newFixture(t)
+	f.add("x", job.SpecReady)
+	writeFile(t, f.path(1, "spec.md"), "# a\x1b[2J\x1b]52;c;aGk=\x07b\r\n\tc\x00\x7f\u009b\u202e\xff é\rover\n")
+	got := f.want(0, "show", "1").stdout
+	for _, r := range got {
+		if r != '\n' && r != '\t' && isControl(r) {
+			t.Errorf("%q in %q", r, got)
+		}
+	}
+	contains(t, got, "# a\ufffd[2J\ufffd]52;c;aGk=\ufffdb\n\tc\ufffd\ufffd\ufffd\ufffd\ufffd é\ufffdover\n")
+}
+
+func TestShowOfALargeFile(t *testing.T) {
+	f := newFixture(t)
+	f.add("x", job.Stuck)
+	var b strings.Builder
+	for n := range 200_000 {
+		fmt.Fprintf(&b, "line %d é\n", n)
+	}
+	path := f.path(1, "rounds/1/checks/1.log")
+	writeFile(t, path, b.String())
+	got := f.want(0, "show", "1").stdout
+	if len(got) > 2*maxShown || strings.Contains(got, "line 1 ") || !strings.Contains(got, "line 199999 é\n") {
+		t.Errorf("%d bytes", len(got))
+	}
+	contains(t, got, "only the end", path)
+	if strings.Contains(got, "\ufffd") {
+		t.Error("a character was cut in two")
+	}
+}
+
+func TestShowOfALargeLine(t *testing.T) {
+	f := newFixture(t)
+	f.add("x", job.Stuck)
+	writeFile(t, f.path(1, "stuck.md"), strings.Repeat("\u00e9", maxShown)+"!the end\n\n")
+	got := f.want(0, "show", "1").stdout
+	contains(t, got, "only the end", "\u00e9\u00e9!the end\n")
+	if strings.Contains(got, "\uFFFD") {
+		t.Error("a character was cut in two")
+	}
+}
+
+// Whatever a file of a job has become, show neither waits for it nor fails.
+func TestShowSkipsWhatIsNoFile(t *testing.T) {
+	f := newFixture(t)
+	f.add("x", job.SpecReady)
+	mkfifo(t, f.path(1, "stuck.md"))
+	if err := os.MkdirAll(f.path(1, "rounds/1/findings.md"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan result, 1)
+	go func() { done <- runMain(t.Context(), "show", "1") }()
+	select {
+	case r := <-done:
+		if r.code != 0 || !strings.Contains(r.stdout, specText("x")) {
+			t.Errorf("%v", r)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("show waits")
+	}
+}
+
+// What the engine says has text of Bob, gh and git in it.
+func TestWhatTheEngineSaysIsCleaned(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("BOB_API_KEY", testKey)
+	f.bobs(fakebin.Response{Final: "STUCK: no \x1b[31mway\x07"})
+	f.want(0, "add", "re\x1b[31mtry")
+	f.want(0, "spec")
+	f.want(0, "approve", "1")
+	got := f.want(0, "run").stdout
+	contains(t, got, "stuck: no \ufffd[31mway\ufffd", "re\ufffd[31mtry")
+	fakebin.GHScript(t, []fakebin.GHRule{{Match: "pr view", Responses: []fakebin.GHResponse{{Stderr: "gh \x1b[31msays", Exit: 1}}}})
+	f.add("x", job.PROpen, func(j *job.Job) { j.PRURL = prURL(2) })
+	warned := f.want(0, "status")
+	contains(t, warned.stderr, "gh ", "[31msays")
+	failed := f.want(1, "rework", "2")
+	oneLineWith(t, failed.stderr, "[31msays", "`factory rework 2`")
+	if all := got + warned.stdout + warned.stderr + failed.stderr; strings.ContainsAny(all, "\x1b\x07") {
+		t.Errorf("not cleaned: %q", all)
+	}
+}
+
+func TestMissingKey(t *testing.T) {
+	for name, set := range map[string]func(*testing.T){
+		"unset": func(*testing.T) {},
+		"empty": func(t *testing.T) { t.Setenv("BOB_API_KEY", "") },
+		"blank": func(t *testing.T) { t.Setenv("BOB_API_KEY", " \n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.add("queued", job.Queued)
+			f.add("approved", job.Approved)
+			set(t)
+			before := []job.Job{f.job(1), f.job(2)}
+			for _, command := range []string{"spec", "run"} {
+				r := f.want(3, command)
+				oneLineWith(t, r.stderr, "BOB_API_KEY", "`factory "+command+"`")
+				if r.stdout != "" {
+					t.Errorf("%v", r)
+				}
+			}
+			if len(fakebin.Calls(t)) > 0 {
+				t.Error("Bob was started")
+			}
+			for i, j := range before {
+				if got := f.job(i + 1); got.Stage != j.Stage || !got.Created.Equal(j.Created) {
+					t.Errorf("job %d is %+v, was %+v", i+1, got, j)
+				}
+			}
+			if exists(filepath.Join(filepath.Dir(f.path(1, "")), "run.lock")) || exists(f.path(1, "clone")) {
+				t.Error("the run was locked, or a job begun")
+			}
+			f.want(0, "add", "another")
+			f.want(0, "show", "1")
+			f.want(0, "status")
+			f.want(0, "drop", "1")
+			f.add("to approve", job.SpecReady)
+			f.want(0, "approve", "4")
+			f.add("to reject", job.SpecReady)
+			f.want(0, "reject", "5", "why")
+			f.add("to rework", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+			f.want(0, "rework", "6")
+		})
+	}
+}
+
+func TestRunHaltExit(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("BOB_API_KEY", testKey)
+	f.bobs()
+	f.want(0, "add", "retry downloads")
+	f.want(0, "spec")
+	f.want(0, "approve", "1")
+	f.bobs(fakebin.Response{Stderr: "first line\nError: Bob API key is required.\nlast line\n", Exit: 1, NoResult: true})
+	r := f.want(3, "run")
+	oneLineWith(t, r.stderr, "halted", "BOB_API_KEY", "`factory run`")
+	if j := f.job(1); j.Stage != job.Approved {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestSpecWhenBobIsUnavailable(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("BOB_API_KEY", testKey)
+	f.want(0, "add", "retry downloads")
+	fakebin.Script(t, []fakebin.Rule{{Responses: []fakebin.Response{{Stderr: "Error: Bob API key is required.\n", Exit: 1, NoResult: true}}}})
+	oneLineWith(t, f.want(1, "spec").stderr, "BOB_API_KEY", "`factory spec`")
+	if j := f.job(1); j.Stage != job.Queued {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestCancelled(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("BOB_API_KEY", testKey)
+	f.add("queued", job.Queued)
+	f.add("approved", job.Approved)
+	f.add("to approve", job.SpecReady)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, args := range [][]string{{"spec"}, {"run"}, {"approve", "3", "2"}, {"rework", "3"}, {"status"}} {
+		r := runMain(ctx, args...)
+		if r.code != 1 {
+			t.Errorf("factory %q: %v", args, r)
+		}
+		oneLineWith(t, r.stderr, "stopped", "job stays where it is", "`factory "+args[0])
+	}
+	if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Approved || f.job(3).Stage != job.SpecReady {
+		t.Error("a job was changed")
+	}
+}

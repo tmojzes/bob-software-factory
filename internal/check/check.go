@@ -50,7 +50,7 @@ var staleLog = regexp.MustCompile(`^[0-9]+\.log$`)
 // Run runs each command with sh -c in dir, one after another, each with its
 // own timeout. The combined output of the nth goes to <outDir>/<n>.log as it
 // arrives, and the outcomes so far go to <outDir>/checks.json after every
-// check. The environment is inherited as it is.
+// check. The environment is inherited, but for the key for Bob.
 //
 // A failing check, a timeout and a signal each end up in the Outcome, and
 // the next check still runs. A cancelled ctx stops the run: the error wraps
@@ -185,7 +185,7 @@ func save(path string, outcomes []Outcome) error {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
@@ -244,7 +244,7 @@ func tail(path string) (text string, cut bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
 		return "", false, err

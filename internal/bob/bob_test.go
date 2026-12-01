@@ -422,7 +422,7 @@ func TestBackgroundProcess(t *testing.T) {
 	}
 	for end := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
-			syscall.Kill(pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatalf("process %d is still running", pid)
 		}
 	}
@@ -577,6 +577,17 @@ func TestKeyIsRedacted(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBobGetsTheKey(t *testing.T) {
+	for _, key := range []string{"sk-test-0123456789", "short"} {
+		t.Setenv("BOB_API_KEY", key)
+		t.Setenv("WANT_KEY", key)
+		setup(t, everything(fakebin.Response{Sh: `test "$BOB_API_KEY" = "$WANT_KEY"`}))
+		if _, err := (Runner{}).Run(context.Background(), request(t)); err != nil {
+			t.Errorf("key %q: %v", key, err)
+		}
 	}
 }
 

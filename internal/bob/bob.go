@@ -114,13 +114,17 @@ func (Runner) Run(ctx context.Context, r Request) (Result, error) {
 		args = append(args, "--resume", r.Resume)
 	}
 
-	redact := newRedactor(os.Getenv("BOB_API_KEY"))
+	key, haveKey := os.LookupEnv(proc.KeyVariable)
+	redact := newRedactor(key)
 	cmd := proc.Cmd{
 		Dir:     r.Dir,
 		Args:    args,
 		Stdin:   strings.NewReader(r.Prompt),
 		Timeout: r.Timeout,
 		PIDFile: r.PIDFile,
+	}
+	if haveKey {
+		cmd.Env = []string{proc.KeyVariable + "=" + key}
 	}
 	var log *logWriter
 	if r.LogPath != "" {

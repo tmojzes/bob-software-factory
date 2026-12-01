@@ -1,0 +1,323 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
+)
+
+var (
+	// taskfiles are the names that a Taskfile may have.
+	taskfiles = []string{"Taskfile.yml", "Taskfile.yaml", "taskfile.yml"}
+	// usefulTasks are the tasks that are suggested as checks, in this order.
+	usefulTasks = []string{"build", "test", "lint", "vuln"}
+	// linterConfigs are the names that a golangci-lint configuration may have.
+	linterConfigs = []string{".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"}
+	// plainChecks are suggested if there are no such tasks.
+	plainChecks = []string{"go build ./...", "go test -race ./...", "go vet ./..."}
+)
+
+const (
+	// maxReason is how many characters of why a check fails are shown.
+	maxReason = 200
+	// maxLastLine is how much of the end of a check's output is read for that.
+	maxLastLine = 8 << 10
+)
+
+// tried is a suggested check, and why it fails, or "".
+type tried struct{ command, failure string }
+
+// init writes a .factory.yml with the checks that pass today. It only writes
+// that file, and commits nothing. What the checks change is told.
+func (a *app) init(ctx context.Context, _ []string) error {
+	owner, err := here(ctx)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(owner.Dir, config.Filename)
+	if _, err := os.Lstat(path); err == nil {
+		return alreadyThere(path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	base, err := owner.LikelyBase(ctx)
+	if err != nil {
+		return err
+	}
+	taskfile, commands, err := suggest(owner.Dir)
+	if err != nil {
+		return err
+	}
+	cfg, err := defaults()
+	if err != nil {
+		return err
+	}
+	cfg.Base = base
+	cfg.Protected = append(cfg.Protected, unprotected(owner.Dir, taskfile, cfg)...)
+
+	results, err := a.try(ctx, owner, commands, cfg.Limits.StepTimeout)
+	if err != nil {
+		return err
+	}
+	passed := slices.DeleteFunc(slices.Clone(results), func(t tried) bool { return t.failure != "" })
+	text, err := starter(cfg, results)
+	if err != nil {
+		return err
+	}
+	if len(passed) > 0 {
+		if _, err := config.Parse([]byte(text)); err != nil {
+			return fmt.Errorf("%s would not be valid: %w", path, err)
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := writeNew(path, text); err != nil {
+		return err
+	}
+	a.stdout.printf("wrote %s\nIt counts once it is committed and pushed to %s: the factory reads it from origin/%s.\n", path, base, base)
+	if len(passed) == 0 {
+		return fmt.Errorf("no check passes today, so the list in %s is empty and `factory run` would refuse it: make one pass and add it", path)
+	}
+	return nil
+}
+
+func alreadyThere(path string) error {
+	return fmt.Errorf("%s exists already, and is not overwritten", path)
+}
+
+// suggest returns the checks to try, and the Taskfile of the repo, if any.
+func suggest(dir string) (taskfile string, commands []string, err error) {
+	for _, name := range taskfiles {
+		path := filepath.Join(dir, name)
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		var file struct{ Tasks map[string]yaml.Node }
+		if err := yaml.Unmarshal(data, &file); err != nil {
+			return "", nil, fmt.Errorf("%s: %w", path, err)
+		}
+		for _, task := range usefulTasks {
+			if _, ok := file.Tasks[task]; ok {
+				commands = append(commands, "task "+task)
+			}
+		}
+		if len(commands) == 0 {
+			commands = plainChecks
+		}
+		return name, commands, nil
+	}
+	return "", plainChecks, nil
+}
+
+// defaults is the config of a file that has nothing but checks.
+func defaults() (config.Config, error) { return config.Parse([]byte("checks: [x]\n")) }
+
+// unprotected are files of the repo that decide what its checks do, under names
+// that are not among the protected ones.
+func unprotected(dir, taskfile string, cfg config.Config) (names []string) {
+	for _, name := range slices.Concat([]string{taskfile}, linterConfigs) {
+		if _, err := os.Stat(filepath.Join(dir, name)); name != "" && err == nil && len(cfg.ProtectedMatches([]string{name})) == 0 {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// try runs each check once in the owner's working tree, as the factory would.
+func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, timeout time.Duration) (results []tried, err error) {
+	before, err := owner.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Also if it was cancelled.
+	defer func() { err = errors.Join(err, a.tellChanges(context.WithoutCancel(ctx), owner, before)) }()
+	logs, err := os.MkdirTemp("", "factory-init-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(logs) }()
+
+	for _, command := range commands {
+		a.stdout.printf("trying %s\n", command)
+		outcomes, err := check.Run(ctx, owner.Dir, []string{command}, logs, "", timeout)
+		if err != nil {
+			return nil, err
+		}
+		t := tried{command: command}
+		for _, o := range outcomes {
+			if !o.Passed() {
+				t.failure = failure(o)
+			}
+		}
+		results = append(results, t)
+		if t.failure == "" {
+			a.stdout.printf("%s: passes\n", command)
+		} else {
+			a.stdout.printf("%s: fails: %s\n", command, t.failure)
+		}
+	}
+	return results, nil
+}
+
+// failure is why a check has failed, on one line.
+func failure(o check.Outcome) string {
+	why := fmt.Sprintf("exit status %d", o.ExitCode)
+	switch {
+	case o.TimedOut:
+		why = "timed out"
+	case o.ExitCode < 0:
+		why = "killed by a signal"
+	}
+	if last := lastLine(o.OutputPath); last != "" {
+		why += ": " + last
+	}
+	return clip(why, maxReason)
+}
+
+// lastLine is the last line of a file that has something to show.
+func lastLine(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	start := max(0, info.Size()-maxLastLine)
+	text, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.ToValidUTF8(string(text), ""), "\n")
+	for _, line := range slices.Backward(lines) {
+		if line = plainLine(line); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// tellChanges says what the checks have changed in the working tree.
+func (a *app) tellChanges(ctx context.Context, owner gitx.Owner, before string) error {
+	after, err := owner.Status(ctx)
+	if err != nil || after == before {
+		return err
+	}
+	a.stdout.printf("The checks have changed the working tree. `git status --porcelain` differs in:\n")
+	was, is := strings.Split(before, "\n"), strings.Split(after, "\n")
+	for _, line := range is {
+		if line != "" && !slices.Contains(was, line) {
+			a.stdout.printf("    %s\n", line)
+		}
+	}
+	for _, line := range was {
+		if line != "" && !slices.Contains(is, line) {
+			a.stdout.printf("    no longer: %s\n", line)
+		}
+	}
+	return nil
+}
+
+// starter is the text of the file. The checks that fail are comments, whose
+// text has been made one line of plain characters.
+func starter(cfg config.Config, results []tried) (string, error) {
+	var b bytes.Buffer
+	var checks bytes.Buffer
+	passed, failed := 0, 0
+	for _, t := range results {
+		if t.failure != "" {
+			failed++
+			fmt.Fprintf(&checks, "  # - %s  # %s\n", t.command, t.failure)
+			continue
+		}
+		value, err := yaml.Marshal(t.command)
+		if err != nil {
+			return "", err
+		}
+		passed++
+		fmt.Fprintf(&checks, "  - %s", value)
+	}
+
+	base, err := yaml.Marshal(cfg.Base)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&b, "# For the factory. It counts once it is on the base branch at origin.\nbase: %s", base)
+	b.WriteString("# These must pass before anyone sees a job. Each runs in a fresh checkout.\n")
+	if failed > 0 {
+		b.WriteString("# Those that are commented out failed when `factory init` tried them.\n")
+	}
+	if passed == 0 {
+		b.WriteString("# There must be at least one.\nchecks: []\n")
+	} else {
+		b.WriteString("checks:\n")
+	}
+	b.Write(checks.Bytes())
+	reviewers, err := inline(cfg.Reviewers)
+	if err != nil {
+		return "", err
+	}
+	protected, err := inline(cfg.Protected)
+	if err != nil {
+		return "", err
+	}
+	l := cfg.Limits
+	// 45m0s is 45m.
+	timeout := strings.TrimSuffix(l.StepTimeout.String(), "m0s")
+	if timeout != l.StepTimeout.String() {
+		timeout += "m"
+	}
+	fmt.Fprintf(&b, "reviewers: %s\nlimits: { rounds: %d, step-timeout: %s, step-cost: %v, step-turns: %d, job-cost: %v }\nprotected: %s\n",
+		reviewers, l.Rounds, timeout, l.StepCost, l.StepTurns, l.JobCost, protected)
+	return b.String(), nil
+}
+
+// inline is a YAML list on one line.
+func inline(values []string) (string, error) {
+	items := make([]string, len(values))
+	for i, v := range values {
+		text, err := yaml.Marshal([]string{v})
+		if err != nil {
+			return "", err
+		}
+		items[i] = strings.TrimPrefix(strings.TrimSpace(string(text)), "- ")
+	}
+	return "[" + strings.Join(items, ", ") + "]", nil
+}
+
+// writeNew writes a file that must not be there, nor a link instead of it.
+func writeNew(path, text string) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return alreadyThere(path)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(path)
+	}
+	return err
+}

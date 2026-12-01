@@ -119,6 +119,12 @@ factory/
 
 ---
 
+## The `factory` Program
+
+A separate command-line program for Go repos. Ordinary code, not an agent, decides what happens next: Bob writes the spec, you approve it, Bob builds it, the repo's own checks and reviewers pass it, and a pull request is opened. See [`docs/factory.md`](./docs/factory.md).
+
+---
+
 ## 📄 License
 
 Apache-2.0 © IBM Corp.

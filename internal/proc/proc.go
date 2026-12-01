@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,11 +28,15 @@ var killDelay = 10 * time.Second
 
 const pollInterval = 10 * time.Millisecond
 
+// KeyVariable is the environment variable with the key for Bob. Commands do
+// not inherit it: only one whose Env has it gets it.
+const KeyVariable = "BOB_API_KEY"
+
 // Cmd is a command to run.
 type Cmd struct {
 	Dir  string
 	Args []string
-	// Env is added to the inherited environment.
+	// Env is added to the inherited environment, which is without KeyVariable.
 	Env   []string
 	Stdin io.Reader
 	// Stdout also receives standard output as it is produced.
@@ -64,7 +69,8 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 
 	cmd := exec.Command(c.Args[0], c.Args[1:]...)
 	cmd.Dir = c.Dir
-	cmd.Env = append(cmd.Environ(), c.Env...)
+	inherited := slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, KeyVariable+"=") })
+	cmd.Env = append(inherited, c.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	// exec.Cmd's own copying would make Wait wait for every process that
@@ -74,14 +80,14 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	defer outRead.Close()
-	defer outWrite.Close()
+	defer func() { _ = outRead.Close() }()
+	defer func() { _ = outWrite.Close() }()
 	errRead, errWrite, err := os.Pipe()
 	if err != nil {
 		return Result{}, err
 	}
-	defer errRead.Close()
-	defer errWrite.Close()
+	defer func() { _ = errRead.Close() }()
+	defer func() { _ = errWrite.Close() }()
 	cmd.Stdout, cmd.Stderr = outWrite, errWrite
 	var copies sync.WaitGroup
 	if c.Stdin != nil {
@@ -91,8 +97,8 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 		}
 		copies.Go(func() {
 			// A command may exit without reading all its input.
-			io.Copy(stdin, c.Stdin)
-			stdin.Close()
+			_, _ = io.Copy(stdin, c.Stdin)
+			_ = stdin.Close()
 		})
 	}
 
@@ -104,14 +110,14 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	var stop error
 	if c.PIDFile != "" {
 		if stop = g.write(c.PIDFile); stop == nil {
-			defer os.Remove(c.PIDFile)
+			defer func() { _ = os.Remove(c.PIDFile) }()
 		}
 	}
 
-	outWrite.Close()
-	errWrite.Close()
-	copies.Go(func() { io.Copy(stdout, outRead) })
-	copies.Go(func() { io.Copy(stderr, errRead) })
+	_ = outWrite.Close()
+	_ = errWrite.Close()
+	copies.Go(func() { _, _ = io.Copy(stdout, outRead) })
+	copies.Go(func() { _, _ = io.Copy(stderr, errRead) })
 	copied := make(chan struct{})
 	go func() { copies.Wait(); close(copied) }()
 	var waitErr error
@@ -126,8 +132,8 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	duration := time.Since(begin)
 	// A process that left the group may still hold the output.
 	if !closedSoon(copied) {
-		outRead.Close()
-		errRead.Close()
+		_ = outRead.Close()
+		_ = errRead.Close()
 		closedSoon(copied)
 	}
 
@@ -235,7 +241,7 @@ func (g group) write(path string) error {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
@@ -244,7 +250,7 @@ func (g group) write(path string) error {
 // kill ends the group: SIGTERM, then SIGKILL after killDelay.
 func (g group) kill() error {
 	sig := syscall.SIGTERM
-	syscall.Kill(-g.PGID, sig)
+	_ = syscall.Kill(-g.PGID, sig)
 	for end := time.Now().Add(killDelay); g.alive(); time.Sleep(pollInterval) {
 		if time.Now().After(end) {
 			if sig == syscall.SIGKILL {
@@ -255,7 +261,7 @@ func (g group) kill() error {
 		}
 		if sig == syscall.SIGKILL {
 			// Repeated, to catch processes forked meanwhile.
-			syscall.Kill(-g.PGID, sig)
+			_ = syscall.Kill(-g.PGID, sig)
 		}
 	}
 	return nil

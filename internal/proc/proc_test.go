@@ -45,7 +45,7 @@ func readPID(t *testing.T, path string) int {
 	if pid <= 1 {
 		t.Fatalf("%s holds process ID %d", path, pid)
 	}
-	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	return pid
 }
 
@@ -248,7 +248,7 @@ func TestRunReturnsWhenEscapedProcessHoldsOutput(t *testing.T) {
 func TestRunReturnsWhenStdinNeverEnds(t *testing.T) {
 	shortKillDelay(t, 200*time.Millisecond)
 	r, w := io.Pipe()
-	defer w.Close()
+	defer func() { _ = w.Close() }()
 	if _, err := Run(t.Context(), Cmd{Args: []string{"true"}, Stdin: r, Timeout: limit}); err != nil {
 		t.Fatal(err)
 	}
@@ -323,9 +323,9 @@ func orphan(t *testing.T, script string, args ...string) group {
 	g.StartedBefore = time.Now()
 	g.PGID = cmd.Process.Pid
 	reaped := make(chan struct{})
-	go func() { cmd.Wait(); close(reaped) }()
+	go func() { _ = cmd.Wait(); close(reaped) }()
 	t.Cleanup(func() {
-		syscall.Kill(-g.PGID, syscall.SIGKILL)
+		_ = syscall.Kill(-g.PGID, syscall.SIGKILL)
 		<-reaped
 	})
 	return g
@@ -432,14 +432,14 @@ func TestKillStale(t *testing.T) {
 		if err := other.Start(); err != nil {
 			t.Fatal(err)
 		}
-		defer other.Process.Kill()
+		defer func() { _ = other.Process.Kill() }()
 		if err := os.WriteFile(leave, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		wantGone(t, g.PGID)
 		killStale(t, g)
-		other.Process.Kill()
-		other.Wait()
+		_ = other.Process.Kill()
+		_ = other.Wait()
 		if sig := other.ProcessState.Sys().(syscall.WaitStatus).Signal(); sig != syscall.SIGKILL {
 			t.Errorf("a process whose parent is not part of the group got %v", sig)
 		}
@@ -474,4 +474,26 @@ func TestKillStale(t *testing.T) {
 	t.Run("own group", func(t *testing.T) {
 		killStale(t, group{PGID: syscall.Getpgrp(), StartedAfter: time.Unix(0, 0), StartedBefore: time.Now()})
 	})
+}
+
+// Only Bob may see the key. Checks, hooks, git and gh get the rest.
+func TestRunKeepsTheKey(t *testing.T) {
+	t.Setenv("BOB_API_KEY", "from the environment")
+	t.Setenv("BOB_API_KEY_NOT", "passed on")
+	const script = `printf %s "${BOB_API_KEY-unset} $BOB_API_KEY_NOT"`
+	for _, tc := range []struct {
+		env  []string
+		want string
+	}{
+		{nil, "unset passed on"},
+		{[]string{"BOB_API_KEY=given"}, "given passed on"},
+	} {
+		res, err := Run(t.Context(), Cmd{Args: shell(script), Env: tc.env, Timeout: limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Stdout != tc.want {
+			t.Errorf("Env %v: the command sees %q, want %q", tc.env, res.Stdout, tc.want)
+		}
+	}
 }

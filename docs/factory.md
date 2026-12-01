@@ -1,0 +1,254 @@
+# The factory command line
+
+`factory` takes feature requests for a Go repo. Bob writes a spec for each one.
+You approve the spec. Then Bob builds it, the repo's own checks run, other Bobs
+review the result, and a pull request is opened. You come in twice: to approve
+the spec and to review the PR. In between, a job either goes on by itself or gets
+stuck with a written reason.
+
+Read [Limits and risks](#limits-and-risks) before the first run.
+
+## Install
+
+It is made for macOS. You need these on your `PATH`:
+
+- Go 1.26 or later, and `git`. Git must be able to fetch from and push to
+  `origin` without asking you anything.
+- `bob`, which is Bob Shell 2.1.0 or later.
+- `gh`, logged in to the host of `origin`: `gh auth login --hostname <host>`.
+  GitHub Enterprise works.
+- Whatever your checks use, for example `task` or `golangci-lint`.
+
+In a checkout of this repository:
+
+    go install ./cmd/factory
+
+`spec` and `run` need a key for Bob in the environment variable `BOB_API_KEY`.
+Do not put it in a repo, a Taskfile or a file that could be committed. This
+reads it without showing it or leaving it in your shell history:
+
+    read -rs BOB_API_KEY && export BOB_API_KEY
+
+The factory gives the key only to Bob. Checks, git hooks, git and `gh` do not get
+it, and the factory does not store or print it.
+
+Run `factory` from a normal shell, not inside Bob: Bob refuses to start inside
+another Bob session.
+
+## The daily loop
+
+Start `factory` in the repo to work on. Any directory or linked worktree of it
+will do.
+
+    factory init                 write a starter .factory.yml, once per repo
+    factory add "<feature>"      queue a feature
+    factory spec                 have Bob write the spec of every queued job
+    factory show <id>            read the job's files, spec first
+    factory approve <id>...      approve specs
+    factory reject <id> "<why>"  have the spec written again, with your reason
+    factory run                  work through all approved jobs, oldest first
+    factory status               list the jobs, and see which ones need you
+    factory rework <id> ["note"] send a stuck job or an open PR for another pass
+    factory drop <id>            give up on a job
+
+A usual day:
+
+1. `factory add "retry failed downloads"`, for each feature. Put `--` first if the
+   text starts with a dash.
+2. `factory spec`, then `factory show 1`. The spec is a file, and `show` prints
+   its path. Edit it as you like: `approve` takes it as it is on disk. A spec with
+   open questions that have no answer cannot be approved, so write the answers
+   into it.
+3. `factory approve 1`, then `factory run`, and do something else.
+4. `factory status`. Review the PRs it lists, and merge them yourself.
+5. If a PR needs work, comment on it and use `factory rework 1`, then
+   `factory run`. The builder gets the review threads that are not resolved, the
+   reviews, the conversation, the names of failed CI checks, and your note if you
+   give one.
+
+`run` ends when there is nothing left that it can work on. While it runs, the
+other commands can be used on other jobs, and `run` picks up what you approve or
+rework. Only one `run` at a time works on a repo.
+
+`approve`, `rework`, `spec` and `run` fetch the base branch from `origin`.
+`status` and `rework` ask `gh` about jobs that have a PR; if that fails, `status`
+warns you and still prints the table. The other commands need no network. Commits
+are made with your git name, e-mail address and signing settings.
+
+`reject` is for a spec that nothing was built from yet. `drop` removes the job's
+checkouts and keeps its other files. It does not touch a branch or PR at `origin`.
+
+## Stages
+
+| Stage | What it means | Needs you |
+|---|---|---|
+| `queued` | waits for its spec | |
+| `spec` | the spec is being written | |
+| `spec-ready` | the spec is written | approve spec |
+| `approved`, `rework` | waits for `run` | |
+| `building` | the builder works on it | |
+| `checking` | the checks run | |
+| `reviewing` | the reviewers read it | |
+| `publishing` | it is pushed and the PR is opened | |
+| `pr-open` | the PR is open | review PR |
+| `stuck` | it cannot go on by itself | read stuck.md |
+| `done`, `closed` | the PR was merged, or closed | |
+| `dropped` | you gave up on it | |
+
+If you change the spec after you approved it, what was checked and reviewed
+stops counting. `run` sends the job back to `spec-ready` before its next step. A
+job whose PR is open stays `pr-open` and says `approve spec (PR outdated)`.
+Approve the changed spec, and the builder continues on the same branch.
+
+`status` also finds out what became of the PRs: it sets a job to `done` or
+`closed` when its PR was merged or closed, and removes its checkouts. On an open
+PR that is not for the current spec, it leaves one comment that says the PR is
+outdated and should not be merged.
+
+A round is one pass of the builder, then the checks, and if they all pass, the
+reviews. Findings go back to the builder for another round. Nothing is published
+unless every check and every reviewer passed the very commit that is pushed. If
+the base branch moves before that, the job goes back to its checks, up to three
+times. After that it is published as it is, and the PR says so.
+
+## .factory.yml
+
+It is in the top directory of your repo. `factory init` writes one, with the
+checks that pass today. It tries `task build`, `task test`, `task lint` and
+`task vuln`, as far as the Taskfile has them, or else `go build ./...`,
+`go test -race ./...` and `go vet ./...`. A check that fails is written as a
+comment, for you to decide. `init` runs the checks in your working tree and tells
+you if they changed it. It never overwrites a `.factory.yml` and commits nothing.
+
+The factory reads the file from `origin`'s base branch, so it counts once it is
+committed and pushed there. Your working copy only says which branch is the base.
+Unknown keys are errors.
+
+    base: main
+    checks: [task build, task test, task lint]
+    reviewers: [spec, concurrency, security]
+    limits: { rounds: 2, step-timeout: 45m, step-cost: 5, step-turns: 200, job-cost: 20 }
+    protected: [.factory.yml, .factory/, Taskfile.yml, .golangci.yml]
+
+| Key | Default | Meaning |
+|---|---|---|
+| `base` | `main` | the branch that jobs start from and PRs go to |
+| `checks` | none, at least one is required | shell commands that must pass, run in this order; all run, even if one fails |
+| `reviewers` | `[spec, concurrency, security]` | who reviews; at least one |
+| `protected` | `[.factory.yml, .factory/, Taskfile.yml, .golangci.yml]` | paths a job may not change unless its approved spec names them; your list replaces this one |
+| `limits.rounds` | `2` | how many rounds there may be after the first |
+| `limits.step-timeout` | `45m` | how long each call of Bob, and each check, may take |
+| `limits.step-cost` | `5` | what each call of Bob may spend |
+| `limits.step-turns` | `200` | how many turns each call of Bob may take |
+| `limits.job-cost` | `20` | what a job may spend per approval or rework |
+
+An entry of `protected` is an exact path, a directory if it ends in `/`, or a
+pattern if it has `*`, `?` or `[`. A `*` does not match `/`, and upper and lower
+case make no difference. `.factory.yml` and `.factory/` are always protected. If
+your Taskfile or linter configuration has another name, list that: a job that can
+change it can weaken its own checks. `init` adds those it finds.
+
+To add a reviewer, write its instructions in `.factory/reviewers/<name>.md`, and
+list the name. A name is lower-case letters, digits and dashes, and starts with a
+letter. A file named like one of the three built-in reviewers replaces it. These
+files, too, count once they are on `origin`'s base branch. Reviewers can read the
+repo, but Bob gives them no tools to edit or to run commands.
+
+## New repos
+
+Create the repo with a remote named `origin`, a `go.mod` and one package that
+compiles. Run `factory init`, then commit and push. Setting up the rest can be an
+ordinary job: its spec names the Taskfile and linter configuration it adds under
+its protected paths, with a reason for each. Until then the checks are the plain
+`go` ones. Update `checks` afterwards.
+
+## Stuck and rework
+
+`factory show <id>` prints `stuck.md`: the stage, the reason and what you can do.
+`factory rework <id>` renews the rounds and the cost budget, and queues the job.
+Where it goes on depends on why it got stuck:
+
+| Stuck because | Goes on at |
+|---|---|
+| no usable spec was written, or that ran out of time, cost or turns | a new spec, with `factory spec`, which you approve |
+| the rounds are used up, the builder says it is stuck, or it failed or ran out of time, cost or turns | the builder |
+| it changed a protected path | the builder; or name the path in the spec and approve that |
+| a reviewer gave no usable verdict, or failed or ran out of time, cost or turns | the reviews of the same commit; those that are done are kept |
+| what the reviewers read was changed meanwhile | the reviews |
+| the push or the PR failed | publishing, if the branch is unchanged, else the checks |
+
+Only the builder reads notes, so with a note a job goes back to the builder. If it
+got stuck at its spec, the note goes to who writes that. You can also edit the
+approved spec of a stuck job and `approve` it again.
+
+## Limits and cost
+
+Costs are in Bob's own units. A limit is not exact: Bob tests it between turns, so
+a step may overspend by one turn. Before each step the factory looks at what is
+left for the job, and a step gets no more than that. Reviewers run at the same
+time and share it equally. A job that has nothing left is stuck. `COST` in the
+table is what the job has cost in total.
+
+If Bob fails, a step is tried once more. What is not a job's fault halts the whole
+run and leaves every job as it was: no key or credit, no network, a `gh` login
+that has expired. The run also halts when two jobs in a row got stuck because Bob
+failed, since that may not be because of them.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | success; that a job got stuck is no error of `run` or `spec` |
+| 1 | error, or you stopped the command |
+| 2 | wrong arguments |
+| 3 | `spec` or `run` without `BOB_API_KEY`, or a run that halted; one line says what to fix |
+
+## Where files are
+
+A job is in `~/.local/state/factory/<repo>/<id>/`, or, if `XDG_STATE_HOME` is set,
+in `$XDG_STATE_HOME/factory/<repo>/<id>/`. `<repo>` comes from the URL of `origin`.
+Nothing of a job is written into your working tree, index or branches. The job's
+directory has:
+
+- `job.json`, `spec.md`, earlier specs that you rejected, and `stuck.md`
+- `rounds/<n>/`: what the builder said, findings, the output of the checks, the
+  reviews and Bob's logs
+- `clone/`, where the builder works, and `verify/`, where the factory checks
+
+`clone/`, `verify/` and `stuck.md` are removed once the PR is merged or closed, or
+the job is dropped. The rest is kept.
+
+## Limits and risks
+
+**There is no isolation.** Bob runs unattended, as you, with your files, your
+network and your logins. It approves its own commands, and Bob's
+`--command-security` is the only guard. A builder that writes outside its clone is
+not stopped. Protected paths, the fresh checkout and the reviewers guard what is
+published. They do not guard your machine, or any system that you can reach.
+
+**Checks run with your permissions, too.** They are commands of your repo, and they
+run code that Bob wrote.
+
+**Checks start in a fresh checkout** of the job's commit with the base branch
+merged in. It has no ignored and no generated files, so checks must fetch and
+generate what they need. They must not change tracked files, commit or switch
+branches: that fails the round.
+
+**Symbolic links** that a job adds or changes must be relative, stay inside the
+repo and have no `..` in them. Otherwise the round fails.
+
+**Submodules:** work that is only inside a submodule is not part of the job. Only
+the commit that the repo records counts, so a submodule whose recorded commit was
+not updated is checked at the old one. The fresh checkout does not fetch
+submodules: a check that needs one has to do that itself.
+
+**Git hooks:** the clones are made without your git template, so your hooks and
+excludes are not in them. Your own `pre-push` hook does run when the factory
+pushes, in a temporary worktree.
+
+**Never merged, never forced:** the factory does not merge PRs, and it does not
+force-push. If someone else pushes to a job's branch, publishing gets stuck. So it
+does if `origin` has a push URL that is another repository than its fetch URL.
+
+**CI:** the factory does not wait for it. If it fails, use `rework`.
+
+**Stopping:** a `run` that you stop with Ctrl-C, or that is killed, leaves its job
+where it is. The next `run` ends what the killed one left running, and continues.
