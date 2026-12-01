@@ -454,6 +454,7 @@ func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 		"no branch":     "git update-ref -d HEAD",
 		"no status":     work + " && echo x > .git/index",
 		"unreadable":    work + " && chmod 000 .",
+		"pipe":          work + " && rm .git/config && mkfifo .git/config",
 		"no refs":       work + " && rm -rf .git/refs/factory .git/packed-refs && mkdir -p .git/refs/factory/base/x && touch .git/refs/factory/base/x/y",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -475,6 +476,13 @@ func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Where the word is in the config for another reason, the clone is fine.
+func TestCloneThatMentionsRefStorage(t *testing.T) {
+	f := newFixture(t)
+	f.builder(fakebin.Response{Sh: work + ` && git config branch.refstorage.merge refs/heads/x && git config remote.x.url https://example.com/refstorage && echo '# refStorage = files:///x' >> .git/config`})
+	f.steps(f.building(specText("T")), job.Checking, job.Reviewing)
 }
 
 func TestChecksThatBreakTheirCheckout(t *testing.T) {

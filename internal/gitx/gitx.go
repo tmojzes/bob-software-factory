@@ -4,6 +4,7 @@
 package gitx
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -299,6 +300,11 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 	if err := fresh.copyIdentity(ctx, o); err != nil {
 		return nil, err
 	}
+	// The owner's setting would put a socket into the repository when the
+	// builder uses git.
+	if _, err := fresh.output(ctx, "config", "--local", "core.fsmonitor", "false"); err != nil {
+		return nil, err
+	}
 	if _, err := fresh.output(ctx, "checkout", "--quiet", "--no-track", "-b", branch, baseRef, "--"); err != nil {
 		return nil, err
 	}
@@ -403,61 +409,70 @@ func (o Owner) removeWorktree(ctx context.Context, path string) error {
 	return err
 }
 
+// maxConfig is how large the configuration of a clone may be.
+const maxConfig = 1 << 20
+
 // checkContained refuses a clone's repository that has a part elsewhere, where
-// git would write to, too.
-func checkContained(gitDir string) error {
-	info, err := os.Lstat(gitDir)
+// git would write to, too, or one that git could wait for. It is ErrClone.
+func checkContained(ctx context.Context, gitDir string) error {
+	refused := func(err error) error {
+		if ctx.Err() != nil || errors.Is(err, syscall.ENOSPC) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", ErrClone, err)
+	}
+	hooks := filepath.Join(gitDir, "hooks")
+	err := filepath.WalkDir(gitDir, func(path string, d fs.DirEntry, err error) error {
+		if err = errors.Join(err, ctx.Err()); err != nil {
+			return err
+		}
+		if !d.IsDir() && (!d.Type().IsRegular() || path == gitDir) {
+			return fmt.Errorf("%s is not a regular file or a directory", path)
+		}
+		if path == hooks && d.IsDir() {
+			return fs.SkipDir // they do not run
+		}
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", gitDir)
-	}
-	for _, dir := range []string{gitDir, filepath.Join(gitDir, "objects")} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			// Hooks do not run.
-			if entry.Type()&fs.ModeSymlink != 0 && entry.Name() != "hooks" {
-				return fmt.Errorf("%s is a symbolic link", filepath.Join(dir, entry.Name()))
-			}
-		}
-	}
-	for _, name := range []string{"refs", "logs"} {
-		err := filepath.WalkDir(filepath.Join(gitDir, name), func(path string, d fs.DirEntry, err error) error {
-			if err == nil && d.Type()&fs.ModeSymlink != 0 {
-				err = fmt.Errorf("%s is a symbolic link", path)
-			}
-			return err
-		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
+		return refused(err)
 	}
 	for _, name := range []string{"commondir", "objects/info/alternates"} {
 		path := filepath.Join(gitDir, name)
 		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("%s leads to another repository", path)
+			return refused(fmt.Errorf("%s leads to another repository", path))
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return refused(err)
 		}
 	}
-	config, err := os.ReadFile(filepath.Join(gitDir, "config"))
+
+	// The setting that may name a place for the refs.
+	config := filepath.Join(gitDir, "config")
+	if info, err := os.Lstat(config); err != nil {
+		return refused(err)
+	} else if info.Size() > maxConfig {
+		return refused(fmt.Errorf("%s is larger than %d bytes", config, maxConfig))
+	}
+	text, err := os.ReadFile(config)
+	if err != nil {
+		return refused(err)
+	}
+	if !bytes.Contains(bytes.ToLower(text), []byte("refstorage")) {
+		return nil
+	}
+	// Beside the clone, not in it, where git would open its repository.
+	r := repo{dir: filepath.Dir(filepath.Dir(gitDir)), isRoot: true, fault: ErrClone, hangs: ErrClone}
+	settings, err := r.config(ctx, `^extensions\.refstorage$`, "--file", config)
 	if err != nil {
 		return err
 	}
-	for _, setting := range refStorage.FindAllSubmatch(config, -1) {
-		if kind := string(setting[1]); kind != "files" && kind != "reftable" {
-			return fmt.Errorf("%s keeps the refs in %s", filepath.Join(gitDir, "config"), kind)
+	for _, kind := range settings["extensions.refstorage"] {
+		if kind != "files" && kind != "reftable" {
+			return refused(fmt.Errorf("%s keeps the refs in %s", config, kind))
 		}
 	}
 	return nil
 }
-
-// refStorage matches the setting that may name a place for the refs.
-var refStorage = regexp.MustCompile(`(?i)refstorage[^\S\n]*=?[^\S\n]*([^\n]*?)[^\S\n]*(?:\n|$)`)
 
 // Refresh gives the clone the owner's identity settings, and as refs for the
 // builder the base branch and, if pushed is set, the commit that was pushed
@@ -493,18 +508,18 @@ func (c *Clone) FastForward(ctx context.Context, v *Checkout, commit string) err
 // RemoveStaleLocks removes lock files that a killed git left in the clone.
 // Nothing may be running in the clone.
 func (c *Clone) RemoveStaleLocks(ctx context.Context) error {
-	err := c.removeLocks(ctx)
+	dir := filepath.Join(c.Dir, ".git")
+	if err := checkContained(ctx, dir); err != nil {
+		return err
+	}
+	err := removeLocks(ctx, dir)
 	if err == nil || ctx.Err() != nil || errors.Is(err, syscall.ENOSPC) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrClone, err)
 }
 
-func (c *Clone) removeLocks(ctx context.Context) error {
-	dir := filepath.Join(c.Dir, ".git")
-	if err := checkContained(dir); err != nil {
-		return err
-	}
+func removeLocks(ctx context.Context, dir string) error {
 	for _, name := range []string{"index.lock", "HEAD.lock", "config.lock", "packed-refs.lock"} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -713,7 +728,8 @@ func (o Owner) repo() repo { return repo{dir: o.Dir} }
 
 func (c *Clone) repo() repo {
 	return repo{dir: c.Dir, isRoot: true, gitDir: filepath.Join(c.Dir, ".git"), hooks: os.DevNull,
-		fault: ErrClone, hangs: ErrClone, settings: []string{"submodule.recurse=false"}}
+		fault: ErrClone, hangs: ErrClone,
+		settings: []string{"submodule.recurse=false", "fetch.writeCommitGraph=false", "core.fsmonitor=false"}}
 }
 
 // output runs git and returns what it prints. A non-zero exit is an error.
@@ -767,8 +783,8 @@ func (r repo) run(ctx context.Context, args ...string) (proc.Result, error) {
 		if err != nil {
 			return proc.Result{}, err
 		}
-		if err := checkContained(gitDir); err != nil {
-			return proc.Result{}, fmt.Errorf("%w: %w", r.fault, err)
+		if err := checkContained(ctx, gitDir); err != nil {
+			return proc.Result{}, err
 		}
 		argv = append(argv, "--git-dir="+gitDir, "--work-tree="+dir)
 		// Reading must not write either, such as the index of an embedded

@@ -16,6 +16,16 @@ import (
 // bad commits a file that the check `grep -q yes result.txt` fails on.
 const bad = "echo bad > result.txt && git add . && git commit --quiet -m work && "
 
+// sameName skips the test on a file system that keeps the names apart.
+func sameName(t *testing.T, a, b string) {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, a), "")
+	if !exists(filepath.Join(dir, b)) {
+		t.Skip("this file system keeps the spellings apart")
+	}
+}
+
 // Whatever a builder does in its clone, the checks decide about what is
 // committed. In each case the check passes in the clone, on content that the
 // commit does not have.
@@ -29,9 +39,12 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 	for name, c := range map[string]struct{ sh, checks string }{
 		"link through another case": {alias("s", "\u017f"), isYes},
 		"link through another form": {alias("\u00e9", "e\u0301"), isYes},
-		"link to a later file":      {"ln -s . s && ln -s \u017f/../checks.pid result.txt && git add . && git commit --quiet -m link", `"test -e result.txt || test -L result.txt"`},
-		"assume-unchanged":          {bad + "git update-index --assume-unchanged result.txt && echo yes > result.txt", isYes},
-		"skip-worktree":             {bad + "git update-index --skip-worktree result.txt && echo yes > result.txt", isYes},
+		"link through a later name": {alias("s", "build/../\u017f"), `"mkdir -p build && grep -q yes result.txt"`},
+		"link through a long path": {`p=$(printf '%0200d/%0200d/%0200d/%0200d/%0160d' 0 0 0 0 0) && mkdir -p $p && echo yes > .git/hidden && touch $p/x && ln -s . s &&
+			ln -s $p/../../../../../ſ/../clone/.git/hidden result.txt && git add . && git commit --quiet -m link`, isYes},
+		"link to a later file": {"ln -s . s && ln -s \u017f/../checks.pid result.txt && git add . && git commit --quiet -m link", `"test -e result.txt || test -L result.txt"`},
+		"assume-unchanged":     {bad + "git update-index --assume-unchanged result.txt && echo yes > result.txt", isYes},
+		"skip-worktree":        {bad + "git update-index --skip-worktree result.txt && echo yes > result.txt", isYes},
 		"fsmonitor": {bad + `printf '#!/bin/sh\nprintf "token\\0"\n' > .git/monitor && chmod +x .git/monitor && git config core.fsmonitor "$PWD/.git/monitor" &&
 			git update-index --fsmonitor && git status && echo yes > result.txt`, isYes},
 		"core.worktree":             {bad + "mkdir .git/pristine && git --work-tree=.git/pristine checkout --quiet --force HEAD -- . && git config core.worktree pristine && echo yes > result.txt", isYes},
@@ -46,6 +59,10 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 		"absolute link":              {`echo yes > .git/hidden && ln -s "$PWD/.git/hidden" result.txt && git add . && git commit --quiet -m link`, isYes},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if strings.HasPrefix(name, "link through") {
+				sameName(t, "s", "\u017f")
+				sameName(t, "\u00e9", "e\u0301")
+			}
 			f := newFixture(t)
 			f.checks(c.checks)
 			f.builder(fakebin.Response{Sh: c.sh})
@@ -53,9 +70,7 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 			f.steps(h, job.Checking)
 			check := exec.Command("sh", "-c", strings.Trim(c.checks, `"`))
 			check.Dir = f.path(1, "clone")
-			if err := check.Run(); err != nil && strings.HasPrefix(name, "link through") {
-				t.Skip("this file system keeps the spellings apart")
-			} else if err != nil {
+			if err := check.Run(); err != nil {
 				t.Fatalf("the check does not pass in the clone: %v", err)
 			}
 			if err := f.step(h); err != nil {
@@ -172,10 +187,18 @@ func TestInheritedLinks(t *testing.T) {
 		"led inside, still does":    {"dir/keep", "echo yes > dir/keep && git commit --quiet -am work", job.Reviewing},
 		"led outside already":       {"../other/hidden", work, job.Reviewing},
 		"dangling":                  {"no/such/file", work, job.Reviewing},
+		"cannot be followed":        {strings.Repeat("x", 300) + "/../s/keep", work, job.Building},
+		"leaves a missing name":     {"no/such/../../s/keep", work, job.Reviewing},
 		"loop":                      {"result.txt", work, job.Reviewing},
+		"led inside, leads outside by another name": {"build/../\u017f/../clone/.git/hidden", "git rm --quiet -r s && ln -s . s && git add s && git commit --quiet -m link", job.Building},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
+			writeFile(t, filepath.Join(f.other, "s", "keep"), "kept\n")
+			git(t, f.other, "add", "s")
+			if strings.Contains(c.target, "\u017f") {
+				sameName(t, "s", "\u017f")
+			}
 			if err := os.Symlink(c.target, filepath.Join(f.other, "result.txt")); err != nil {
 				t.Fatal(err)
 			}
@@ -191,6 +214,21 @@ func TestInheritedLinks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A link of the base branch that leads outside is left alone, but the job may
+// not use it.
+func TestLinkThroughInheritedOne(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Symlink("..", filepath.Join(f.other, "up")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.other, "add", "up")
+	f.upstream("x.txt", "x")
+	f.builder(fakebin.Response{Sh: "echo yes > .git/hidden && ln -s up/clone/.git/hidden result.txt && git add . && git commit --quiet -m link"})
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking, job.Building)
+	contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "result.txt -> up/clone/.git/hidden")
 }
 
 // contentOf is every file below dir, with its mode and content.
@@ -224,6 +262,7 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 		"commondir":           `echo "$victim/.git" > .git/commondir`,
 		"config":              `ln -sf "$victim/.git/config" .git/config`,
 		"refs of the factory": `rm -rf .git/refs/factory && ln -s "$victim/.git/refs/tags" .git/refs/factory`,
+		"commit graph":        `git config fetch.writeCommitGraph true && mkdir -p .git/objects/info && ln -s "$victim/.git/objects/info/commit-graphs" .git/objects/info/commit-graphs`,
 		"reflog":              `mkdir -p .git/logs && rm -f .git/logs/HEAD && ln -s "$victim/a.txt" .git/logs/HEAD`,
 		"ref storage":         `git fetch --quiet "$victim" HEAD && git config core.repositoryFormatVersion 1 && git config extensions.refStorage "files://$victim/.git"`,
 		"embedded":            `git clone --quiet "$victim" sub && git add sub && git commit --quiet -m sub && rm -rf sub/.git && echo "gitdir: $victim/.git" > sub/.git`,
@@ -237,6 +276,7 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 			writeFile(t, filepath.Join(victim, "a.txt"), "a\n")
 			git(t, victim, "add", ".")
 			git(t, victim, "commit", "--quiet", "-m", "a")
+			git(t, victim, "commit-graph", "write", "--split", "--reachable")
 			git(t, victim, "checkout", "--quiet", "-b", "factory/1-retry-downloads")
 			// So that git would refresh the index if it looked.
 			os.Chtimes(filepath.Join(victim, "a.txt"), time.Unix(1e9, 0), time.Unix(1e9, 0))

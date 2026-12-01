@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -329,8 +330,9 @@ func TestBrokenClones(t *testing.T) {
 func TestCloneThatMakesGitHang(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
-	writeScript(t, filepath.Join(c.Dir, ".git", "monitor"), "sleep 60\n")
-	git(t, c.Dir, "config", "core.fsmonitor", filepath.Join(c.Dir, ".git", "monitor"))
+	writeFile(t, filepath.Join(c.Dir, ".git", "info", "attributes"), "* filter=slow\n")
+	git(t, c.Dir, "config", "filter.slow.clean", "sleep 60; cat")
+	writeFile(t, filepath.Join(c.Dir, "Taskfile.yml"), "changed\n")
 	old := gitTimeout
 	gitTimeout = time.Second
 	t.Cleanup(func() { gitTimeout = old })
@@ -600,7 +602,10 @@ func TestBadLinks(t *testing.T) {
 	f.upstream("x.txt", "x")
 	f.fetch()
 	c := f.clone()
+	// What is spelled differently is a matter for the engine's tests.
 	bad := map[string]string{
+		"deep/fine":   "../x.txt",
+		"round":       "deep/../deep/./fine",
 		"absolute":    "/etc/hosts",
 		"up":          "../clone/.git/hidden",
 		"deep/up":     "../../verify",
@@ -613,16 +618,14 @@ func TestBadLinks(t *testing.T) {
 		"git":         ".git/config",
 		"via":         "dirlink/../../x",
 		"old":         "inherited/x",
-		"folded":      "INHERITED/x",
 	}
 	good := map[string]string{
-		"fine":      "x.txt",
-		"deep/fine": "../x.txt",
-		"dirlink":   "deep",
-		"into":      "dirlink/fine",
-		"dangling":  "no/such/file",
-		"round":     "deep/../deep/./fine",
-		"dots":      "..x",
+		"fine":       "x.txt",
+		"deep/below": "lower/x",
+		"dirlink":    "deep",
+		"into":       "dirlink/./below",
+		"dangling":   "no/such/file",
+		"dots":       "..x",
 	}
 	for path, target := range bad {
 		link(c.Dir, path, target)
@@ -672,7 +675,44 @@ func TestLinkWithNUL(t *testing.T) {
 	git(t, c.Dir, "commit", "--quiet", "-m", "links")
 	v, base := f.merged(c)
 	links, err := v.BadLinks(t.Context(), base)
-	if err != nil || len(links) != 2 || links[0].Path != "a" || !strings.Contains(links[0].Why, "NUL") || links[1].Path != "result.txt" {
+	if err != nil || len(links) != 2 || links[0].Path != "a" || !strings.Contains(links[0].Why, "not text") || links[1].Path != "result.txt" {
+		t.Errorf("%+v, %v", links, err)
+	}
+}
+
+func TestLinkThatIsNotText(t *testing.T) {
+	for target, want := range map[string]string{
+		"a/b": "", "a/..b/c": "", "./a": "", "\u00e9": "",
+		"a\x00b": "not text", "a\xffb": "not text", "/a": "absolute", "..": "..", "a/../b": "..",
+	} {
+		if got := notPlain(target); (got == "") != (want == "") || !strings.Contains(got, want) {
+			t.Errorf("%q: %q", target, got)
+		}
+	}
+}
+
+// A loop of the base branch leads nowhere, until the job breaks it.
+func TestLoopThatIsBroken(t *testing.T) {
+	f := newFixture(t)
+	for path, target := range map[string]string{"a": "b/../../x", "b": "c", "c": "b"} {
+		if err := os.Symlink(target, filepath.Join(f.other, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, f.other, "add", ".")
+	f.upstream("x.txt", "x")
+	f.fetch()
+	c := f.clone()
+	commit(t, c.Dir, "y.txt", "y")
+	v, base := f.merged(c)
+	if links, err := v.BadLinks(t.Context(), base); err != nil || len(links) != 0 {
+		t.Errorf("%+v, %v", links, err)
+	}
+	git(t, c.Dir, "rm", "--quiet", "c")
+	commit(t, c.Dir, "c/x", "x")
+	v, base = f.merged(c)
+	links, err := v.BadLinks(t.Context(), base)
+	if err != nil || len(links) != 1 || links[0].Path != "a" {
 		t.Errorf("%+v, %v", links, err)
 	}
 }
@@ -753,9 +793,24 @@ func TestCloneWithAPartElsewhere(t *testing.T) {
 		},
 		"no config": func(t *testing.T) { os.Remove(filepath.Join(dir, "config")) },
 	}
-	for _, name := range []string{"config", "refs", "objects", "index", "HEAD", "packed-refs", "logs", "objects/info", "objects/pack",
-		"objects/info/alternates", "refs/factory", "refs/heads/x", "logs/HEAD", "ORIG_HEAD", "info"} {
+	for _, name := range []string{"config", "refs", "objects", "index", "HEAD", "packed-refs", "logs", "hooks", "objects/info", "objects/pack",
+		"objects/info/alternates", "objects/info/commit-graphs", "objects/aa/x", "refs/factory", "refs/heads/x", "logs/HEAD", "ORIG_HEAD",
+		"info", "modules/x/config", "anything/else"} {
 		cases["link "+name] = func(t *testing.T) { link(t, name) }
+	}
+	for _, name := range []string{"config", "HEAD", "refs/heads/x", "anything/else"} {
+		cases["pipe "+name] = func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.RemoveAll(path), syscall.Mkfifo(path, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cases["large config"] = func(t *testing.T) {
+		writeFile(t, filepath.Join(dir, "config"), config+"#"+strings.Repeat("x", maxConfig))
+	}
+	cases["ref storage on the line of the section"] = func(t *testing.T) {
+		writeFile(t, filepath.Join(dir, "config"), config+"[extensions] REFSTORAGE = \"fi\"les:///x\n")
 	}
 	for name, damage := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -778,7 +833,7 @@ func TestCloneWithAPartElsewhere(t *testing.T) {
 	// Other settings and links are fine.
 	writeFile(t, filepath.Join(dir, "config"), strings.Replace(config, "repositoryformatversion = 0", "repositoryformatversion = 1", 1)+
 		"[extensions]\n\trefstorage = files\n")
-	link(t, "hooks")
+	link(t, "hooks/post-merge")
 	if err := c.Refresh(t.Context(), f.owner, v, false); err != nil {
 		t.Error(err)
 	}

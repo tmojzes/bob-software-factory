@@ -414,8 +414,8 @@ func badLinks(links []gitx.Link) string {
 	for i, l := range links {
 		list[i] = l.String()
 	}
-	return "These symbolic links lead outside the repository, where nobody else has what is there. " +
-		"Commit the content itself, or a link to a file in the repository.\n\n" + lines(list)
+	return "These symbolic links lead outside the repository, where nobody else has what is there, or could do so. " +
+		"Commit a copy of the content, or a link that has no `..` in its target and is not absolute.\n\n" + lines(list)
 }
 
 func protectedChanged(paths []string, base string) string {

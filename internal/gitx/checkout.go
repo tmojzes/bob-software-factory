@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 )
 
 // Checkout is a repository of the program's own, to verify a job in. It takes
@@ -104,8 +105,8 @@ func (v *Checkout) FetchJob(ctx context.Context, c *Clone, branch string) (strin
 	if err != nil {
 		return "", err
 	}
-	if err := checkContained(filepath.Join(dir, ".git")); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrClone, err)
+	if err := checkContained(ctx, filepath.Join(dir, ".git")); err != nil {
+		return "", err
 	}
 	r := v.repo()
 	r.fault, r.hangs = ErrClone, ErrClone
@@ -328,13 +329,12 @@ func printable(s string) string {
 	return s
 }
 
-// BadLinks lists the symbolic links in HEAD that lead outside its tree, where
-// a check would find what is not in the commit, and those that HEAD adds or
-// changes compared with base and that are not checked out as they are. A link
-// that led outside in base, too, is none of them. The checkout must be fresh.
-//
-// Where a link leads is decided twice: from the commit, and by asking the file
-// system, which may take different names for the same.
+// BadLinks lists the symbolic links in HEAD through which a check could find
+// what is not in the commit. Those are the links that HEAD adds or changes
+// compared with base, unless they plainly lead further down and are checked
+// out as they are, and those that lead outside the checkout on the file
+// system. A link that led outside in base, too, is none of them. The checkout
+// must be fresh.
 func (v *Checkout) BadLinks(ctx context.Context, base string) ([]Link, error) {
 	if err := checkCommit(base); err != nil {
 		return nil, err
@@ -347,40 +347,46 @@ func (v *Checkout) BadLinks(ctx context.Context, base string) ([]Link, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Relative to this, no path is too long, and none leads out.
+	root, err := os.OpenRoot(v.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	look, err := onDisk(root)
+	if err != nil {
+		return nil, err
+	}
 	var bad []Link
 	for _, path := range slices.Sorted(maps.Keys(links)) {
 		target := links[path]
-		why := ""
-		if old, ok := before[path]; !ok || old != target {
-			why = v.notAsCommitted(path, target)
-			if why == "" {
-				why = follow(path, inTree(links))
+		why, was := "", ""
+		if old, ok := before[path]; ok && old == target {
+			was = follow(path, inTree(before))
+		} else if why = notPlain(target); why == "" {
+			if got, err := root.Readlink(path); err != nil || got != target {
+				why = "is not checked out like that"
 			}
-		} else if was := follow(path, inTree(before)); was == "" || was == loops {
-			why = follow(path, inTree(links))
-			if why == loops && was == loops {
-				why = ""
-			}
-		} else {
-			continue // it led outside already
 		}
-		if onDisk := follow(path, v.onDisk); why == "" && onDisk != loops {
-			why = onDisk
+		if why == "" {
+			why = follow(path, look)
 		}
-		if why != "" {
+		if why != "" && (was == "" || was == loops && why != loops) {
 			bad = append(bad, Link{Path: path, Target: target, Why: why})
 		}
 	}
 	return bad, nil
 }
 
-// notAsCommitted tells what is wrong with a link that is checked out.
-func (v *Checkout) notAsCommitted(path, target string) string {
-	if strings.Contains(target, "\x00") {
-		return "has a NUL in its target"
-	}
-	if got, err := os.Readlink(filepath.Join(v.Dir, path)); err != nil || got != target {
-		return "is not checked out like that"
+// notPlain tells why a link to target may not be added.
+func notPlain(target string) string {
+	switch {
+	case strings.Contains(target, "\x00"), !utf8.ValidString(target):
+		return "has a target that is not text"
+	case strings.HasPrefix(target, "/"):
+		return "leads to an absolute path"
+	case slices.Contains(strings.Split(target, "/"), ".."):
+		return "has .. in its target"
 	}
 	return ""
 }
@@ -435,50 +441,44 @@ const maxLinks = 40
 // loops is what follow says of a link that leads nowhere.
 const loops = "leads in a loop"
 
-// A lookup tells what follow meets at a path: the target, if it is a link,
-// whether nothing beyond it exists, and why it must not be there, if so.
-type lookup func(path string) (target string, ends bool, why string)
+// A lookup tells what follow meets at a path: the target, if it is a link, and
+// why it must not be there, if so. What does not exist is like a directory.
+type lookup func(path string) (target, why string)
 
 // inTree looks links up in a commit.
 func inTree(links map[string]string) lookup {
-	// Where the file system ignores case, a link is found by any spelling.
-	folded := map[string]string{}
-	for path, target := range links {
-		folded[strings.ToLower(path)] = target
-	}
-	return func(path string) (string, bool, string) {
-		if strings.EqualFold(path, ".git") {
-			return "", false, "leads into .git"
+	return func(path string) (string, string) {
+		if path == ".git" {
+			return "", "leads into .git"
 		}
-		target, ok := links[path]
-		if !ok {
-			target = folded[strings.ToLower(path)]
-		}
-		return target, false, ""
+		return links[path], ""
 	}
 }
 
-// onDisk looks links up in the files of the checkout.
-func (v *Checkout) onDisk(path string) (string, bool, string) {
-	full := filepath.Join(v.Dir, path)
-	info, err := os.Lstat(full)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
-		return "", true, ""
-	}
+// onDisk looks links up in a checkout, as the file system has them.
+func onDisk(root *os.Root) (lookup, error) {
+	git, err := root.Lstat(".git")
 	if err != nil {
-		return "", false, "cannot be followed"
+		return nil, err
 	}
-	if git, err := os.Lstat(filepath.Join(v.Dir, ".git")); err != nil || os.SameFile(info, git) {
-		return "", false, "leads into .git"
-	}
-	if info.Mode()&fs.ModeSymlink == 0 {
-		return "", false, ""
-	}
-	target, err := os.Readlink(full)
-	if err != nil {
-		return "", false, "cannot be followed"
-	}
-	return target, false, ""
+	return func(path string) (string, string) {
+		info, err := root.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			return "", ""
+		case err != nil:
+			return "", "cannot be followed"
+		case os.SameFile(info, git):
+			return "", "leads into .git"
+		case info.Mode()&fs.ModeSymlink == 0:
+			return "", ""
+		}
+		target, err := root.Readlink(path)
+		if err != nil {
+			return "", "cannot be followed"
+		}
+		return target, ""
+	}, nil
 }
 
 // follow tells why following the link at path, one name after the other, ends
@@ -500,8 +500,8 @@ func follow(path string, look lookup) string {
 			continue
 		}
 		at = append(slices.Clip(at), name)
-		target, ends, why := look(strings.Join(at, "/"))
-		if ends || why != "" {
+		target, why := look(strings.Join(at, "/"))
+		if why != "" {
 			return why
 		}
 		if target == "" {

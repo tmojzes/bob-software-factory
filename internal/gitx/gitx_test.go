@@ -366,6 +366,20 @@ func TestShow(t *testing.T) {
 	}
 }
 
+// A monitor's socket would make the clone one that is refused.
+func TestCloneSetsNoMonitor(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.root, "config", "--global", "core.fsmonitor", "true")
+	c := f.clone()
+	git(t, c.Dir, "status")
+	if _, err := c.Dirty(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if got := git(t, c.Dir, "config", "core.fsmonitor"); got != "false" {
+		t.Errorf("core.fsmonitor is %s", got)
+	}
+}
+
 func TestCloneHasNoRemote(t *testing.T) {
 	f := newFixture(t)
 	f.upstream("new.txt", "new\n")
