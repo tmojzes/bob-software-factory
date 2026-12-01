@@ -37,6 +37,8 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 		next, err = e.reentry(ctx, *j, note)
 	case job.PROpen:
 		notes, err = e.prNotes(ctx, h, note)
+		// The PR is for the current spec, or there is an error.
+		j.PROutdated, j.OutdatedComment = false, false
 	default:
 		return fmt.Errorf("job %d is in stage %s: only a job that is stuck or has an open PR can be reworked", id, j.Stage)
 	}
@@ -54,7 +56,8 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 		proceed = "factory spec"
 		j.Stage, j.Next = job.Queued, ""
 		if note != "" {
-			j.RejectReason = note
+			// With a reason that no spec has answered yet.
+			j.RejectReason = strings.TrimSpace(j.RejectReason + "\n\n" + note)
 		}
 	} else {
 		j.Stage, j.Next = job.Rework, next

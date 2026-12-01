@@ -95,10 +95,6 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	if err := h.Save(); err != nil {
 		return halt(ctx, h, err)
 	}
-	// Left by an attempt that was interrupted after it had failed the round.
-	if err := removeFile(e.findingsPath(*j)); err != nil {
-		return halt(ctx, h, err)
-	}
 	repo, err := e.renewCheckout(ctx, *j)
 	switch {
 	case err == nil:
@@ -143,8 +139,7 @@ func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.C
 	if changed != "" {
 		return e.stick(h, "what the reviewers read was changed while they did, so their reviews do not count:\n\n"+changed, job.Reviewing)
 	}
-	messages := map[string]string{}
-	passed := true
+	messages, wanted := map[string]string{}, map[string]string{}
 	var failed []error
 	for _, r := range reviewers {
 		if r.err != nil {
@@ -156,15 +151,24 @@ func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.C
 			return halt(ctx, h, err)
 		}
 		messages[r.Name] = r.message
-		passed = passed && verdict == review.Pass
+		if verdict == review.Changes {
+			wanted[r.Name] = r.message
+		}
 	}
 	switch {
 	case len(failed) > 0:
+		// For the builder, if the owner has it go on first.
+		if err := e.keepFindings(h.Job, wanted); err != nil {
+			return halt(ctx, h, err)
+		}
 		return e.giveUpAt(ctx, h, errors.Join(failed...), job.Reviewing)
-	case !passed:
+	case len(wanted) > 0:
 		return e.failRound(h, review.Findings(messages))
 	case len(messages) == 0:
 		return halt(ctx, h, errors.New("there are no reviewers"))
+	}
+	if err := e.keepFindings(h.Job, nil); err != nil {
+		return halt(ctx, h, err)
 	}
 	h.Job.ReviewedHead, h.Job.Stage = h.Job.CheckedHead, job.Publishing
 	if err := h.Save(); err != nil {
@@ -172,6 +176,15 @@ func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.C
 	}
 	e.say("job %d: the reviewers have passed it", h.Job.ID)
 	return nil
+}
+
+// keepFindings makes the round's findings what these reviewers want changed,
+// instead of those of an earlier attempt, if there are any.
+func (e *Engine) keepFindings(j job.Job, wanted map[string]string) error {
+	if len(wanted) == 0 {
+		return removeFile(e.findingsPath(j))
+	}
+	return e.writeFindings(j, review.Findings(wanted))
 }
 
 // notTheirs is the error that is not the job's own fault, if a reviewer has

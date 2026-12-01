@@ -54,8 +54,8 @@ func (e *Engine) settle(ctx context.Context, id int) error {
 	if err != nil || url == "" {
 		return err
 	}
-	// The job is free meanwhile: a run would end if all that is left to do is
-	// in use.
+	// The job is free while the forge is asked or told something: a run would
+	// end if all that is left to do is in use.
 	state, err := e.Forge.State(ctx, e.Owner.Dir, url)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -64,7 +64,8 @@ func (e *Engine) settle(ctx context.Context, id int) error {
 		e.warn(id, err)
 		return nil
 	}
-	return e.ifFree(id, func(h *job.Handle) error {
+	unsaid := false
+	err = e.ifFree(id, func(h *job.Handle) error {
 		if ended(h.Job) || h.Job.PRURL != url {
 			return nil
 		}
@@ -74,8 +75,13 @@ func (e *Engine) settle(ctx context.Context, id int) error {
 		case prClosed:
 			return e.end(h, job.Closed, "closed")
 		}
-		return e.commentOutdated(ctx, h)
+		unsaid = h.Job.PROutdated && !h.Job.OutdatedComment
+		return nil
 	})
+	if err != nil || !unsaid {
+		return err
+	}
+	return e.commentOutdated(ctx, id, url)
 }
 
 // ifFree calls do with the job, unless it is in use.
@@ -165,24 +171,26 @@ func (e *Engine) noteOutdated(h *job.Handle) error {
 	return nil
 }
 
-// commentOutdated says on an open PR that it is outdated, once.
-func (e *Engine) commentOutdated(ctx context.Context, h *job.Handle) error {
-	j := &h.Job
-	if !j.PROutdated || j.OutdatedComment {
-		return nil
-	}
-	if err := e.Forge.Comment(ctx, e.Owner.Dir, j.PRURL, outdatedText); err != nil {
+// commentOutdated says on a job's open PR that it is outdated, and saves that
+// it did. If the job is in use by then, the next Settle says it again.
+func (e *Engine) commentOutdated(ctx context.Context, id int, url string) error {
+	if err := e.Forge.Comment(ctx, e.Owner.Dir, url, outdatedText); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		e.warn(j.ID, err)
+		e.warn(id, err)
 		return nil
 	}
-	j.OutdatedComment = true
-	if err := h.Save(); err != nil {
-		return fmt.Errorf("job %d: %w", j.ID, err)
-	}
-	return nil
+	return e.ifFree(id, func(h *job.Handle) error {
+		if h.Job.PRURL != url || !h.Job.PROutdated {
+			return nil
+		}
+		h.Job.OutdatedComment = true
+		if err := h.Save(); err != nil {
+			return fmt.Errorf("job %d: %w", id, err)
+		}
+		return nil
+	})
 }
 
 // Row is a job in the table of jobs.

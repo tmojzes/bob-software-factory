@@ -393,6 +393,98 @@ func TestOutdatedCommentIsTriedAgain(t *testing.T) {
 	}
 }
 
+// GitHub may take its time, also for a comment.
+func TestRunDuringAComment(t *testing.T) {
+	f := newFixture(t)
+	f.publishedJob()
+	p := f.pulls()
+	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	if err := f.engine.Approve(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	f.bobs(works, nil)
+	other := f.elsewhere()
+	p.commenting = func() {
+		if err := other.Run(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	f.settle()
+	f.published(1)
+	if j := f.job(1); j.Round != 2 || j.PROutdated || j.OutdatedComment || len(p.comments) != 1 {
+		t.Errorf("job = %+v, comments = %q\n%s", j, p.comments, other.Out)
+	}
+}
+
+// What was said is only noted if it is still so.
+func TestJobChangesDuringAComment(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(j *job.Job)
+		said   bool
+	}{
+		"built":      {func(j *job.Job) { j.Stage = job.Building }, true},
+		"another PR": {func(j *job.Job) { j.PRURL = prURL(3) }, false},
+		"up to date": {func(j *job.Job) { j.PROutdated = false }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			p := f.pulls()
+			f.openJob()
+			f.change(1, func(j *job.Job) { j.Stage, j.PROutdated = job.Approved, true })
+			p.commenting = func() { f.change(1, c.change) }
+			f.settle()
+			want := f.job(1)
+			want.OutdatedComment = c.said
+			c.change(&want)
+			f.same(want)
+			if len(p.comments) != 1 {
+				t.Errorf("comments = %q", p.comments)
+			}
+		})
+	}
+	// One in use by then gets the comment again.
+	f := newFixture(t)
+	p := f.pulls()
+	f.openJob()
+	f.change(1, func(j *job.Job) { j.Stage, j.PROutdated = job.Approved, true })
+	var held *job.Handle
+	p.commenting = func() { held = f.acquire(1) }
+	f.settle()
+	held.Release()
+	if j := f.job(1); j.OutdatedComment || j.Stage != job.Approved {
+		t.Errorf("job = %+v", j)
+	}
+	p.commenting = nil
+	f.settle()
+	f.settle()
+	if len(p.comments) != 2 || !f.job(1).OutdatedComment || strings.Contains(f.out.String(), "warning") {
+		t.Errorf("comments = %q\n%s", p.comments, f.out)
+	}
+}
+
+// Its spec is the one that the PR is for.
+func TestReworkOfAPRThatIsNotOutdatedAnyMore(t *testing.T) {
+	f := newFixture(t)
+	p := f.pulls()
+	f.openJob()
+	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	p.errs["Comment"] = errors.New("try later")
+	f.settle()
+	delete(p.errs, "Comment")
+	f.openJob()
+	f.change(2, func(j *job.Job) { j.PROutdated, j.OutdatedComment = true, true })
+	writeFile(t, f.path(1, "spec.md"), specText("T"))
+	for id := 1; id <= 2; id++ {
+		if j := f.mustRework(id, "note"); j.PROutdated || j.OutdatedComment {
+			t.Errorf("job = %+v", j)
+		}
+	}
+	f.settle()
+	if len(p.comments) != 0 {
+		t.Errorf("comments = %q", p.comments)
+	}
+}
+
 // Whatever becomes of the job meanwhile.
 func TestOutdatedCommentInAnyStage(t *testing.T) {
 	f := newFixture(t)

@@ -23,8 +23,8 @@ type pulls struct {
 	feedback string
 	// errs are what calls fail with, by the name of the method.
 	errs map[string]error
-	// during, if set, is called by State.
-	during func()
+	// during, if set, is called by State, and commenting by Comment.
+	during, commenting func()
 	// calls are the methods that were called, and comments what was posted.
 	calls, comments []string
 }
@@ -51,6 +51,9 @@ func (p *pulls) State(_ context.Context, _, url string) (string, error) {
 
 func (p *pulls) Comment(_ context.Context, _, url, text string) error {
 	p.calls = append(p.calls, "Comment "+url)
+	if p.commenting != nil {
+		p.commenting()
+	}
 	if p.errs["Comment"] == nil {
 		p.comments = append(p.comments, text)
 	}
@@ -275,7 +278,7 @@ func TestReworkOfASpec(t *testing.T) {
 		j := f.mustRework(1, note)
 		want := "earlier"
 		if note != "" {
-			want = note
+			want = "earlier\n\n" + note
 		}
 		if j.Stage != job.Queued || j.Next != "" || j.StuckReason != "" || j.RejectReason != want || len(j.Notes) != 0 || !near(j.CostBudget, 45) {
 			t.Errorf("job = %+v", j)
@@ -294,6 +297,111 @@ func TestReworkOfASpec(t *testing.T) {
 			t.Errorf("job = %+v", j)
 		}
 	}
+}
+
+// What the owner says about a spec adds up until there is one.
+func TestReworkNoteAddsToTheReason(t *testing.T) {
+	f := newFixture(t)
+	no := fakebin.Response{Final: "no"}
+	f.script(no, no, no, no, no, no, fakebin.Response{Final: specText("T")})
+	f.specReady(specText("T"))
+	if err := f.engine.Reject(t.Context(), 1, "use X"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ note, want string }{
+		{"and keep it small", "use X\n\nand keep it small"},
+		{"", "use X\n\nand keep it small"},
+	} {
+		if err := f.engine.WriteSpecs(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if j := f.mustRework(1, step.note); j.Stage != job.Queued || j.RejectReason != step.want {
+			t.Errorf("job = %+v", j)
+		}
+	}
+	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.change(1, func(j *job.Job) { j.RejectReason = "" })
+	if j := f.mustRework(1, "only this"); j.RejectReason != "only this" {
+		t.Errorf("job = %+v", j)
+	}
+	calls := fakebin.Calls(t)
+	contains(t, calls[2].Prompt, "use X\n\nand keep it small")
+}
+
+// What the reviewers want changed reaches the builder, however the job gets
+// there.
+func TestFindingsOfAnUnfinishedReview(t *testing.T) {
+	const leak = "VERDICT: CHANGES\n\nFIX-THE-LEAK\n"
+	ok := fakebin.Response{Final: "ok"}
+	stuck := func(t *testing.T, security ...fakebin.Response) *fixture {
+		f := newFixture(t)
+		f.forge()
+		f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: leak}, {Final: pass}}, "security": append([]fakebin.Response{ok, ok}, security...)})
+		f.reviewingJob().Release()
+		f.run()
+		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Reviewing {
+			t.Fatalf("job = %+v", j)
+		}
+		return f
+	}
+	built := func(f *fixture, want ...string) {
+		f.t.Helper()
+		f.run()
+		f.published(1)
+		calls := callsTo(f.t, "builder")
+		if len(calls) != 1 {
+			f.t.Fatalf("calls = %+v", calls)
+		}
+		contains(f.t, calls[0].Prompt, append(want, "FIX-THE-LEAK")...)
+		if f.job(1).Round != 2 {
+			f.t.Errorf("job = %+v", f.job(1))
+		}
+	}
+	t.Run("note", func(t *testing.T) {
+		f := stuck(t, fakebin.Response{Final: pass})
+		f.mustRework(1, "the note")
+		built(f, "the note")
+	})
+	t.Run("another spec", func(t *testing.T) {
+		f := stuck(t, fakebin.Response{Final: pass})
+		writeFile(t, f.path(1, "spec.md"), specText("Other"))
+		if err := f.engine.Approve(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		built(f, "# Other")
+	})
+	t.Run("no note", func(t *testing.T) {
+		f := stuck(t, fakebin.Response{Final: pass})
+		f.mustRework(1, "")
+		built(f)
+		// In the second round it is asked again.
+		if n := len(callsTo(t, "reviewer spec")); n != 2 {
+			t.Errorf("%d calls", n)
+		}
+	})
+	t.Run("no note, and then a note", func(t *testing.T) {
+		f := stuck(t, fakebin.Response{Final: pass, Sh: "touch junk"}, fakebin.Response{Final: pass})
+		f.mustRework(1, "")
+		f.run()
+		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Reviewing || !strings.Contains(j.StuckReason, "junk") {
+			t.Fatalf("job = %+v", j)
+		}
+		f.mustRework(1, "the note")
+		built(f, "the note")
+	})
+	t.Run("nothing found", func(t *testing.T) {
+		f := newFixture(t)
+		f.bobs(works, map[string][]fakebin.Response{"security": {ok}})
+		h := f.reviewingJob()
+		// Left by an attempt that was interrupted.
+		writeFile(t, f.path(1, "rounds/1/findings.md"), "stale")
+		f.steps(h, job.Stuck)
+		if exists(f.path(1, "rounds/1/findings.md")) {
+			t.Error("there are findings")
+		}
+	})
 }
 
 // What the clone has got since has not been checked.

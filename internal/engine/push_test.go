@@ -350,9 +350,14 @@ func TestLateArrivalIsBuiltOn(t *testing.T) {
 		f.during("reviewer", func() { arrives(f, a) })
 		h := f.acquire(1)
 		f.steps(h, job.Checking, job.Reviewing, job.Publishing)
-		f.set(h, func(j *job.Job) { j.PushedHead, j.PushingHead = a, j.CheckedHead })
+		f.set(h, func(j *job.Job) {
+			j.Stage, j.Next = job.Stuck, job.Publishing
+			j.PushedHead, j.PushingHead = a, j.CheckedHead
+		})
 		h.Release()
-		f.rework(job.Publishing)
+		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != job.Publishing {
+			t.Errorf("job = %+v", j)
+		}
 		f.run()
 		f.published(1)
 		f.notForced()
