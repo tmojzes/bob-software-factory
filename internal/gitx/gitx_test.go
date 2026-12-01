@@ -1030,29 +1030,71 @@ func TestShowAtReadsThatCommit(t *testing.T) {
 	}
 }
 
-func TestGitNeverPrompts(t *testing.T) {
-	shortTimeout := func(t *testing.T) {
-		old := gitTimeout
-		gitTimeout = time.Second
-		t.Cleanup(func() { gitTimeout = old })
+// expiring returns a context that ends with context.DeadlineExceeded when
+// expire is called, as one whose deadline passes does. It lets a test wait for
+// a command to be ready before timing it out.
+func expiring(parent context.Context) (ctx context.Context, expire func()) {
+	e := &expiringContext{Context: parent, done: make(chan struct{})}
+	return e, sync.OnceFunc(func() { close(e.done) })
+}
+
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (e *expiringContext) Done() <-chan struct{} { return e.done }
+
+func (e *expiringContext) Err() error {
+	select {
+	case <-e.done:
+		return context.DeadlineExceeded
+	default:
+		return e.Context.Err()
 	}
+}
+
+func TestGitNeverPrompts(t *testing.T) {
 	// prompt is a program that waits for an answer nobody will give.
-	prompt := func(t *testing.T, f *fixture) (path string, wantKilled func()) {
+	// ready waits until it runs, wantKilled until it has been killed.
+	prompt := func(t *testing.T, f *fixture) (path string, ready, wantKilled func() int) {
 		path, pidFile := filepath.Join(f.root, "prompt"), filepath.Join(f.root, "prompt.pid")
 		writeScript(t, path, "echo $$ >'"+pidFile+"'; exec sleep 60\n")
-		return path, func() {
+		ready = func() int {
 			t.Helper()
-			pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, pidFile)))
-			if err != nil {
-				t.Fatal(err)
+			for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				b, _ := os.ReadFile(pidFile)
+				if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && strings.HasSuffix(string(b), "\n") {
+					return pid
+				}
+				if time.Now().After(end) {
+					t.Fatal("the prompting program never ran")
+				}
 			}
-			for end := time.Now().Add(2 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(5 * time.Millisecond) {
+		}
+		wantKilled = func() int {
+			t.Helper()
+			pid := ready()
+			for end := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(end) {
 					syscall.Kill(pid, syscall.SIGKILL)
 					t.Fatal("the prompting program is still running")
 				}
 			}
+			return pid
 		}
+		return path, ready, wantKilled
+	}
+	// timedOut runs call until the prompting program is running, then times
+	// it out. A timeout fixed in advance could pass before git got that far.
+	timedOut := func(t *testing.T, ready func() int, call func(context.Context) error) (time.Time, error) {
+		ctx, expire := expiring(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- call(ctx) }()
+		ready()
+		start := time.Now()
+		expire()
+		return start, <-done
 	}
 	wantTimeout := func(t *testing.T, start time.Time, err error, subcommand string) {
 		t.Helper()
@@ -1084,11 +1126,10 @@ func TestGitNeverPrompts(t *testing.T) {
 	t.Run("credential helper", func(t *testing.T) {
 		f := newFixture(t)
 		unauthorized(t, f)
-		path, wantKilled := prompt(t, f)
+		path, ready, wantKilled := prompt(t, f)
 		git(t, f.root, "config", "--global", "credential.helper", "!'"+path+"'")
-		shortTimeout(t)
-		start := time.Now()
-		wantTimeout(t, start, f.owner.Fetch(t.Context(), "main"), "fetch")
+		start, err := timedOut(t, ready, func(ctx context.Context) error { return f.owner.Fetch(ctx, "main") })
+		wantTimeout(t, start, err, "fetch")
 		wantKilled()
 	})
 	t.Run("commit signing", func(t *testing.T) {
@@ -1097,13 +1138,15 @@ func TestGitNeverPrompts(t *testing.T) {
 		commit(t, c.Dir, "b.txt", "b\n")
 		f.upstream("a.txt", "a\n")
 		f.fetch()
-		path, wantKilled := prompt(t, f)
+		path, ready, wantKilled := prompt(t, f)
 		git(t, f.root, "config", "--global", "commit.gpgSign", "true")
 		git(t, f.root, "config", "--global", "gpg.program", path)
 		v, base := f.started(c)
-		shortTimeout(t)
-		start := time.Now()
-		conflict, err := v.Merge(t.Context(), base, "Merge branch 'main'")
+		var conflict *Conflict
+		start, err := timedOut(t, ready, func(ctx context.Context) (err error) {
+			conflict, err = v.Merge(ctx, base, "Merge branch 'main'")
+			return err
+		})
 		if conflict != nil || errors.Is(err, ErrClone) {
 			t.Errorf("%+v, %v", conflict, err)
 		}

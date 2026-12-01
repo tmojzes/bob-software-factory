@@ -51,10 +51,11 @@ func readPID(t *testing.T, path string) int {
 
 func running(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
-// wantGone allows a moment for init to reap an orphan that is already dead.
+// wantGone allows time for init to reap an orphan that is already dead, which
+// takes a while on a loaded machine.
 func wantGone(t *testing.T, pid int) {
 	t.Helper()
-	for end := time.Now().Add(2 * time.Second); running(pid); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(limit / 2); running(pid); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("process %d is still running", pid)
 		}
@@ -121,31 +122,41 @@ func TestRunRefuses(t *testing.T) {
 	}
 }
 
+// readyTimeout is a Timeout that fires only once a command has had time to
+// start and report, even on a loaded machine. The commands that run under it
+// report only when they are ready, so a failure to do so means the timeout
+// fired too early. The timeout cannot be triggered by the test, so these tests
+// take this long.
+const readyTimeout = 3 * time.Second
+
 func TestRunTimeoutKillsGroup(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
 	res, err := Run(t.Context(), Cmd{
 		Dir: dir,
-		Args: shell(`echo started
-			sleep 60 & echo $! >a
+		// Reports only after both processes are recorded.
+		Args: shell(`sleep 60 & echo $! >a
 			sleep 60 & echo $! >b
+			echo started
 			wait`),
-		Timeout: 200 * time.Millisecond,
+		Timeout: readyTimeout,
 	})
 	if !errors.Is(err, ErrTimeout) || errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want ErrTimeout", err)
 	}
-	if took := time.Since(start); took > killDelay {
+	if took := time.Since(start); took < readyTimeout || took > readyTimeout+killDelay/2 {
 		t.Errorf("took %v although every process honours SIGTERM", took)
 	}
 	if res.Stdout != "started\n" {
-		t.Errorf("output before the timeout was lost: %q", res.Stdout)
+		t.Errorf("output before the timeout was lost, or the command was not ready in time: %q", res.Stdout)
 	}
 	wantGone(t, readPID(t, filepath.Join(dir, "a")))
 	wantGone(t, readPID(t, filepath.Join(dir, "b")))
 }
 
 func TestRunParentDeadlineIsTimeout(t *testing.T) {
+	// Whether the deadline passes before or after the command starts, the
+	// result is the same.
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := Run(ctx, Cmd{Args: []string{"sleep", "60"}, Timeout: limit}); !errors.Is(err, ErrTimeout) {
@@ -158,10 +169,11 @@ func TestRunKillsGroupThatIgnoresTerm(t *testing.T) {
 	dir := t.TempDir()
 	_, err := Run(t.Context(), Cmd{
 		Dir: dir,
-		// The leader dies on SIGTERM; only its child ignores it.
-		Args: shell(`(trap '' TERM; while :; do sleep 0.1; done) & echo $! >stubborn
+		// The leader dies on SIGTERM; only its child ignores it, and says so
+		// once it does.
+		Args: shell(`sh -c 'trap "" TERM; echo $$ >stubborn; while :; do sleep 0.1; done' &
 			wait`),
-		Timeout: 500 * time.Millisecond,
+		Timeout: readyTimeout,
 	})
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("got %v, want ErrTimeout", err)
@@ -265,7 +277,7 @@ func TestRunPIDFile(t *testing.T) {
 	pidFile := filepath.Join(dir, "step.pid")
 	res, err := Run(t.Context(), Cmd{
 		Args:    shell(`while [ ! -s "$1" ]; do sleep 0.01; done; echo $$; cat "$1"`, pidFile),
-		Timeout: 5 * time.Second,
+		Timeout: limit,
 		PIDFile: pidFile,
 	})
 	if err != nil {
