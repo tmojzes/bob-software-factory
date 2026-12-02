@@ -46,8 +46,9 @@ type run struct {
 
 // Run works on all jobs that are approved or begun, the oldest first, until
 // there is none left that it can work on. A job that gets stuck does not stop
-// it, nor does one that cannot be proven after its checks once more. The error is ErrHalted if something else does, ctx's own if ctx is done,
-// and job.ErrRunLocked if there is another run.
+// it, nor does one that cannot be proven after its checks once more. The
+// error is ErrHalted if something else does, ctx's own if ctx is done, and
+// job.ErrRunLocked if there is another run.
 func (e *Engine) Run(ctx context.Context) error {
 	release, err := e.Store.LockRun()
 	if err != nil {
