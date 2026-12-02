@@ -67,8 +67,9 @@ The owner decided how the checks may be weakened:
 - The JavaScript default list: `.factory.yml`, `.factory/`, `.npmrc`,
   `.yarnrc.yml`, the eslint configs (`eslint.config.*`, `.eslintrc*`), the test
   runner configs (`vitest.config.*`, `vite.config.*`, `jest.config.*`,
-  `.mocharc*`) and the lockfile is not on it. `init` adds those it finds, as it
-  does for the Taskfile today. Go's default list is unchanged.
+  `.mocharc*`). `package.json` and the lockfile are not on it, so a job can
+  change dependencies. `init` adds the files it finds, as it does for the
+  Taskfile today. Go's default list is unchanged.
 - A tool configured inside `package.json` (a `jest`, `mocha` or `eslintConfig`
   key) is a gap: the job could change it. `init` warns when it finds one and
   says to move it to a file. The docs state the gap.
