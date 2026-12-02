@@ -61,7 +61,7 @@ type command struct {
 }
 
 var commands = []command{
-	{name: "init", args: "[--local]", help: "write a starter .factory.yml, or with --local one outside the repo", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true},
+	{name: "init", args: "[--local] [--language L]", help: "write a starter .factory.yml (or with --local one outside the repo); L is go or javascript", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true},
 	{name: "add", args: `"<feature>"`, help: "queue a feature", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added"},
 	{name: "spec", help: "write specs for every queued job", run: (*app).spec},
 	{name: "show", args: "<id>", help: "print the job's files, spec first", takes: [2]int{1, 1}, run: (*app).show},
@@ -91,8 +91,9 @@ func usage() string {
 // app is one run of the program.
 type app struct {
 	stdout, stderr *cleaner
-	// local is --local.
-	local bool
+	// local is --local, and language --language.
+	local    bool
+	language string
 	// stopped is what to say if the command was cancelled, if it knows better
 	// than its entry in commands.
 	stopped string
@@ -116,7 +117,7 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	c := commands[i]
-	rest, err := c.parse(args[1:], &a.local)
+	rest, err := c.parse(args[1:], a)
 	if err == nil {
 		err = c.run(a, ctx, rest)
 	}
@@ -126,13 +127,14 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return a.exit(ctx, c, err)
 }
 
-// parse returns the arguments of a command. Its only flag, but for help, is
-// --local, if it takes that.
-func (c command) parse(args []string, local *bool) ([]string, error) {
+// parse returns the arguments of a command. Its only flags, but for help, are
+// --local and --language, if it takes those.
+func (c command) parse(args []string, a *app) ([]string, error) {
 	flags := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	if c.local {
-		flags.BoolVar(local, "local", false, "")
+		flags.BoolVar(&a.local, "local", false, "")
+		flags.StringVar(&a.language, "language", "", "")
 	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil, err
@@ -140,6 +142,9 @@ func (c command) parse(args []string, local *bool) ([]string, error) {
 		return nil, usageError(err.Error() + "; put -- before text that starts with -")
 	}
 	args = flags.Args()
+	if err := checkLanguage(a.language); err != nil {
+		return nil, err
+	}
 	switch least, most := c.takes[0], c.takes[1]; {
 	case len(args) < least:
 		return nil, usageError("something is missing")

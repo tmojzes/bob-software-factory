@@ -1,6 +1,6 @@
 # The factory command line
 
-`factory` takes feature requests for a Go repo. Bob writes a spec for each one.
+`factory` takes feature requests for a Go or JavaScript (Node) repo. Bob writes a spec for each one.
 You approve the spec. Then Bob builds it, the repo's own checks run, other Bobs
 review the result, and a pull request is opened. You come in twice: to approve
 the spec and to review the PR. In between, a job either goes on by itself or gets
@@ -45,6 +45,7 @@ Start `factory` in the repo to work on. Any directory or linked worktree of it
 will do.
 
     factory init                 write a starter .factory.yml, once per repo
+    factory init --language L    the same, naming the language (go or javascript)
     factory init --local         or one of your own, outside the repo
     factory add "<feature>"      queue a feature
     factory spec                 have Bob write the spec of every queued job
@@ -122,17 +123,22 @@ times. After that it is published as it is, and the PR says so.
 ## .factory.yml
 
 It is in the top directory of your repo. `factory init` writes one, with the
-checks that pass today. It tries `task build`, `task test`, `task lint` and
+checks that pass today. It takes the language from `--language`, or from the
+repo when that is clear: a `go.mod` and no `package.json` is Go, a
+`package.json` and no `go.mod` is JavaScript. With both or neither it asks for
+`--language`. For Go it tries `task build`, `task test`, `task lint` and
 `task vuln`, as far as the Taskfile has them, or else `go build ./...`,
 `go test -race ./...` and `go vet ./...`. A check that fails is written as a
 comment, for you to decide. `init` runs the checks in your working tree and tells
 you if they changed it. It never overwrites a `.factory.yml` and commits nothing.
+For JavaScript, see [JavaScript repos](#javascript-repos).
 
 The factory reads the file from `origin`'s base branch, so it counts once it is
 committed and pushed there. Your working copy only says which branch is the base.
 If it has no `.factory.yml`, the base is `origin`'s default branch as git knows
 it, or else the branch you have checked out. Unknown keys are errors.
 
+    language: go
     base: main
     checks: [task build, task test, task lint]
     reviewers: [spec, concurrency, security]
@@ -141,10 +147,11 @@ it, or else the branch you have checked out. Unknown keys are errors.
 
 | Key | Default | Meaning |
 |---|---|---|
+| `language` | none, it is required | `go` or `javascript`: picks the built-in reviewers and the default `protected` list |
 | `base` | `main` | the branch that jobs start from and PRs go to |
 | `checks` | none, at least one is required | shell commands that must pass, run in this order; all run, even if one fails |
 | `reviewers` | `[spec, concurrency, security]` | who reviews; at least one |
-| `protected` | `[.factory.yml, .factory/, Taskfile.yml, .golangci.yml]` | paths a job may not change unless its approved spec names them; your list replaces this one |
+| `protected` | for Go `[.factory.yml, .factory/, Taskfile.yml, .golangci.yml]`; for JavaScript see below | paths a job may not change unless its approved spec names them; your list replaces this one |
 | `limits.rounds` | `2` | how many rounds there may be after the first |
 | `limits.step-timeout` | `45m` | how long each call of Bob, and each check, may take |
 | `limits.step-cost` | `5` | what each call of Bob may spend, or `unlimited` |
@@ -162,6 +169,48 @@ list the name. A name is lower-case letters, digits and dashes, and starts with 
 letter. A file named like one of the three built-in reviewers replaces it. These
 files, too, count once they are on `origin`'s base branch. Reviewers can read the
 repo, but Bob gives them no tools to edit or to run commands.
+
+A config without `language` is refused by every command. A `.factory.yml` or
+local `factory.yml` written before the key existed needs `language: go` added,
+and for a repo file that change must be committed and pushed to the base branch.
+A job that was checked under such an older file is checked again before it is
+published.
+
+## JavaScript repos
+
+With `language: javascript`, `factory init` suggests these checks, only for
+tools the repo has:
+
+- the install, by the lockfile: `pnpm install --frozen-lockfile`
+  (`pnpm-lock.yaml`), `yarn install --immutable` (`yarn.lock` with Yarn 2 or
+  later) or `yarn install --frozen-lockfile` (Yarn 1), `npm ci`
+  (`package-lock.json`), or `npm install` without a lockfile, which `init`
+  advises you to commit. With several lockfiles it takes the first in that
+  order and says so. The install comes first: the checks run in a fresh
+  checkout without `node_modules`, one after the other, so every round installs
+  again and needs the network or a cache.
+- the tests: `npx --no-install vitest run`, `npx --no-install jest --ci` or
+  `npx --no-install mocha`, by what the dependencies have, or else `node --test`.
+- the linter: `npx --no-install eslint .`, if eslint is a dependency.
+
+No check runs a script of `package.json` (`npm test`, `npm run ...`), because a
+job can change that file and with it what the script does. `npx --no-install`
+fails instead of fetching a tool that is not installed.
+
+The default `protected` list for JavaScript is `.factory.yml`, `.factory/`,
+`.npmrc`, `.yarnrc.yml`, and the eslint, vitest, vite, jest and mocha
+configuration files under their usual names. `package.json` and the lockfiles
+are not on it, so a job can add and change dependencies; the reviewers and you
+see that in the diff. A tool configured inside `package.json` (a `jest`, `mocha`
+or `eslintConfig` key) can be changed by a job: `init` warns about it, and you
+should move that configuration to its own file.
+
+The checks use the `node` on your `PATH`; `.nvmrc` and similar are not read.
+Install scripts of dependencies run with your rights, as everything the checks
+run does (see [Limits and risks](#limits-and-risks)). TypeScript is not handled
+specially; add a `tsc` check yourself if you want one. The built-in reviewers
+for JavaScript look at async code, the event loop, timeouts, request and query
+injection and the other risks of a Node backend.
 
 ## New repos
 

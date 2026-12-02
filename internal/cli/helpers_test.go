@@ -58,7 +58,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Setenv("XDG_STATE_HOME", f.state)
 	git(t, root, "init", "--quiet", "--bare", f.origin)
 	git(t, root, "clone", "--quiet", f.origin, f.owner)
-	f.upstream(map[string]string{".factory.yml": testConfig, "Taskfile.yml": "version: '3'\ntasks: {}\n"})
+	f.upstream(map[string]string{".factory.yml": testConfig, "Taskfile.yml": "version: '3'\ntasks: {}\n", "go.mod": "module example.com/repo\n\ngo 1.26\n"})
 	git(t, f.owner, "config", "remote.origin.url", originURL)
 	git(t, f.owner, "config", "url."+f.origin+".insteadOf", originURL)
 	t.Chdir(f.owner)

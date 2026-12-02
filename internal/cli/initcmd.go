@@ -74,16 +74,33 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	taskfile, commands, err := suggest(owner.Dir)
-	if err != nil {
-		return err
+	language := a.language
+	if language == "" {
+		if language, err = detectLanguage(owner.Dir); err != nil {
+			return err
+		}
 	}
-	cfg, err := defaults()
+	cfg, err := defaults(language)
 	if err != nil {
 		return err
 	}
 	cfg.Base = base
-	cfg.Protected = append(cfg.Protected, unprotected(owner.Dir, taskfile, cfg)...)
+	var commands, notes []string
+	if language == config.JavaScript {
+		if commands, notes, err = suggestJavaScript(owner.Dir); err != nil {
+			return err
+		}
+	} else {
+		taskfile, suggested, err := suggest(owner.Dir)
+		if err != nil {
+			return err
+		}
+		commands = suggested
+		cfg.Protected = append(cfg.Protected, unprotected(owner.Dir, taskfile, cfg)...)
+	}
+	for _, note := range notes {
+		a.stdout.printf("%s\n", note)
+	}
 
 	results, err := a.try(ctx, owner, commands, cfg.Limits.StepTimeout)
 	if err != nil {
@@ -173,9 +190,9 @@ func suggest(dir string) (taskfile string, commands []string, err error) {
 	return "", plainChecks, nil
 }
 
-// defaults is the config of a Go file that has nothing but checks.
-func defaults() (config.Config, error) {
-	return config.Parse([]byte("language: " + config.Go + "\nchecks: [x]\n"))
+// defaults is the config of a file in the language that has nothing but checks.
+func defaults(language string) (config.Config, error) {
+	return config.Parse([]byte("language: " + language + "\nchecks: [x]\n"))
 }
 
 // unprotected are files of the repo that decide what its checks do, under names
