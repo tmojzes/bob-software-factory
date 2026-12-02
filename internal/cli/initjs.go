@@ -85,10 +85,15 @@ const (
 	nodeTest = "node --test"
 	// installedBin is where the install puts the tools of the dependencies.
 	installedBin = "./node_modules/.bin/"
+	// vmModules is the flag of node without which jest cannot run ES modules.
+	vmModules = "--experimental-vm-modules"
+	// nodeOptions is how a check sets that flag.
+	nodeOptions = "NODE_OPTIONS=" + vmModules + " "
 )
 
 // needsInstall tells whether a suggested JavaScript check needs the install.
 func needsInstall(command string) bool {
+	command = strings.TrimPrefix(command, nodeOptions)
 	return strings.HasPrefix(command, installedBin) || command == nodeTest
 }
 
@@ -165,7 +170,14 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 	case pkg.uses("vitest"):
 		commands = append(commands, installedBin+"vitest run --allowOnly=false")
 	case pkg.uses("jest"):
-		commands = append(commands, installedBin+"jest --ci")
+		jest := installedBin + "jest --ci"
+		// Jest runs tests that are ES modules only with this flag of node, which
+		// the repo's own test script then sets.
+		if strings.Contains(pkg.testScript(), vmModules) {
+			jest = nodeOptions + jest
+			notes = append(notes, "package.json's scripts.test runs node with "+vmModules+", so the jest check sets NODE_OPTIONS to it.")
+		}
+		commands = append(commands, jest)
 	case pkg.uses("mocha"):
 		commands = append(commands, installedBin+"mocha --forbid-only")
 	default:

@@ -239,7 +239,10 @@ that script, without running it. Add a check that runs that test runner
 directly, as `./node_modules/.bin/<runner>`.
 
 Some runners need more than `init` suggests. jest with native ES modules needs
-`NODE_OPTIONS=--experimental-vm-modules` in front of the check. mocha reads
+`NODE_OPTIONS=--experimental-vm-modules` in front of the check; `init` puts it
+there when the `test` script of `package.json` has that flag, and you add it
+otherwise. Other settings of that script, such as `NODE_ENV` or coverage, are
+not copied: add them to the check if your tests need them. mocha reads
 only `./test` by default, not its subdirectories: give it the files, or set
 `spec` in `.mocharc*`. A check like that fails when `init` tries it, so you see
 it.

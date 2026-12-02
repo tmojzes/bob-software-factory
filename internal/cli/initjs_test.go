@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -516,5 +517,43 @@ func TestNodeTestFallback(t *testing.T) {
 		return strings.HasPrefix(c, "npx ") || strings.Contains(c, "ava") || strings.Contains(c, " test") && !strings.Contains(c, "--test")
 	}) {
 		t.Errorf("tried %q", got)
+	}
+}
+
+func TestInitJestWithNativeModules(t *testing.T) {
+	const esm = "NODE_OPTIONS=--experimental-vm-modules " + jest
+	for _, tc := range []struct {
+		name, script, want string
+	}{
+		{"test script sets it", `NODE_OPTIONS='--experimental-vm-modules' NODE_ENV=production jest --collect-coverage`, esm},
+		{"node flag in the script", `node --experimental-vm-modules node_modules/jest/bin/jest.js`, esm},
+		{"plain jest", `jest`, jest},
+		{"no test script", ``, jest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := `{"devDependencies": {"jest": "29"}}`
+			if tc.script != "" {
+				script, err := json.Marshal(tc.script)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pkg = `{"devDependencies": {"jest": "29"}, "scripts": {"test": ` + string(script) + `}}`
+			}
+			f := jsRepo(t, pkg)
+			writeFile(t, filepath.Join(f.owner, "package-lock.json"), "")
+			calls := f.tools()
+			// Like jest with such tests: it passes only with the flag.
+			if tc.want == esm {
+				f.bin("jest", `[ "$NODE_OPTIONS" = --experimental-vm-modules ]`)
+			}
+			f.want(0, "init")
+			_, cfg := f.read()
+			if !slices.Contains(cfg.Checks, tc.want) {
+				t.Errorf("checks = %q, want %q among them (tried %q)", cfg.Checks, tc.want, calls())
+			}
+			if needsInstall(tc.want) != true {
+				t.Errorf("needsInstall(%q) = false", tc.want)
+			}
+		})
 	}
 }
