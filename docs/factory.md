@@ -13,7 +13,9 @@ Read [Limits and risks](#limits-and-risks) before the first run.
 It is made for macOS. You need these on your `PATH`:
 
 - Go 1.26 or later, and `git`. Git must be able to fetch from and push to
-  `origin` without asking you anything.
+  `origin` without asking you anything. If your commits are signed, signing must
+  work without asking you anything, too: otherwise the merges that the factory
+  makes and the builder's commits wait for you, and fail after a time limit.
 - `bob`, which is Bob Shell 2.1.0 or later.
 - `gh`, logged in to the host of `origin`: `gh auth login --hostname <host>`.
   GitHub Enterprise works.
@@ -29,8 +31,10 @@ reads it without showing it or leaving it in your shell history:
 
     read -rs BOB_API_KEY && export BOB_API_KEY
 
-The factory gives the key only to Bob. Checks, git hooks, git and `gh` do not get
-it, and the factory does not store or print it.
+The factory gives the key only to Bob, which means also every command that Bob
+runs, such as the tests and scripts that the builder runs. The factory's own
+checks, git hooks, git and `gh` do not get it, and the factory does not store or
+print it.
 
 Run `factory` from a normal shell, not inside Bob: Bob refuses to start inside
 another Bob session.
@@ -72,8 +76,9 @@ rework. Only one `run` at a time works on a repo.
 
 `approve`, `rework`, `spec` and `run` fetch the base branch from `origin`.
 `status` and `rework` ask `gh` about jobs that have a PR; if that fails, `status`
-warns you and still prints the table. The other commands need no network. Commits
-are made with your git name, e-mail address and signing settings.
+warns you and still prints the table. `init` runs your checks, which may use the
+network. The other commands need no network. Commits are made with your git
+name, e-mail address and signing settings.
 
 `reject` is for a spec that nothing was built from yet. `drop` removes the job's
 checkouts and keeps its other files. It does not touch a branch or PR at `origin`.
@@ -122,7 +127,8 @@ you if they changed it. It never overwrites a `.factory.yml` and commits nothing
 
 The factory reads the file from `origin`'s base branch, so it counts once it is
 committed and pushed there. Your working copy only says which branch is the base.
-Unknown keys are errors.
+If it has no `.factory.yml`, the base is `origin`'s default branch as git knows
+it, or else the branch you have checked out. Unknown keys are errors.
 
     base: main
     checks: [task build, task test, task lint]
@@ -175,6 +181,7 @@ Where it goes on depends on why it got stuck:
 | it changed a protected path | the builder; or name the path in the spec and approve that |
 | a reviewer gave no usable verdict, or failed or ran out of time, cost or turns | the reviews of the same commit; those that are done are kept |
 | what the reviewers read was changed meanwhile | the reviews |
+| the checked commit cannot be taken from the verify directory | the checks |
 | the push or the PR failed | publishing, if the branch is unchanged, else the checks |
 
 Only the builder reads notes, so with a note a job goes back to the builder. If it
@@ -187,7 +194,9 @@ Costs are in Bob's own units. A limit is not exact: Bob tests it between turns, 
 a step may overspend by one turn. Before each step the factory looks at what is
 left for the job, and a step gets no more than that. Reviewers run at the same
 time and share it equally. A job that has nothing left is stuck. `COST` in the
-table is what the job has cost in total.
+table is what the job has cost in total, as far as Bob reported it: a run of Bob
+that was stopped before it reported is not in it. A builder stopped like that
+starts afresh the next time, and is told that earlier work may exist.
 
 If Bob fails, a step is tried once more. What is not a job's fault halts the whole
 run and leaves every job as it was: no key or credit, no network, a `gh` login
@@ -214,7 +223,8 @@ directory has:
 - `clone/`, where the builder works, and `verify/`, where the factory checks
 
 `clone/`, `verify/` and `stuck.md` are removed once the PR is merged or closed, or
-the job is dropped. The rest is kept.
+the job is dropped, and so is what your repo keeps of the job's branch under
+`refs/factory/`. The rest is kept.
 
 ## Limits and risks
 
@@ -225,10 +235,12 @@ not stopped. Protected paths, the fresh checkout and the reviewers guard what is
 published. They do not guard your machine, or any system that you can reach.
 
 **Checks run with your permissions, too.** They are commands of your repo, and they
-run code that Bob wrote.
+run code that Bob wrote. Committed code or a check that reads or writes outside
+its checkout is not stopped either: that is in the diff, which the reviewers and
+you read.
 
 **Checks start in a fresh checkout** of the job's commit with the base branch
-merged in. It has no ignored and no generated files, so checks must fetch and
+merged in, and what others pushed to the job's branch. It has no ignored and no generated files, so checks must fetch and
 generate what they need. They must not change tracked files, commit or switch
 branches: that fails the round.
 
@@ -245,10 +257,17 @@ excludes are not in them. Your own `pre-push` hook does run when the factory
 pushes, in a temporary worktree.
 
 **Never merged, never forced:** the factory does not merge PRs, and it does not
-force-push. If someone else pushes to a job's branch, publishing gets stuck. So it
-does if `origin` has a push URL that is another repository than its fetch URL.
+force-push. If someone else pushes to a job's branch, for example with GitHub's
+"Update branch" or a fixup commit, the factory merges that in as it merges the
+base branch, and checks and reviews the result like the rest: a protected path
+that it changes, or a conflict, counts as the job's. A push that finds such a
+commit at `origin` sends the job back to its checks first. Publishing gets stuck if
+`origin` has a push URL that is another repository than its fetch URL.
 
 **CI:** the factory does not wait for it. If it fails, use `rework`.
 
-**Stopping:** a `run` that you stop with Ctrl-C, or that is killed, leaves its job
-where it is. The next `run` ends what the killed one left running, and continues.
+**Stopping:** a `run` that you stop with Ctrl-C, or by closing its terminal, ends
+what it started and leaves its job where it is. If it is killed, Bob, a check or a
+push it started may run on, Bob within its cost and turn limits, until the next
+`run` ends them, or `drop`, or `status` when it finds the job's PR merged or
+closed. The next `run` continues the job.
