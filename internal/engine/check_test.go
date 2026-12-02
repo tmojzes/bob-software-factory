@@ -290,6 +290,33 @@ func TestProtectedPath(t *testing.T) {
 	}
 }
 
+// A tool may prefer a config with another extension, or one in a
+// subdirectory, to the one that the repo has: JavaScript protects them all.
+func TestJavaScriptToolConfigsProtected(t *testing.T) {
+	for name, path := range map[string]string{
+		"vitest prefers .ts":    "vitest.config.ts",
+		"nested eslintrc":       "src/.eslintrc.json",
+		"nested flat config":    "src/eslint.config.js",
+		"vite config in .ts":    "vite.config.ts",
+		"eslint config in .ts":  "eslint.config.ts",
+		"mocharc in a test dir": "test/.mocharc.yml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.upstream("vitest.config.js", "export default {}\n")
+			f.checks(`"touch ../checks-ran"`, "language: go", "language: javascript", "protected: [Taskfile.yml]\n", "")
+			f.builder(fakebin.Response{Sh: "mkdir -p \"$(dirname " + path + ")\" && echo weak > " + path + " && git add . && git commit --quiet -m weak"})
+			j := f.steps(f.building(specText("T")), job.Checking, job.Stuck)
+			if !strings.HasSuffix(j.StuckReason, ": "+path) || !strings.Contains(j.StuckReason, "protected") {
+				t.Errorf("reason %q", j.StuckReason)
+			}
+			if exists(f.path(1, "checks-ran")) {
+				t.Error("a check ran")
+			}
+		})
+	}
+}
+
 func TestNotNamed(t *testing.T) {
 	for _, c := range []struct {
 		named string

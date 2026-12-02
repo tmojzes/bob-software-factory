@@ -56,7 +56,7 @@ type command struct {
 	run   func(a *app, ctx context.Context, args []string) error
 	// stopped is what to say if it was cancelled, if not the usual.
 	stopped string
-	// local means that it takes --local.
+	// local means that it takes --local and --language.
 	local bool
 }
 
@@ -81,8 +81,12 @@ func (c command) usage() string {
 func usage() string {
 	var b strings.Builder
 	b.WriteString("usage: factory <command>\n\n")
+	width := 0
 	for _, c := range commands {
-		fmt.Fprintf(&b, "  %-29s %s\n", c.usage(), c.help)
+		width = max(width, len(c.usage()))
+	}
+	for _, c := range commands {
+		fmt.Fprintf(&b, "  %-*s %s\n", width, c.usage(), c.help)
 	}
 	b.WriteString("\nExit codes: 0 success, 1 error, 2 wrong arguments, 3 nothing can go on until you fix something.\n")
 	return b.String()
@@ -142,7 +146,9 @@ func (c command) parse(args []string, a *app) ([]string, error) {
 		return nil, usageError(err.Error() + "; put -- before text that starts with -")
 	}
 	args = flags.Args()
-	if err := checkLanguage(a.language); err != nil {
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == "language" })
+	if err := checkLanguage(a.language, given); err != nil {
 		return nil, err
 	}
 	switch least, most := c.takes[0], c.takes[1]; {

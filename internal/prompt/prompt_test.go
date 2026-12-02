@@ -212,6 +212,19 @@ func TestBuilderRules(t *testing.T) {
 	}
 }
 
+// The prompts say what each form of a protected entry stands for.
+func TestProtectedPathsExplainAnyDepth(t *testing.T) {
+	for name, p := range map[string]string{
+		"spec":    Spec("feature", "template", "", "", protected),
+		"build":   Build("spec", protected),
+		"rebuild": Rebuild("spec", "findings", nil, true, protected),
+	} {
+		if !strings.Contains(p, "one that starts with `**/` is a pattern of a file name in any directory") {
+			t.Errorf("%s prompt does not explain **/:\n%s", name, p)
+		}
+	}
+}
+
 func TestRebuildSaysWhetherEarlierWorkIsKnown(t *testing.T) {
 	fresh := Rebuild("spec", "findings", nil, false, protected)
 	resumed := Rebuild("spec", "findings", nil, true, protected)

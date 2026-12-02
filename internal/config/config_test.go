@@ -117,6 +117,9 @@ func TestParseErrors(t *testing.T) {
 		{"empty reviewers", "language: go\nchecks: [x]\nreviewers: []\n", "reviewers"},
 		{"bad protected glob", "language: go\nchecks: [x]\nprotected: ['[']\n", "protected"},
 		{"trailing-slash glob", "language: go\nchecks: [x]\nprotected: ['docs/*/']\n", "protected"},
+		{"bad any-depth glob", "language: go\nchecks: [x]\nprotected: ['**/[']\n", "protected"},
+		{"empty any-depth name", "language: go\nchecks: [x]\nprotected: ['**/']\n", "protected"},
+		{"any-depth path", "language: go\nchecks: [x]\nprotected: ['**/a/b.js']\n", "protected"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,6 +159,28 @@ func TestProtectedMatches(t *testing.T) {
 	}
 }
 
+// An entry that starts with **/ is a name at any depth.
+func TestProtectedAnyDepth(t *testing.T) {
+	cfg := mustParse(t, "language: go\nchecks: [x]\nprotected: ['**/eslint.config.*', '**/Makefile']\n")
+	for path, want := range map[string]bool{
+		"eslint.config.js":           true,
+		"src/eslint.config.ts":       true,
+		"a/b/ESLint.Config.MJS":      true,
+		"./eslint.config.cjs":        true,
+		"makefile":                   true,
+		"lib/sub/Makefile":           true,
+		"eslint.config":              false,
+		"xeslint.config.js":          false,
+		"eslint.config.js/README.md": false,
+		"src/eslint.config.d/x.js":   false,
+		"Makefile.am":                false,
+	} {
+		if got := len(cfg.ProtectedMatches([]string{path})) == 1; got != want {
+			t.Errorf("ProtectedMatches(%q) matched = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestLanguageRequired(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "factory.yml")
 	for name, src := range map[string]string{
@@ -185,12 +210,8 @@ func TestLanguageRequired(t *testing.T) {
 func TestDefaultProtectedPerLanguage(t *testing.T) {
 	goList := []string{".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"}
 	jsList := []string{".factory.yml", ".factory/", ".npmrc", ".yarnrc.yml",
-		"eslint.config.js", "eslint.config.mjs", "eslint.config.cjs",
-		".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml", ".eslintrc",
-		"vitest.config.js", "vitest.config.mjs", "vitest.config.cjs",
-		"vite.config.js", "vite.config.mjs", "vite.config.cjs",
-		"jest.config.js", "jest.config.mjs", "jest.config.cjs", "jest.config.json",
-		".mocharc.js", ".mocharc.cjs", ".mocharc.json", ".mocharc.yml", ".mocharc.yaml", ".mocharc.jsonc"}
+		"**/eslint.config.*", "**/.eslintrc*", "**/vitest.config.*", "**/vitest.workspace.*",
+		"**/vite.config.*", "**/jest.config.*", "**/.mocharc*"}
 	for language, want := range map[string][]string{Go: goList, JavaScript: jsList} {
 		if got := DefaultProtected(language); !reflect.DeepEqual(got, want) {
 			t.Errorf("DefaultProtected(%s) = %q, want %q", language, got, want)
@@ -210,12 +231,17 @@ func TestDefaultProtectedPerLanguage(t *testing.T) {
 		}
 	}
 	cfg := mustParse(t, "language: javascript\nchecks: [x]\n")
-	for _, name := range []string{"package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "src/index.js"} {
+	for _, name := range []string{"package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "src/index.js",
+		"src/package.json", "sub/.npmrc", "eslint.config", "src/vitest.ts"} {
 		if hits := cfg.ProtectedMatches([]string{name}); len(hits) != 0 {
 			t.Errorf("%s is protected by default, and must not be", name)
 		}
 	}
-	for _, name := range []string{".npmrc", "eslint.config.mjs", ".mocharc.jsonc", "vite.config.cjs"} {
+	// Every extension, at any depth: a tool may prefer one that the job adds.
+	for _, name := range []string{".npmrc", ".yarnrc.yml", "eslint.config.mjs", ".mocharc.jsonc", "vite.config.cjs",
+		"vitest.config.ts", "vitest.config.mts", "vite.config.ts", "eslint.config.ts", "jest.config.ts",
+		"src/.eslintrc.json", "src/.eslintrc", "lib/deep/eslint.config.js", "packages/a/vitest.workspace.ts",
+		"test/.mocharc.yml", "web/vite.config.js", "a/jest.config.mjs"} {
 		if hits := cfg.ProtectedMatches([]string{name}); len(hits) != 1 {
 			t.Errorf("%s is not protected by default", name)
 		}

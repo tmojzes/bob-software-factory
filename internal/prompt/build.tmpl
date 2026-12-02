@@ -21,7 +21,7 @@ Rules:
 {{- end}}
 {{define "protected-paths" -}}
 Protected paths are files that configure the factory, its checks, linters or CI. `.factory.yml` and everything in `.factory/` are always protected.
-{{- if .}} This repository also protects the paths below. One that ends in `/` stands for everything in that directory, one with `*`, `?` or `[` is a pattern, and upper and lower case make no difference:
+{{- if .}} This repository also protects the paths below. One that ends in `/` stands for everything in that directory, one that starts with `**/` is a pattern of a file name in any directory, one with `*`, `?` or `[` is a pattern, and upper and lower case make no difference:
 {{fence .}}
 {{- end}}
 {{- end}}

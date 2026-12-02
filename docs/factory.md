@@ -160,9 +160,12 @@ it, or else the branch you have checked out. Unknown keys are errors.
 
 An entry of `protected` is an exact path, a directory if it ends in `/`, or a
 pattern if it has `*`, `?` or `[`. A `*` does not match `/`, and upper and lower
-case make no difference. `.factory.yml` and `.factory/` are always protected. If
-your Taskfile or linter configuration has another name, list that: a job that can
-change it can weaken its own checks. `init` adds those it finds.
+case make no difference. An entry that starts with `**/` is a pattern of a file
+name, without `/`, and matches that name in any directory: `**/eslint.config.*`
+protects `eslint.config.ts` and `src/eslint.config.js`. Quote it in YAML.
+`.factory.yml` and `.factory/` are always protected. If your Taskfile or linter
+configuration has another name, list that: a job that can change it can weaken
+its own checks. `init` adds those it finds.
 
 To add a reviewer, write its instructions in `.factory/reviewers/<name>.md`, and
 list the name. A name is lower-case letters, digits and dashes, and starts with a
@@ -170,11 +173,11 @@ letter. A file named like one of the three built-in reviewers replaces it. These
 files, too, count once they are on `origin`'s base branch. Reviewers can read the
 repo, but Bob gives them no tools to edit or to run commands.
 
-A config without `language` is refused by every command. A `.factory.yml` or
-local `factory.yml` written before the key existed needs `language: go` added,
-and for a repo file that change must be committed and pushed to the base branch.
-A job that was checked under such an older file is checked again before it is
-published.
+A config without `language` is refused by every command that reads it: `spec`,
+`approve`, `run` and `rework`. A `.factory.yml` or local `factory.yml` written
+before the key existed needs `language: go` added, and for a repo file that
+change must be committed and pushed to the base branch. A job that was checked
+under such an older file is checked again before it is published.
 
 ## JavaScript repos
 
@@ -188,7 +191,9 @@ tools the repo has:
   advises you to commit. With several lockfiles it takes the first in that
   order and says so. The install comes first: the checks run in a fresh
   checkout without `node_modules`, one after the other, so every round installs
-  again and needs the network or a cache.
+  again and needs the network or a cache. The checks expect `node_modules`: with
+  Yarn 2 or later, set `nodeLinker: node-modules` in `.yarnrc.yml`. Without it
+  Yarn uses Plug'n'Play, which makes no `node_modules`, and `init` says so.
 - the tests: `npx --no-install vitest run`, `npx --no-install jest --ci` or
   `npx --no-install mocha`, by what the dependencies have, or else `node --test`.
 - the linter: `npx --no-install eslint .`, if eslint is a dependency.
@@ -197,13 +202,27 @@ No check runs a script of `package.json` (`npm test`, `npm run ...`), because a
 job can change that file and with it what the script does. `npx --no-install`
 fails instead of fetching a tool that is not installed.
 
+`init` tries the checks in your working tree, and for JavaScript that means the
+install too. `npm ci` deletes and replaces `node_modules`, so packages you added
+with `npm link` are gone. The install scripts of the dependencies run.
+
 The default `protected` list for JavaScript is `.factory.yml`, `.factory/`,
-`.npmrc`, `.yarnrc.yml`, and the eslint, vitest, vite, jest and mocha
-configuration files under their usual names. `package.json` and the lockfiles
-are not on it, so a job can add and change dependencies; the reviewers and you
-see that in the diff. A tool configured inside `package.json` (a `jest`, `mocha`
-or `eslintConfig` key) can be changed by a job: `init` warns about it, and you
-should move that configuration to its own file.
+`.npmrc`, `.yarnrc.yml`, and the configuration files of eslint, vitest, vite,
+jest and mocha with every extension and in any directory:
+
+    [.factory.yml, .factory/, .npmrc, .yarnrc.yml, "**/eslint.config.*",
+     "**/.eslintrc*", "**/vitest.config.*", "**/vitest.workspace.*",
+     "**/vite.config.*", "**/jest.config.*", "**/.mocharc*"]
+
+A tool may prefer a file with another extension, such as `vitest.config.ts`
+over `vitest.config.js`, or read one in a subdirectory, so all of them count.
+`package.json` and the lockfiles are not on the list, so a job can add and
+change dependencies; the reviewers and you see that in the diff. A tool
+configured inside `package.json` (a `jest`, `mocha` or `eslintConfig` key) can
+be changed by a job: `init` warns about a key it finds, and you should move that
+configuration to its own file. A job can also add such a key later, and some
+tools merge it with their own file, as mocha does: that is a gap too, which
+only the reviewers and you can see in the diff.
 
 The checks use the `node` on your `PATH`; `.nvmrc` and similar are not read.
 Install scripts of dependencies run with your rights, as everything the checks

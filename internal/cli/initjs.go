@@ -1,13 +1,19 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
 )
@@ -33,17 +39,34 @@ func present(path string) bool {
 
 // packageJSON is what init reads of a package.json.
 type packageJSON struct {
-	Dependencies    map[string]json.RawMessage `json:"dependencies"`
-	DevDependencies map[string]json.RawMessage `json:"devDependencies"`
-	PackageManager  string                     `json:"packageManager"`
-	Jest            json.RawMessage            `json:"jest"`
-	Mocha           json.RawMessage            `json:"mocha"`
-	ESLintConfig    json.RawMessage            `json:"eslintConfig"`
+	dependencies, devDependencies map[string]json.RawMessage
+	packageManager                string
+	// fields are all of them, by their exact names.
+	fields map[string]json.RawMessage
+}
+
+// readPackageJSON decodes a package.json as Node does: with exact names, and
+// without a byte order mark. A field of another type is ignored, and said so.
+func readPackageJSON(path string, data []byte) (pkg packageJSON, notes []string, err error) {
+	data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	if err := json.Unmarshal(data, &pkg.fields); err != nil || pkg.fields == nil {
+		if json.Valid(data) {
+			err = errors.New("it is not a JSON object")
+		}
+		return packageJSON{}, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for name, into := range map[string]any{"dependencies": &pkg.dependencies, "devDependencies": &pkg.devDependencies, "packageManager": &pkg.packageManager} {
+		if raw, ok := pkg.fields[name]; ok && json.Unmarshal(raw, into) != nil {
+			notes = append(notes, fmt.Sprintf("In package.json, %s is not of the type that init expects, so it is ignored.", name))
+		}
+	}
+	slices.Sort(notes)
+	return pkg, notes, nil
 }
 
 func (p packageJSON) uses(name string) bool {
-	_, dep := p.Dependencies[name]
-	_, dev := p.DevDependencies[name]
+	_, dep := p.dependencies[name]
+	_, dev := p.devDependencies[name]
 	return dep || dev
 }
 
@@ -63,9 +86,9 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 	if !there {
 		return nil, nil, fmt.Errorf("%s is missing: a JavaScript repo needs one at the top", path)
 	}
-	var pkg packageJSON
-	if err := json.Unmarshal(data, &pkg); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	pkg, notes, err := readPackageJSON(path, data)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var found []string
@@ -86,8 +109,19 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 			install = "pnpm install --frozen-lockfile"
 		case "yarn.lock":
 			install = "yarn install --frozen-lockfile"
-			if present(filepath.Join(dir, ".yarnrc.yml")) || modernYarn(pkg.PackageManager) {
+			modern, err := modernYarn(dir, pkg.packageManager)
+			if err != nil {
+				return nil, nil, err
+			}
+			if modern {
 				install = "yarn install --immutable"
+				pnp, err := plugNPlay(dir)
+				if err != nil {
+					return nil, nil, err
+				}
+				if pnp {
+					notes = append(notes, "Yarn may use Plug'n'Play here, which makes no node_modules: the checks need nodeLinker: node-modules in .yarnrc.yml.")
+				}
 			}
 		default:
 			install = "npm ci"
@@ -109,31 +143,87 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 		commands = append(commands, "npx --no-install eslint .")
 	}
 
-	for _, inside := range []struct {
-		key  string
-		raw  json.RawMessage
-		file string
-	}{{"jest", pkg.Jest, "jest.config.js"}, {"mocha", pkg.Mocha, ".mocharc.json"}, {"eslintConfig", pkg.ESLintConfig, "eslint.config.js"}} {
-		if len(inside.raw) > 0 {
+	for _, inside := range []struct{ key, file string }{{"jest", "jest.config.js"}, {"mocha", ".mocharc.json"}, {"eslintConfig", "eslint.config.js"}} {
+		if _, ok := pkg.fields[inside.key]; ok {
 			notes = append(notes, fmt.Sprintf("package.json configures %s, and a job may change package.json: move that to %s, which is protected.", inside.key, inside.file))
 		}
 	}
 	return commands, notes, nil
 }
 
-// modernYarn tells whether a packageManager field names Yarn 2 or later.
-func modernYarn(packageManager string) bool {
-	version, ok := strings.CutPrefix(packageManager, "yarn@")
-	if !ok {
-		return false
+// maxLockHeader is how much of yarn.lock is read for its header.
+const maxLockHeader = 4 << 10
+
+// modernYarn tells whether the repo uses Yarn 2 or later. The packageManager
+// field decides, then the header of yarn.lock, then whether there is a
+// .yarnrc.yml.
+func modernYarn(dir, packageManager string) (bool, error) {
+	if version, ok := strings.CutPrefix(packageManager, "yarn@"); ok {
+		if major, err := strconv.Atoi(strings.SplitN(version, ".", 2)[0]); err == nil {
+			return major >= 2, nil
+		}
 	}
-	major, err := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
-	return err == nil && major >= 2
+	header, err := head(filepath.Join(dir, "yarn.lock"), maxLockHeader)
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(header) {
+		switch strings.TrimSpace(line) {
+		case "__metadata:":
+			return true, nil
+		case "# yarn lockfile v1":
+			return false, nil
+		}
+	}
+	return present(filepath.Join(dir, ".yarnrc.yml")), nil
 }
 
-// checkLanguage refuses a --language that is not one the factory knows.
-func checkLanguage(language string) error {
-	if language == "" || config.Known(language) {
+// head is the start of a regular file, which may be large.
+func head(path string, n int64) (string, error) {
+	// Not blocked by a FIFO, which is no regular file.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, n))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return string(data), nil
+}
+
+// plugNPlay tells whether Yarn 2 or later may install without node_modules,
+// as it does unless .yarnrc.yml says otherwise.
+func plugNPlay(dir string) (bool, error) {
+	if present(filepath.Join(dir, ".pnp.cjs")) {
+		return true, nil
+	}
+	path := filepath.Join(dir, ".yarnrc.yml")
+	data, _, err := config.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	var rc struct {
+		NodeLinker string `yaml:"nodeLinker"`
+	}
+	if err := yaml.Unmarshal(data, &rc); err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	return rc.NodeLinker != "node-modules", nil
+}
+
+// checkLanguage refuses a --language that is not one the factory knows, if
+// it was given.
+func checkLanguage(language string, given bool) error {
+	if !given || config.Known(language) {
 		return nil
 	}
 	return usageError(fmt.Sprintf("--language %q is not one the factory knows: use go or javascript", language))

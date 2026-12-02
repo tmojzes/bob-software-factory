@@ -65,16 +65,13 @@ var (
 	defaultReviewers = []string{"spec", "concurrency", "security"}
 	// defaultProtected are the files that decide what the checks of a
 	// language do. package.json and the lockfiles are not among them, so that
-	// a job can change the dependencies.
+	// a job can change the dependencies. A JavaScript tool may prefer a config
+	// with another extension, or in a subdirectory, so those are patterns.
 	defaultProtected = map[string][]string{
 		Go: {".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"},
 		JavaScript: {".factory.yml", ".factory/", ".npmrc", ".yarnrc.yml",
-			"eslint.config.js", "eslint.config.mjs", "eslint.config.cjs",
-			".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml", ".eslintrc",
-			"vitest.config.js", "vitest.config.mjs", "vitest.config.cjs",
-			"vite.config.js", "vite.config.mjs", "vite.config.cjs",
-			"jest.config.js", "jest.config.mjs", "jest.config.cjs", "jest.config.json",
-			".mocharc.js", ".mocharc.cjs", ".mocharc.json", ".mocharc.yml", ".mocharc.yaml", ".mocharc.jsonc"},
+			"**/eslint.config.*", "**/.eslintrc*", "**/vitest.config.*", "**/vitest.workspace.*",
+			"**/vite.config.*", "**/jest.config.*", "**/.mocharc*"},
 	}
 	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepCost: 5, StepTurns: 200, JobCost: 20}
 	reviewerName  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -187,6 +184,15 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 
 	if r.Protected != nil {
 		for _, entry := range r.Protected {
+			if name, ok := strings.CutPrefix(entry, anyDepth); ok {
+				if name == "" || strings.Contains(name, "/") {
+					return Config{}, nil, fmt.Errorf("protected: %q must be %s and a file name, which is matched at any depth", entry, anyDepth)
+				}
+				if _, err := path.Match(strings.ToLower(name), ""); err != nil {
+					return Config{}, nil, fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
+				}
+				continue
+			}
 			if isGlob(entry) {
 				if strings.HasSuffix(entry, "/") {
 					return Config{}, nil, fmt.Errorf("protected: %q is a glob ending in /, which cannot match; use a directory name or a file glob", entry)
@@ -247,8 +253,12 @@ func applyLimits(l *Limits, r *rawLimits) error {
 	return nil
 }
 
+// anyDepth starts an entry that matches the name of a file in any directory.
+const anyDepth = "**/"
+
 // ProtectedMatches returns the paths that the factory must not let Bob change.
-// Matching ignores case. An entry ending in "/" protects that directory,
+// Matching ignores case. An entry starting with "**/" is a path.Match glob of
+// the base name, at any depth. An entry ending in "/" protects that directory,
 // an entry with *, ? or [ is a path.Match glob, and anything else must equal the path.
 func (c Config) ProtectedMatches(paths []string) []string {
 	patterns := append(append([]string(nil), alwaysProtected...), c.Protected...)
@@ -267,6 +277,10 @@ func (c Config) ProtectedMatches(paths []string) []string {
 func protects(pattern, name string) bool {
 	pat := strings.ToLower(strings.TrimPrefix(pattern, "./"))
 	name = strings.ToLower(strings.TrimPrefix(name, "./"))
+	if base, ok := strings.CutPrefix(pat, anyDepth); ok {
+		ok, _ := path.Match(base, path.Base(name))
+		return ok
+	}
 	switch {
 	case isGlob(pat):
 		ok, _ := path.Match(pat, name)

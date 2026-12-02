@@ -189,6 +189,27 @@ func TestHelp(t *testing.T) {
 	}
 }
 
+// The help of every command starts in the same column.
+func TestHelpAligned(t *testing.T) {
+	text := usage()
+	column := -1
+	for _, c := range commands {
+		i := slices.IndexFunc(strings.Split(text, "\n"), func(l string) bool { return strings.HasPrefix(l, "  "+c.usage()+" ") })
+		if i < 0 {
+			t.Fatalf("no line for %s:\n%s", c.name, text)
+		}
+		line := strings.Split(text, "\n")[i]
+		at := len(line) - len(c.help)
+		if !strings.HasSuffix(line, " "+c.help) || at <= len("  "+c.usage()) {
+			t.Errorf("%q", line)
+		}
+		if column >= 0 && at != column {
+			t.Errorf("the help of %s starts at %d, not %d:\n%s", c.name, at, column, text)
+		}
+		column = at
+	}
+}
+
 func TestOutsideARepo(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("BOB_API_KEY", testKey)
