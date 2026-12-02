@@ -307,7 +307,7 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 	if hash, err := e.configHash(ctx); err != nil {
 		return verdict{}, err
 	} else if hash != pinned.hash {
-		return verdict{stuck: e.configMoved()}, nil
+		return verdict{stuck: e.configMoved(j.ID)}, nil
 	}
 	if err := allRan(outcomes, cfg.Checks); err != nil {
 		return verdict{}, err
@@ -321,10 +321,11 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 }
 
 // configMoved is why a job is stuck whose config changed while its checks ran.
-func (e *Engine) configMoved() string {
-	return "the config changed while the checks ran, so they did not check with the config there is now. " +
-		"A check, or the job's code that the checks run, that writes to " + e.LocalConfig + " would do that, each time. " +
-		"If you changed the config yourself, try again"
+// The job's code can write to the config like to any file of the owner's.
+func (e *Engine) configMoved(id int) string {
+	return fmt.Sprintf("the config changed while the checks ran, so they did not check with the config there is now. "+
+		"The checks run the job's code, which can write to %s as to any of your files: the files there now may be what it wrote, "+
+		"so look at them before `factory rework %d`", e.LocalConfig, id)
 }
 
 // impure tells what is wrong with a checkout that is not as committed.

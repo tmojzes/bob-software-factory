@@ -82,6 +82,10 @@ type Engine struct {
 	LocalConfig string
 	// Out gets a line for each thing that happens to a job.
 	Out io.Writer
+
+	// usedLocal means that a local config was read, and toldLocal that Out
+	// has been told so.
+	usedLocal, toldLocal bool
 }
 
 // The files and directories of a job, in its directory.
@@ -114,7 +118,13 @@ func (e *Engine) path(id int, name string) string {
 	return filepath.Join(e.Store.Dir(id), name)
 }
 
+// say tells Out. The first time after a local config was read, it tells
+// which config that is first.
 func (e *Engine) say(format string, args ...any) {
+	if e.usedLocal && !e.toldLocal {
+		e.toldLocal = true
+		fmt.Fprintf(e.Out, "using config %s\n", e.localPath())
+	}
 	fmt.Fprintf(e.Out, format+"\n", args...)
 }
 
@@ -137,34 +147,58 @@ func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
 		return config.Config{}, err
 	}
 	if found {
+		e.usedLocal = true
 		if err := e.Owner.Fetch(ctx, cfg.Base); err != nil {
 			return config.Config{}, fmt.Errorf("the base branch %s, which %s names: %w", cfg.Base, e.localPath(), err)
 		}
 		return cfg, nil
 	}
 
-	local := filepath.Join(e.Owner.Dir, config.Filename)
-	data, err := os.ReadFile(local)
-	missing := errors.Is(err, fs.ErrNotExist)
-	if err != nil && !missing {
+	base, err := e.repoBase(ctx)
+	if err != nil {
 		return config.Config{}, err
 	}
-	var named struct{ Base string }
-	if err := yaml.Unmarshal(data, &named); err != nil {
-		return config.Config{}, fmt.Errorf("%s: %w", local, err)
-	}
-	base := cmp.Or(named.Base, defaultBase)
-	if missing {
-		// As on a branch from before the file.
-		if base, err = e.Owner.LikelyBase(ctx); err != nil {
-			return config.Config{}, fmt.Errorf("there is no %s to name the base branch, and: %w", local, err)
-		}
-	}
-
 	if err := e.Owner.Fetch(ctx, base); err != nil {
 		return config.Config{}, err
 	}
 	return e.fetchedConfig(ctx, base)
+}
+
+// repoBase is the base branch that the owner's working copy names, without a
+// local config.
+func (e *Engine) repoBase(ctx context.Context) (string, error) {
+	local := filepath.Join(e.Owner.Dir, config.Filename)
+	data, err := os.ReadFile(local)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
+		return "", err
+	}
+	var named struct{ Base string }
+	if err := yaml.Unmarshal(data, &named); err != nil {
+		return "", fmt.Errorf("%s: %w", local, err)
+	}
+	if !missing {
+		return cmp.Or(named.Base, defaultBase), nil
+	}
+	// As on a branch from before the file.
+	base, err := e.Owner.LikelyBase(ctx)
+	if err != nil {
+		return "", fmt.Errorf("there is no %s to name the base branch, and: %w", local, err)
+	}
+	return base, nil
+}
+
+// ConfigName names the config that the jobs use now: the local config file,
+// or the repo's on its base branch. Nothing is fetched or parsed.
+func (e *Engine) ConfigName(ctx context.Context) (string, error) {
+	if _, found, err := e.readLocal(); found || err != nil {
+		return e.localPath(), err
+	}
+	base, err := e.repoBase(ctx)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s on origin/%s", config.Filename, base), nil
 }
 
 // fetchedConfig is the config on the base branch as it was last fetched, or

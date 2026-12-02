@@ -143,7 +143,7 @@ func TestWrongArguments(t *testing.T) {
 	t.Setenv("BOB_API_KEY", testKey)
 	for _, args := range [][]string{
 		{}, {"unknown"}, {"-x"}, {""},
-		{"init", "x"}, {"init", "-x"},
+		{"init", "x"}, {"init", "-x"}, {"init", "--bogus"}, {"init", "--local", "extra"},
 		{"add"}, {"add", ""}, {"add", " \n"}, {"add", "two", "words"}, {"add", "-x"},
 		{"spec", "1"}, {"run", "1"}, {"status", "1"}, {"run", "-v"},
 		{"show"}, {"show", "0"}, {"show", "-1"}, {"show", "x"}, {"show", "01"}, {"show", "+1"}, {"show", "1", "2"},
@@ -230,6 +230,63 @@ func TestDefaultStateDirectory(t *testing.T) {
 	}
 	if exists("not") {
 		t.Error("a relative XDG_STATE_HOME was used")
+	}
+}
+
+func TestLocalConfigDir(t *testing.T) {
+	home, config := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", config)
+	if got, err := localConfigDir("repo-0a1b2c3d"); err != nil || got != filepath.Join(config, "factory", "repo-0a1b2c3d") {
+		t.Errorf("localConfigDir = %q, %v", got, err)
+	}
+	// A relative one is to be ignored, as for XDG_STATE_HOME.
+	for _, dir := range []string{"", "not/absolute"} {
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		if got, err := localConfigDir("repo-0a1b2c3d"); err != nil || got != filepath.Join(home, ".config", "factory", "repo-0a1b2c3d") {
+			t.Errorf("XDG_CONFIG_HOME=%q: localConfigDir = %q, %v", dir, got, err)
+		}
+	}
+}
+
+// The last line of show names the config that the job uses now.
+func TestShowNamesTheConfig(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.SpecReady)
+	last := func() string {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(f.want(0, "show", "1").stdout), "\n")
+		return lines[len(lines)-1]
+	}
+	if got := last(); got != "config: .factory.yml on origin/main" {
+		t.Errorf("last line %q", got)
+	}
+	path := filepath.Join(f.localDir(), "factory.yml")
+	writeFile(t, path, testConfig)
+	if got := last(); got != "config: "+path {
+		t.Errorf("last line %q, want config: %s", got, path)
+	}
+}
+
+// Each command that reads a local config says so once, however many jobs it
+// works on.
+func TestUsesLocalConfigOnce(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(f.localDir(), "factory.yml")
+	writeFile(t, path, testConfig)
+	f.bobs()
+	f.forge("OPEN")
+	t.Setenv("BOB_API_KEY", testKey)
+	f.want(0, "add", "retry downloads")
+	f.want(0, "add", "retry uploads")
+	for _, args := range [][]string{{"spec"}, {"approve", "1", "2"}, {"run"}} {
+		r := f.want(0, args...)
+		if n := strings.Count(r.stdout, "using config "+path+"\n"); n != 1 || strings.Count(r.stdout, "using config") != 1 {
+			t.Errorf("factory %q says the config %d times:\n%s", args, n, r.stdout)
+		}
+	}
+	if j := f.job(2); j.Stage != job.PROpen || !strings.HasPrefix(j.ConfigHash, "local:") {
+		t.Errorf("job = %+v", j)
 	}
 }
 

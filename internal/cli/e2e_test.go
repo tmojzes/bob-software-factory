@@ -286,6 +286,44 @@ checks: ['test -z "${BOB_API_KEY+x}"', test -f work.txt]
 	})
 }
 
+// A repo that has no .factory.yml, and gets none, is driven by the owner's own
+// config.
+func TestEndToEndLocalConfig(t *testing.T) {
+	p := newProgram(t)
+	git(t, p.owner, "rm", "--quiet", "--", ".factory.yml")
+	git(t, p.owner, "commit", "--quiet", "-m", "no config")
+	git(t, p.owner, "push", "--quiet", "origin", "HEAD:main")
+	dir := p.localDir()
+	writeFile(t, filepath.Join(dir, "factory.yml"), "base: main\nchecks: [test -f work.txt]\nreviewers: [spec, style]\n")
+	writeFile(t, filepath.Join(dir, "reviewers", "style.md"), "Look at the style.\n")
+	p.bobs()
+	p.forge("OPEN")
+
+	p.must(0, "add", "retry downloads")
+	p.must(0, "spec")
+	p.must(0, "approve", "1")
+	r := p.must(0, "run")
+	contains(t, r.stdout, "using config "+filepath.Join(dir, "factory.yml"), prURL(1))
+
+	j := p.job(1)
+	if j.Stage != job.PROpen || !strings.HasPrefix(j.ConfigHash, "local:") || git(t, p.origin, "rev-parse", j.Branch) != j.CheckedHead {
+		t.Errorf("job = %+v", j)
+	}
+	if got := created(t); !slices.Equal(got, []string{"factory/1-retry-downloads"}) {
+		t.Errorf("PRs for %q", got)
+	}
+	contains(t, p.must(0, "show", "1").stdout, "config: "+filepath.Join(dir, "factory.yml"))
+	if found, err := filepath.Glob(filepath.Join(p.owner, ".factory*")); err != nil || len(found) > 0 {
+		t.Errorf("in the repo: %q, %v", found, err)
+	}
+	for _, name := range strings.Fields(git(t, p.origin, "ls-tree", "-r", "--name-only", j.Branch)) {
+		if strings.HasPrefix(name, ".factory") {
+			t.Errorf("%s is committed", name)
+		}
+	}
+	p.keyNowhere()
+}
+
 // The program must not leave itself in the repo, where factory/ is something
 // else.
 func TestNoBinaryInTheRepo(t *testing.T) {

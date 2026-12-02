@@ -232,6 +232,60 @@ func TestInitNeverOverwrites(t *testing.T) {
 	}
 }
 
+// init --local writes the owner's own config, outside the repo.
+func TestInitLocal(t *testing.T) {
+	f := newRepo(t)
+	calls := f.tried("go", "")
+	dir := f.localDir()
+	path := filepath.Join(dir, "factory.yml")
+	r := f.want(0, "init", "--local")
+	contains(t, r.stdout, "wrote "+path, "nothing needs committing")
+	text := readFile(t, path)
+	cfg, err := config.Parse([]byte(text))
+	if err != nil || !slices.Equal(cfg.Checks, plainChecks) || cfg.Base != "main" {
+		t.Errorf("config = %+v, %v\n%s", cfg, err, text)
+	}
+	if strings.Contains(text, "counts once") {
+		t.Errorf("it says it counts once it is pushed:\n%s", text)
+	}
+	for p, want := range map[string]os.FileMode{dir: 0o700 | os.ModeDir, path: 0o600} {
+		if info, err := os.Lstat(p); err != nil || info.Mode() != want {
+			t.Errorf("%s: %v, %v; want mode %v", p, info.Mode(), err, want)
+		}
+	}
+	if status := git(t, f.owner, "status", "--porcelain", "--ignored"); status != "" || exists(filepath.Join(f.owner, initFile)) {
+		t.Errorf("status = %q: nothing is to be written in the repo", status)
+	}
+
+	tries := len(calls())
+	oneLineWith(t, f.want(1, "init", "--local").stderr, path, "exists")
+	if got := readFile(t, path); got != text {
+		t.Errorf("it was overwritten:\n%s", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target")
+	for name, make := range map[string]func() error{
+		"link": func() error { return os.Symlink(target, path) },
+		"dir":  func() error { return os.Mkdir(path, 0o700) },
+	} {
+		if err := make(); err != nil {
+			t.Fatal(err)
+		}
+		oneLineWith(t, f.want(1, "init", "--local").stderr, path, "exists")
+		if exists(target) {
+			t.Errorf("%s: it was written through", name)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(calls()) != tries {
+		t.Error("checks were tried for nothing")
+	}
+}
+
 func TestInitNothingPasses(t *testing.T) {
 	f := newRepo(t)
 	f.tool("go", "exit 2")

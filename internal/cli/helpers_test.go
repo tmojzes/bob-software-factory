@@ -170,6 +170,16 @@ func (f *fixture) store() *job.Store {
 	return store
 }
 
+// localDir is where the owner's own config for the repo is.
+func (f *fixture) localDir() string {
+	f.t.Helper()
+	id, err := gitx.Owner{Dir: f.owner}.RepoID(f.t.Context())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "factory", id)
+}
+
 func (f *fixture) job(id int) job.Job {
 	f.t.Helper()
 	j, err := f.store().Get(id)

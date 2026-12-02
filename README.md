@@ -121,7 +121,7 @@ factory/
 
 ## The `factory` Program
 
-A separate command-line program for Go repos. Ordinary code, not an agent, decides what happens next: Bob writes the spec, you approve it, Bob builds it, the repo's own checks and reviewers pass it, and a pull request is opened. See [`docs/factory.md`](./docs/factory.md).
+A separate command-line program for Go repos. Ordinary code, not an agent, decides what happens next: Bob writes the spec, you approve it, Bob builds it, the repo's own checks and reviewers pass it, and a pull request is opened. For a repo that will not take its config file, you can keep the config outside the repo with `factory init --local`. See [`docs/factory.md`](./docs/factory.md).
 
 ---
 

@@ -45,6 +45,11 @@ func (a *app) show(ctx context.Context, args []string) error {
 			a.stdout.printf("PR: %s\n", j.PRURL)
 		}
 		a.stdout.printf("all files: %s\n", dir)
+		name, err := e.ConfigName(ctx)
+		if err != nil {
+			return fmt.Errorf("job %d: %w", id, err)
+		}
+		a.stdout.printf("config: %s\n", name)
 		return nil
 	})
 }

@@ -483,9 +483,54 @@ func TestConfigChangedDuringChecks(t *testing.T) {
 			if j.Next != job.Checking || j.CheckedHead != "" || j.ConfigHash != "" || !strings.Contains(j.StuckReason, "changed while") {
 				t.Errorf("job = %+v", j)
 			}
+			// What the job's code wrote would be there again: trying again is
+			// not to look safe.
+			contains(t, j.StuckReason, dir, "look at them before `factory rework 1`")
+			for _, not := range []string{"each time", "try again"} {
+				if strings.Contains(strings.ToLower(j.StuckReason), not) {
+					t.Errorf("the reason says %q: %s", not, j.StuckReason)
+				}
+			}
 			if n := len(callsTo(t, "reviewer")); n != 0 {
 				t.Errorf("%d reviewer calls", n)
 			}
 		})
 	}
+}
+
+// A config that changes after the review step has looked at it, but before
+// the reviewers are read with it, sends the job back to its checks too.
+func TestConfigChangedBeforeTheReviewers(t *testing.T) {
+	f := newFixture(t)
+	dir := f.local(localConfig)
+	f.bobs(works, nil)
+	h := f.building(specText("T"))
+	before := f.steps(h, job.Checking, job.Reviewing)
+	// Git makes the new verify directory between the two looks.
+	real, err := gitExecPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, edited := t.TempDir(), filepath.Join(t.TempDir(), "edited")
+	writeFile(t, filepath.Join(bin, "git"), `#!/bin/sh
+case "$(pwd -P)" in */verify.new)
+	if [ ! -e '`+edited+`' ]; then touch '`+edited+`'; echo '# edited' >> '`+filepath.Join(dir, "factory.yml")+`'; fi;;
+esac
+exec '`+filepath.Join(real, "git")+`' "$@"
+`)
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	j := f.steps(h, job.Checking)
+	if !exists(edited) {
+		t.Fatal("the config was not edited during the step")
+	}
+	if j.CheckedHead != "" || j.ConfigHash != "" || j.Round != before.Round || j.RoundsLeft != before.RoundsLeft || j.BaseReturns != 0 {
+		t.Errorf("job = %+v, before %+v", j, before)
+	}
+	if n := len(callsTo(t, "reviewer")); n != 0 {
+		t.Errorf("%d reviewer calls", n)
+	}
+	contains(t, f.out.String(), "back to the checks: the config has changed since the checks")
 }

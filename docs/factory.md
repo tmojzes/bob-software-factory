@@ -45,6 +45,7 @@ Start `factory` in the repo to work on. Any directory or linked worktree of it
 will do.
 
     factory init                 write a starter .factory.yml, once per repo
+    factory init --local         or one of your own, outside the repo
     factory add "<feature>"      queue a feature
     factory spec                 have Bob write the spec of every queued job
     factory show <id>            read the job's files, spec first
@@ -168,6 +169,47 @@ ordinary job: its spec names the Taskfile and linter configuration it adds under
 its protected paths, with a reason for each. Until then the checks are the plain
 `go` ones. Update `checks` afterwards.
 
+## Repos you cannot add files to
+
+If a repo is not yours and its team will not take a `.factory.yml` or
+`.factory/reviewers/`, keep the config yourself, outside the repo:
+
+    ~/.config/factory/<repo>/factory.yml
+    ~/.config/factory/<repo>/reviewers/<name>.md
+
+If `XDG_CONFIG_HOME` is set to an absolute path, it is
+`$XDG_CONFIG_HOME/factory/<repo>/` instead. `<repo>` is the same as in the
+directory of the jobs, see [Where files are](#where-files-are).
+
+`factory init --local` writes that `factory.yml`, as `init` writes a
+`.factory.yml`: it tries the same checks and never overwrites a file. It makes
+the directory if there is none, readable only by you. Nothing needs committing.
+
+The file has the keys of a `.factory.yml`, `base` among them. As long as it is
+there, it wins: the factory reads nothing of the repo's `.factory.yml` or
+`.factory/reviewers/`, on `origin` or in your working copy. A reviewer that is
+not built in needs its file in the local `reviewers/`. A command that uses the
+file says `using config <path>` once, before the first thing it reports, and
+`factory show <id>` ends with the config that its job uses. `.factory.yml` and `.factory/` stay protected paths in
+the repo.
+
+An edit counts at once, without a commit. A job whose checks passed with another
+version of the file, or of a reviewer file that the file lists, goes back to its checks
+before it is reviewed or published. That uses no round. Adding or deleting the
+file counts as an edit too.
+
+To go back to the repo's config, have a `.factory.yml` on `origin`'s base branch
+and delete the local `factory.yml`. Jobs that were checked with it go back to
+their checks.
+
+Bob, and the commands that it and the checks run, can read and write the local
+directory like any of your files: the factory does not isolate them, see
+[Limits and risks](#limits-and-risks). A job whose code changes the local config
+while its checks run gets stuck, and says so: look at the files there before you
+use `factory rework`. If it changes them earlier, for example while the builder
+works, the factory does not notice, and the job is checked and reviewed with
+what it wrote.
+
 ## Stuck and rework
 
 `factory show <id>` prints `stuck.md`: the stage, the reason and what you can do.
@@ -182,6 +224,7 @@ Where it goes on depends on why it got stuck:
 | a reviewer gave no usable verdict, or failed or ran out of time, cost or turns | the reviews of the same commit; those that are done are kept |
 | what the reviewers read was changed meanwhile | the reviews |
 | the checked commit cannot be taken from the verify directory | the checks |
+| the local config changed while the checks ran | the checks, once you have looked at the local config |
 | the push or the PR failed | publishing, if the branch is unchanged, else the checks |
 
 Only the builder reads notes, so with a note a job goes back to the builder. If it

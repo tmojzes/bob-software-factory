@@ -55,10 +55,12 @@ type command struct {
 	run   func(a *app, ctx context.Context, args []string) error
 	// stopped is what to say if it was cancelled, if not the usual.
 	stopped string
+	// local means that it takes --local.
+	local bool
 }
 
 var commands = []command{
-	{name: "init", help: "write a starter .factory.yml for this repo", run: (*app).init, stopped: "stopped: no .factory.yml was written"},
+	{name: "init", args: "[--local]", help: "write a starter .factory.yml, or with --local one outside the repo", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true},
 	{name: "add", args: `"<feature>"`, help: "queue a feature", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added"},
 	{name: "spec", help: "write specs for every queued job", run: (*app).spec},
 	{name: "show", args: "<id>", help: "print the job's files, spec first", takes: [2]int{1, 1}, run: (*app).show},
@@ -88,6 +90,8 @@ func usage() string {
 // app is one run of the program.
 type app struct {
 	stdout, stderr *cleaner
+	// local is --local.
+	local bool
 }
 
 // Main runs the command that the arguments name and returns the exit code. A
@@ -108,7 +112,7 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	c := commands[i]
-	rest, err := c.parse(args[1:])
+	rest, err := c.parse(args[1:], &a.local)
 	if err == nil {
 		err = c.run(a, ctx, rest)
 	}
@@ -118,10 +122,14 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return a.exit(ctx, c, err)
 }
 
-// parse returns the arguments of a command. None has flags, but for help.
-func (c command) parse(args []string) ([]string, error) {
+// parse returns the arguments of a command. Its only flag, but for help, is
+// --local, if it takes that.
+func (c command) parse(args []string, local *bool) ([]string, error) {
 	flags := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	if c.local {
+		flags.BoolVar(local, "local", false, "")
+	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil, err
 	} else if err != nil {
@@ -198,7 +206,11 @@ func (a *app) open(ctx context.Context, out io.Writer) (*engine.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &engine.Engine{Store: store, Owner: owner, Bob: bob.Runner{}, Forge: forge.GH{}, Out: out}, nil
+	local, err := localConfigDir(id)
+	if err != nil {
+		return nil, err
+	}
+	return &engine.Engine{Store: store, Owner: owner, Bob: bob.Runner{}, Forge: forge.GH{}, LocalConfig: local, Out: out}, nil
 }
 
 // here is the checkout that the program was started in.
@@ -221,6 +233,19 @@ func stateRoot() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".local", "state", "factory"), nil
+}
+
+// localConfigDir is where the owner's own config for a repo is, if there is
+// one: the repo's is not read then.
+func localConfigDir(repoID string) (string, error) {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, "factory", repoID), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "factory", repoID), nil
 }
 
 // checkKey is for the commands that start Bob. It comes before all else.

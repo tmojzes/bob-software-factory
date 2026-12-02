@@ -43,14 +43,26 @@ const (
 // that line may hold a path of the owner's or a secret.
 type tried struct{ command, status, failure string }
 
-// init writes a .factory.yml with the checks that pass today. It only writes
-// that file, and commits nothing. What the checks change is told.
+// init writes a .factory.yml with the checks that pass today, or with --local
+// the owner's own config for the repo. It only writes that file, and commits
+// nothing. What the checks change is told.
 func (a *app) init(ctx context.Context, _ []string) error {
 	owner, err := here(ctx)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(owner.Dir, config.Filename)
+	path, header, mode := filepath.Join(owner.Dir, config.Filename), repoHeader, fs.FileMode(0o644)
+	if a.local {
+		id, err := owner.RepoID(ctx)
+		if err != nil {
+			return err
+		}
+		dir, err := localConfigDir(id)
+		if err != nil {
+			return err
+		}
+		path, header, mode = filepath.Join(dir, config.LocalFile), localHeader, 0o600
+	}
 	if _, err := os.Lstat(path); err == nil {
 		return alreadyThere(path)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -76,7 +88,7 @@ func (a *app) init(ctx context.Context, _ []string) error {
 		return err
 	}
 	passed := slices.DeleteFunc(slices.Clone(results), func(t tried) bool { return t.failure != "" })
-	text, err := starter(cfg, results)
+	text, err := starter(cfg, results, header)
 	if err != nil {
 		return err
 	}
@@ -88,10 +100,19 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := writeNew(path, text); err != nil {
+	if a.local {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+	}
+	if err := writeNew(path, text, mode); err != nil {
 		return err
 	}
-	a.stdout.printf("wrote %s\nIt counts once it is committed and pushed to %s: the factory reads it from origin/%s.\n", path, base, base)
+	if a.local {
+		a.stdout.printf("wrote %s\nIt is outside the repo, so nothing needs committing. As long as it is there, the factory reads it instead of the repo's .factory.yml.\n", path)
+	} else {
+		a.stdout.printf("wrote %s\nIt counts once it is committed and pushed to %s: the factory reads it from origin/%s.\n", path, base, base)
+	}
 	if len(passed) == 0 {
 		return fmt.Errorf("no check passes today, so the list in %s is empty and `factory run` would refuse it: make one pass and add it", path)
 	}
@@ -246,9 +267,15 @@ func (a *app) tellChanges(ctx context.Context, owner gitx.Owner, before string) 
 	return nil
 }
 
-// starter is the text of the file. The checks that fail are comments, with
-// how they ended and nothing of what they printed.
-func starter(cfg config.Config, results []tried) (string, error) {
+// The first line of the file, which says where it counts.
+const (
+	repoHeader  = "# For the factory. It counts once it is on the base branch at origin.\n"
+	localHeader = "# For the factory: your own config for this repo, which it reads instead of the repo's .factory.yml.\n"
+)
+
+// starter is the text of the file, after its header. The checks that fail are
+// comments, with how they ended and nothing of what they printed.
+func starter(cfg config.Config, results []tried, header string) (string, error) {
 	var b bytes.Buffer
 	var checks bytes.Buffer
 	passed, failed := 0, 0
@@ -270,7 +297,7 @@ func starter(cfg config.Config, results []tried) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&b, "# For the factory. It counts once it is on the base branch at origin.\nbase: %s", base)
+	fmt.Fprintf(&b, "%sbase: %s", header, base)
 	b.WriteString("# These must pass before anyone sees a job. Each runs in a fresh checkout.\n")
 	if failed > 0 {
 		b.WriteString("# Those that are commented out failed when `factory init` tried them.\n")
@@ -314,8 +341,8 @@ func inline(values []string) (string, error) {
 }
 
 // writeNew writes a file that must not be there, nor a link instead of it.
-func writeNew(path, text string) (err error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+func writeNew(path, text string, mode fs.FileMode) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if errors.Is(err, fs.ErrExist) {
 		return alreadyThere(path)
 	}
