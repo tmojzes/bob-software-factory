@@ -40,8 +40,12 @@ const (
 
 // tried is a suggested check, and how it fails, or "": status for the file,
 // and failure, with the last line of the output, for the terminal only, since
-// that line may hold a path of the owner's or a secret.
-type tried struct{ command, status, failure string }
+// that line may hold a path of the owner's or a secret. untried is a check
+// that was not run, since one it needs failed.
+type tried struct {
+	command, status, failure string
+	untried                  bool
+}
 
 // init writes a .factory.yml with the checks that pass today, or with --local
 // the owner's own config for the repo. It only writes that file, and commits
@@ -86,10 +90,12 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	}
 	cfg.Base = base
 	var commands, notes []string
+	var needsFirst func(string) bool
 	if language == config.JavaScript {
 		if commands, notes, err = suggestJavaScript(owner.Dir); err != nil {
 			return err
 		}
+		needsFirst = needsInstall
 	} else {
 		taskfile, suggested, err := suggest(owner.Dir)
 		if err != nil {
@@ -102,7 +108,7 @@ func (a *app) init(ctx context.Context, _ []string) error {
 		a.stdout.printf("%s\n", note)
 	}
 
-	results, err := a.try(ctx, owner, commands, cfg.Limits.StepTimeout)
+	results, err := a.try(ctx, owner, commands, cfg.Limits.StepTimeout, needsFirst)
 	if err != nil {
 		return err
 	}
@@ -207,7 +213,10 @@ func unprotected(dir, taskfile string, cfg config.Config) (names []string) {
 }
 
 // try runs each check once in the owner's working tree, as the factory would.
-func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, timeout time.Duration) (results []tried, err error) {
+// If the first check fails, those that needsFirst says need it are not run:
+// with what an earlier install left, they could pass here and fail in every
+// fresh checkout.
+func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, timeout time.Duration, needsFirst func(string) bool) (results []tried, err error) {
 	before, err := owner.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -220,7 +229,12 @@ func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, time
 	}
 	defer func() { _ = os.RemoveAll(logs) }()
 
-	for _, command := range commands {
+	for i, command := range commands {
+		if i > 0 && needsFirst != nil && results[0].failure != "" && needsFirst(command) {
+			results = append(results, tried{command: command, status: "not tried: needs the install", failure: "not tried", untried: true})
+			a.stdout.printf("%s: not tried\n", command)
+			continue
+		}
 		a.stdout.printf("trying %s\n", command)
 		outcomes, err := check.Run(ctx, owner.Dir, []string{command}, logs, "", timeout)
 		if err != nil {
@@ -237,6 +251,9 @@ func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, time
 			a.stdout.printf("%s: passes\n", command)
 		} else {
 			a.stdout.printf("%s: fails: %s\n", command, t.failure)
+			if i == 0 && needsFirst != nil && slices.ContainsFunc(commands[1:], needsFirst) {
+				a.stdout.printf("Since the install failed, the checks that need it are not tried, and are commented out: with the node_modules there is, they could pass here and fail in every fresh checkout.\n")
+			}
 		}
 	}
 	return results, nil
@@ -319,8 +336,11 @@ const (
 func starter(cfg config.Config, results []tried, header string) (string, error) {
 	var b bytes.Buffer
 	var checks bytes.Buffer
-	passed, failed := 0, 0
+	passed, failed, untried := 0, 0, 0
 	for _, t := range results {
+		if t.untried {
+			untried++
+		}
 		if t.failure != "" {
 			failed++
 			fmt.Fprintf(&checks, "  # - %s  # %s\n", t.command, t.status)
@@ -340,8 +360,11 @@ func starter(cfg config.Config, results []tried, header string) (string, error) 
 	}
 	fmt.Fprintf(&b, "%slanguage: %s\nbase: %s", header, cfg.Language, base)
 	b.WriteString("# These must pass before anyone sees a job. Each runs in a fresh checkout.\n")
-	if failed > 0 {
+	if failed > untried {
 		b.WriteString("# Those that are commented out failed when `factory init` tried them.\n")
+	}
+	if untried > 0 {
+		b.WriteString("# Those not tried need the install, which failed.\n")
 	}
 	if passed == 0 {
 		b.WriteString("# There must be at least one.\nchecks: []\n")

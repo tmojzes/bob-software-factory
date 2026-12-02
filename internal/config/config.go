@@ -65,12 +65,15 @@ var (
 	defaultReviewers = []string{"spec", "concurrency", "security"}
 	// defaultProtected are the files that decide what the checks of a
 	// language do. package.json and the lockfiles are not among them, so that
-	// a job can change the dependencies. A JavaScript tool may prefer a config
-	// with another extension, or in a subdirectory, so those are patterns.
+	// a job can change the dependencies. What the package managers read can
+	// run code even when the install runs no scripts. A JavaScript tool may
+	// prefer a config with another extension, or in a subdirectory, so those
+	// are patterns.
 	defaultProtected = map[string][]string{
 		Go: {".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"},
-		JavaScript: {".factory.yml", ".factory/", ".npmrc", ".yarnrc.yml",
-			"**/eslint.config.*", "**/.eslintrc*", "**/vitest.config.*", "**/vitest.workspace.*",
+		JavaScript: {".factory.yml", ".factory/", ".npmrc", ".yarnrc", ".yarnrc.yml", ".yarn/releases/", ".yarn/plugins/",
+			".pnpmfile.cjs", "pnpm-workspace.yaml",
+			"**/eslint.config.*", "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*", "**/vitest.workspace.*",
 			"**/vite.config.*", "**/jest.config.*", "**/.mocharc*"},
 	}
 	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepCost: 5, StepTurns: 200, JobCost: 20}
@@ -145,6 +148,9 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&r); err != nil && !errors.Is(err, io.EOF) {
+		if unquotedAnyDepth.Match(data) {
+			err = fmt.Errorf("%w (quote an entry that starts with %s, as in \"%seslint.config.*\")", err, anyDepth, anyDepth)
+		}
 		return Config{}, err, nil
 	}
 
@@ -184,7 +190,13 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 
 	if r.Protected != nil {
 		for _, entry := range r.Protected {
-			if name, ok := strings.CutPrefix(entry, anyDepth); ok {
+			// As protects reads it.
+			trimmed := strings.TrimPrefix(entry, "./")
+			name, ok := strings.CutPrefix(trimmed, anyDepth)
+			if strings.Contains(name, "**") {
+				return Config{}, nil, fmt.Errorf("protected: %q has ** where only %s at the start means any depth", entry, anyDepth)
+			}
+			if ok {
 				if name == "" || strings.Contains(name, "/") {
 					return Config{}, nil, fmt.Errorf("protected: %q must be %s and a file name, which is matched at any depth", entry, anyDepth)
 				}
@@ -255,6 +267,10 @@ func applyLimits(l *Limits, r *rawLimits) error {
 
 // anyDepth starts an entry that matches the name of a file in any directory.
 const anyDepth = "**/"
+
+// unquotedAnyDepth finds a list item that starts with **/ unquoted, which YAML
+// reads as an alias.
+var unquotedAnyDepth = regexp.MustCompile(`(?m)(\[|,|^\s*-)\s*\*\*/`)
 
 // ProtectedMatches returns the paths that the factory must not let Bob change.
 // Matching ignores case. An entry starting with "**/" is a path.Match glob of

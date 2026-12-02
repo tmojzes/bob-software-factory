@@ -300,6 +300,12 @@ func TestJavaScriptToolConfigsProtected(t *testing.T) {
 		"vite config in .ts":    "vite.config.ts",
 		"eslint config in .ts":  "eslint.config.ts",
 		"mocharc in a test dir": "test/.mocharc.yml",
+		"eslintignore":          "src/.eslintignore",
+		"yarn 1 config":         ".yarnrc",
+		"pnpmfile":              ".pnpmfile.cjs",
+		"pnpm workspace":        "pnpm-workspace.yaml",
+		"yarn release":          ".yarn/releases/yarn-4.1.0.cjs",
+		"yarn plugin":           ".yarn/plugins/plugin.cjs",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

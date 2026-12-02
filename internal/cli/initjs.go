@@ -39,8 +39,8 @@ func present(path string) bool {
 
 // packageJSON is what init reads of a package.json.
 type packageJSON struct {
-	dependencies, devDependencies map[string]json.RawMessage
-	packageManager                string
+	dependencies, devDependencies, scripts map[string]json.RawMessage
+	packageManager                         string
 	// fields are all of them, by their exact names.
 	fields map[string]json.RawMessage
 }
@@ -55,7 +55,7 @@ func readPackageJSON(path string, data []byte) (pkg packageJSON, notes []string,
 		}
 		return packageJSON{}, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	for name, into := range map[string]any{"dependencies": &pkg.dependencies, "devDependencies": &pkg.devDependencies, "packageManager": &pkg.packageManager} {
+	for name, into := range map[string]any{"dependencies": &pkg.dependencies, "devDependencies": &pkg.devDependencies, "scripts": &pkg.scripts, "packageManager": &pkg.packageManager} {
 		if raw, ok := pkg.fields[name]; ok && json.Unmarshal(raw, into) != nil {
 			notes = append(notes, fmt.Sprintf("In package.json, %s is not of the type that init expects, so it is ignored.", name))
 		}
@@ -70,11 +70,28 @@ func (p packageJSON) uses(name string) bool {
 	return dep || dev
 }
 
+// testScript is the script of package.json that runs the tests.
+func (p packageJSON) testScript() string {
+	var script string
+	_ = json.Unmarshal(p.scripts["test"], &script)
+	return strings.TrimSpace(script)
+}
+
 // lockfiles are the ones init knows, in the order it prefers them.
-var lockfiles = []string{"pnpm-lock.yaml", "yarn.lock", "package-lock.json"}
+var lockfiles = []string{"pnpm-lock.yaml", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json"}
+
+// nodeTest is the test runner of Node, for a repo without another.
+const nodeTest = "node --test"
+
+// needsInstall tells whether a suggested JavaScript check needs the install.
+func needsInstall(command string) bool {
+	return strings.HasPrefix(command, "npx --no-install ") || command == nodeTest
+}
 
 // suggestJavaScript returns the checks to try in a JavaScript repo, and what
-// the owner should know about them. No check runs a script of package.json,
+// the owner should know about them. The install comes first, then the linter,
+// then the tests, so that code the tests run cannot change the linter's
+// config first. No check runs a script, of package.json or of a dependency,
 // which a job may change; tools run through npx --no-install, which fails
 // rather than fetch one that is not installed.
 func suggestJavaScript(dir string) (commands, notes []string, err error) {
@@ -97,7 +114,7 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 			found = append(found, name)
 		}
 	}
-	install := "npm install"
+	install := "npm install --ignore-scripts"
 	if len(found) == 0 {
 		notes = append(notes, "There is no lockfile: commit one, so that the checks install the versions you have tested.")
 	} else {
@@ -106,15 +123,15 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 		}
 		switch found[0] {
 		case "pnpm-lock.yaml":
-			install = "pnpm install --frozen-lockfile"
+			install = "pnpm install --frozen-lockfile --ignore-scripts"
 		case "yarn.lock":
-			install = "yarn install --frozen-lockfile"
+			install = "yarn install --frozen-lockfile --ignore-scripts"
 			modern, err := modernYarn(dir, pkg.packageManager)
 			if err != nil {
 				return nil, nil, err
 			}
 			if modern {
-				install = "yarn install --immutable"
+				install = "yarn install --immutable --mode=skip-build"
 				pnp, err := plugNPlay(dir)
 				if err != nil {
 					return nil, nil, err
@@ -124,26 +141,33 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 				}
 			}
 		default:
-			install = "npm ci"
+			install = "npm ci --ignore-scripts"
 		}
 	}
 	commands = append(commands, install)
+	notes = append(notes, "The install runs no scripts, of package.json or of the dependencies, since a job may change them. "+
+		"A dependency that needs its build scripts needs a check that you add after the install: for example npm rebuild <package>, which runs only that package's scripts.")
 
-	switch {
-	case pkg.uses("vitest"):
-		commands = append(commands, "npx --no-install vitest run")
-	case pkg.uses("jest"):
-		commands = append(commands, "npx --no-install jest --ci")
-	case pkg.uses("mocha"):
-		commands = append(commands, "npx --no-install mocha")
-	default:
-		commands = append(commands, "node --test")
-	}
 	if pkg.uses("eslint") {
 		commands = append(commands, "npx --no-install eslint .")
 	}
+	switch {
+	case pkg.uses("vitest"):
+		commands = append(commands, "npx --no-install vitest run --allowOnly=false")
+	case pkg.uses("jest"):
+		commands = append(commands, "npx --no-install jest --ci")
+	case pkg.uses("mocha"):
+		commands = append(commands, "npx --no-install mocha --forbid-only")
+	default:
+		commands = append(commands, nodeTest)
+		// node --test passes if it finds no tests.
+		if test := pkg.testScript(); test != "" && test != nodeTest {
+			notes = append(notes, fmt.Sprintf("package.json has scripts.test: %s. init reads it and does not run it. "+
+				"node --test passes if it finds no tests: add a check that runs that test runner directly, through npx --no-install.", clip(plainLine(test), maxReason)))
+		}
+	}
 
-	for _, inside := range []struct{ key, file string }{{"jest", "jest.config.js"}, {"mocha", ".mocharc.json"}, {"eslintConfig", "eslint.config.js"}} {
+	for _, inside := range []struct{ key, file string }{{"jest", "jest.config.js"}, {"mocha", ".mocharc.json"}, {"eslintConfig", "eslint.config.js"}, {"eslintIgnore", ".eslintignore"}} {
 		if _, ok := pkg.fields[inside.key]; ok {
 			notes = append(notes, fmt.Sprintf("package.json configures %s, and a job may change package.json: move that to %s, which is protected.", inside.key, inside.file))
 		}

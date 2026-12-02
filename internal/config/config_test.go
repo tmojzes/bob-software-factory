@@ -120,6 +120,13 @@ func TestParseErrors(t *testing.T) {
 		{"bad any-depth glob", "language: go\nchecks: [x]\nprotected: ['**/[']\n", "protected"},
 		{"empty any-depth name", "language: go\nchecks: [x]\nprotected: ['**/']\n", "protected"},
 		{"any-depth path", "language: go\nchecks: [x]\nprotected: ['**/a/b.js']\n", "protected"},
+		{"any-depth path after ./", "language: go\nchecks: [x]\nprotected: ['./**/a/b.js']\n", "protected"},
+		{"empty any-depth name after ./", "language: go\nchecks: [x]\nprotected: ['./**/']\n", "protected"},
+		{"** inside", "language: go\nchecks: [x]\nprotected: ['src/**/x.js']\n", "**/"},
+		{"** alone", "language: go\nchecks: [x]\nprotected: ['**']\n", "**/"},
+		{"** at the end", "language: go\nchecks: [x]\nprotected: ['a**']\n", "**/"},
+		{"** in an any-depth name", "language: go\nchecks: [x]\nprotected: ['**/a**']\n", "**/"},
+		{"** in an any-depth name after ./", "language: go\nchecks: [x]\nprotected: ['./**/**.js']\n", "**/"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,6 +188,30 @@ func TestProtectedAnyDepth(t *testing.T) {
 	}
 }
 
+// ./ before **/ is the same entry.
+func TestProtectedAnyDepthDotSlash(t *testing.T) {
+	cfg := mustParse(t, "language: go\nchecks: [x]\nprotected: ['./**/eslint.config.*']\n")
+	if len(cfg.ProtectedMatches([]string{"src/eslint.config.js"})) != 1 {
+		t.Errorf("./**/eslint.config.* does not protect src/eslint.config.js")
+	}
+}
+
+// YAML reads an unquoted **/ as an alias, so the error says to quote it.
+func TestUnquotedAnyDepthHint(t *testing.T) {
+	for _, src := range []string{
+		"language: go\nchecks: [x]\nprotected: [**/eslint.config.*]\n",
+		"language: go\nchecks: [x]\nprotected: [.npmrc, **/eslint.config.*]\n",
+		"language: go\nchecks: [x]\nprotected:\n  - .npmrc\n  - **/eslint.config.*\n",
+	} {
+		if _, err := Parse([]byte(src)); err == nil || !strings.Contains(err.Error(), "quote") || !strings.Contains(err.Error(), "**/") {
+			t.Errorf("%q: err = %v, want one saying to quote **/", src, err)
+		}
+	}
+	if _, err := Parse([]byte("language: go\nchecks: [x\n")); err == nil || strings.Contains(err.Error(), "quote") {
+		t.Errorf("err = %v, want one without a hint", err)
+	}
+}
+
 func TestLanguageRequired(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "factory.yml")
 	for name, src := range map[string]string{
@@ -209,8 +240,9 @@ func TestLanguageRequired(t *testing.T) {
 
 func TestDefaultProtectedPerLanguage(t *testing.T) {
 	goList := []string{".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"}
-	jsList := []string{".factory.yml", ".factory/", ".npmrc", ".yarnrc.yml",
-		"**/eslint.config.*", "**/.eslintrc*", "**/vitest.config.*", "**/vitest.workspace.*",
+	jsList := []string{".factory.yml", ".factory/", ".npmrc", ".yarnrc", ".yarnrc.yml", ".yarn/releases/", ".yarn/plugins/",
+		".pnpmfile.cjs", "pnpm-workspace.yaml",
+		"**/eslint.config.*", "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*", "**/vitest.workspace.*",
 		"**/vite.config.*", "**/jest.config.*", "**/.mocharc*"}
 	for language, want := range map[string][]string{Go: goList, JavaScript: jsList} {
 		if got := DefaultProtected(language); !reflect.DeepEqual(got, want) {
@@ -241,7 +273,10 @@ func TestDefaultProtectedPerLanguage(t *testing.T) {
 	for _, name := range []string{".npmrc", ".yarnrc.yml", "eslint.config.mjs", ".mocharc.jsonc", "vite.config.cjs",
 		"vitest.config.ts", "vitest.config.mts", "vite.config.ts", "eslint.config.ts", "jest.config.ts",
 		"src/.eslintrc.json", "src/.eslintrc", "lib/deep/eslint.config.js", "packages/a/vitest.workspace.ts",
-		"test/.mocharc.yml", "web/vite.config.js", "a/jest.config.mjs"} {
+		"test/.mocharc.yml", "web/vite.config.js", "a/jest.config.mjs",
+		// What the install reads, which may run code even without scripts.
+		".eslintignore", "src/.eslintignore", ".yarnrc", ".pnpmfile.cjs", "pnpm-workspace.yaml",
+		".yarn/releases/yarn-4.1.0.cjs", ".yarn/plugins/@yarnpkg/plugin-x.cjs"} {
 		if hits := cfg.ProtectedMatches([]string{name}); len(hits) != 1 {
 			t.Errorf("%s is not protected by default", name)
 		}

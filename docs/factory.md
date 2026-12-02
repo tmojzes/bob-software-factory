@@ -19,7 +19,9 @@ It is made for macOS. You need these on your `PATH`:
 - `bob`, which is Bob Shell 2.1.0 or later.
 - `gh`, logged in to the host of `origin`: `gh auth login --hostname <host>`.
   GitHub Enterprise works.
-- Whatever your checks use, for example `task` or `golangci-lint`.
+- Whatever your checks use, for example `task` or `golangci-lint`. For a
+  JavaScript repo that is `node` and `npm`, and `pnpm` or `yarn` if the repo
+  uses one.
 
 In a checkout of this repository:
 
@@ -163,6 +165,7 @@ pattern if it has `*`, `?` or `[`. A `*` does not match `/`, and upper and lower
 case make no difference. An entry that starts with `**/` is a pattern of a file
 name, without `/`, and matches that name in any directory: `**/eslint.config.*`
 protects `eslint.config.ts` and `src/eslint.config.js`. Quote it in YAML.
+`**` is allowed only there, at the start: anywhere else it is an error.
 `.factory.yml` and `.factory/` are always protected. If your Taskfile or linter
 configuration has another name, list that: a job that can change it can weaken
 its own checks. `init` adds those it finds.
@@ -182,54 +185,92 @@ under such an older file is checked again before it is published.
 ## JavaScript repos
 
 With `language: javascript`, `factory init` suggests these checks, only for
-tools the repo has:
+tools the repo has, in this order:
 
-- the install, by the lockfile: `pnpm install --frozen-lockfile`
-  (`pnpm-lock.yaml`), `yarn install --immutable` (`yarn.lock` with Yarn 2 or
-  later) or `yarn install --frozen-lockfile` (Yarn 1), `npm ci`
-  (`package-lock.json`), or `npm install` without a lockfile, which `init`
-  advises you to commit. With several lockfiles it takes the first in that
-  order and says so. The install comes first: the checks run in a fresh
+- the install, by the lockfile: `pnpm install --frozen-lockfile --ignore-scripts`
+  (`pnpm-lock.yaml`), `yarn install --immutable --mode=skip-build` (`yarn.lock`
+  with Yarn 2 or later) or `yarn install --frozen-lockfile --ignore-scripts`
+  (Yarn 1), `npm ci --ignore-scripts` (`package-lock.json` or
+  `npm-shrinkwrap.json`), or `npm install --ignore-scripts` without a lockfile,
+  which `init` advises you to commit. With several lockfiles it takes the first
+  in that order and says so. The install comes first: the checks run in a fresh
   checkout without `node_modules`, one after the other, so every round installs
   again and needs the network or a cache. The checks expect `node_modules`: with
   Yarn 2 or later, set `nodeLinker: node-modules` in `.yarnrc.yml`. Without it
   Yarn uses Plug'n'Play, which makes no `node_modules`, and `init` says so.
-- the tests: `npx --no-install vitest run`, `npx --no-install jest --ci` or
-  `npx --no-install mocha`, by what the dependencies have, or else `node --test`.
-- the linter: `npx --no-install eslint .`, if eslint is a dependency.
+- the linter: `npx --no-install eslint .`, if eslint is a dependency. It runs
+  before the tests, so that code the tests run cannot change its config first.
+- the tests: `npx --no-install vitest run --allowOnly=false`,
+  `npx --no-install jest --ci` or `npx --no-install mocha --forbid-only`, by
+  what the dependencies have, or else `node --test`. With vitest and mocha a
+  test marked `only` fails the check, so a job cannot skip the other tests
+  that way.
 
 No check runs a script of `package.json` (`npm test`, `npm run ...`), because a
-job can change that file and with it what the script does. `npx --no-install`
-fails instead of fetching a tool that is not installed.
+job can change that file and with it what the script does. For the same reason
+the install runs no lifecycle scripts, of the repo or of a dependency: no
+`preinstall`, `install`, `postinstall` or `prepare`. A dependency that needs
+its build scripts, such as one that compiles native code, then needs a check
+of its own after the install, which you add: for example
+`npm rebuild <package>`, which runs only that package's scripts.
+`npx --no-install` fails instead of fetching a tool that is not installed.
+
+`node --test` passes when it finds no tests. If `init` falls back to it and
+`package.json` has a `test` script that is not `node --test`, `init` prints
+that script, without running it. Add a check that runs that test runner
+directly, through `npx --no-install`.
+
+Some runners need more than `init` suggests. jest with native ES modules needs
+`NODE_OPTIONS=--experimental-vm-modules` in front of the check. mocha reads
+only `./test` by default, not its subdirectories: give it the files, or set
+`spec` in `.mocharc*`. A check like that fails when `init` tries it, so you see
+it.
 
 `init` tries the checks in your working tree, and for JavaScript that means the
 install too. `npm ci` deletes and replaces `node_modules`, so packages you added
-with `npm link` are gone. The install scripts of the dependencies run.
+with `npm link` are gone. If the install fails, `init` does not try the checks
+that need it, and writes them as comments: with the `node_modules` you have,
+they could pass today and fail in every fresh checkout.
 
 The default `protected` list for JavaScript is `.factory.yml`, `.factory/`,
-`.npmrc`, `.yarnrc.yml`, and the configuration files of eslint, vitest, vite,
-jest and mocha with every extension and in any directory:
+what the package managers read (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, Yarn's
+`.yarn/releases/` and `.yarn/plugins/`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`),
+and the configuration files of eslint, vitest, vite, jest and mocha with every
+extension and in any directory:
 
-    [.factory.yml, .factory/, .npmrc, .yarnrc.yml, "**/eslint.config.*",
-     "**/.eslintrc*", "**/vitest.config.*", "**/vitest.workspace.*",
-     "**/vite.config.*", "**/jest.config.*", "**/.mocharc*"]
+    [.factory.yml, .factory/, .npmrc, .yarnrc, .yarnrc.yml, .yarn/releases/,
+     .yarn/plugins/, .pnpmfile.cjs, pnpm-workspace.yaml, "**/eslint.config.*",
+     "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*",
+     "**/vitest.workspace.*", "**/vite.config.*", "**/jest.config.*",
+     "**/.mocharc*"]
 
-A tool may prefer a file with another extension, such as `vitest.config.ts`
-over `vitest.config.js`, or read one in a subdirectory, so all of them count.
-`package.json` and the lockfiles are not on the list, so a job can add and
-change dependencies; the reviewers and you see that in the diff. A tool
-configured inside `package.json` (a `jest`, `mocha` or `eslintConfig` key) can
-be changed by a job: `init` warns about a key it finds, and you should move that
-configuration to its own file. A job can also add such a key later, and some
-tools merge it with their own file, as mocha does: that is a gap too, which
-only the reviewers and you can see in the diff.
+A package manager runs code from some of these files even when the install
+runs no scripts. A tool may prefer a file with another extension, such as
+`vitest.config.ts` over `vitest.config.js`, or read one in a subdirectory, so
+all of them count. `package.json` and the lockfiles are not on the list, so a
+job can add and change dependencies; the reviewers and you see that in the
+diff.
+
+Some gaps only the reviewers and you can see in the diff:
+
+- A tool configured inside `package.json` (a `jest`, `mocha`, `eslintConfig`
+  or `eslintIgnore` key) can be changed by a job. `init` warns about a key it
+  finds, and you should move that configuration to its own file. A job can
+  also add such a key later, and some tools merge it with their own file, as
+  mocha does. ESLint 8 also reads `eslintConfig` from a `package.json` in a
+  subdirectory.
+- Files that a protected config imports or names are not protected, such as
+  `./eslint/rules.js` or the `setupFiles` of vitest and jest. Name them in
+  `protected` if they matter.
 
 The checks use the `node` on your `PATH`; `.nvmrc` and similar are not read.
-Install scripts of dependencies run with your rights, as everything the checks
-run does (see [Limits and risks](#limits-and-risks)). TypeScript is not handled
-specially; add a `tsc` check yourself if you want one. The built-in reviewers
-for JavaScript look at async code, the event loop, timeouts, request and query
-injection and the other risks of a Node backend.
+The checks install without scripts, but Bob may install with them while it
+builds, with your rights, as everything it runs does (see
+[Limits and risks](#limits-and-risks)). TypeScript is not handled specially;
+add a `tsc` check yourself if you want one. The built-in reviewers for
+JavaScript look at async code, the event loop, timeouts, request and query
+injection, changes that replace a tool the checks run, and the other risks of
+a Node backend.
 
 ## New repos
 
@@ -238,6 +279,12 @@ compiles. Run `factory init`, then commit and push. Setting up the rest can be a
 ordinary job: its spec names the Taskfile and linter configuration it adds under
 its protected paths, with a reason for each. Until then the checks are the plain
 `go` ones. Update `checks` afterwards.
+
+For JavaScript, the repo needs a `package.json` and a lockfile, and `node` and
+`npm` on your `PATH`. `npm install` makes the lockfile. Until a job adds a test
+runner and eslint, the checks are the install and `node --test`, which passes
+without tests. That job's spec names the configuration files it adds under its
+protected paths. Update `checks` afterwards.
 
 ## Repos you cannot add files to
 
