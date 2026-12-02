@@ -72,7 +72,7 @@ func InDir(dir string) Files {
 // is an error, as is an empty file.
 func Load(ctx context.Context, files Files, language string, names []string) ([]Reviewer, error) {
 	// It becomes part of a path too.
-	if language != config.Go && language != config.JavaScript {
+	if !config.Known(language) {
 		return nil, fmt.Errorf("there are no built-in reviewers for the language %q", language)
 	}
 	if len(names) == 0 {

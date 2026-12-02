@@ -79,3 +79,79 @@ func TestJavaScriptReviewers(t *testing.T) {
 		t.Errorf("spec calls = %+v", calls)
 	}
 }
+
+// A job checked before the language was required has a config without it on
+// the commit of the base branch that it was checked with. It goes back to its
+// checks, under the config there is now, and is published.
+func TestCheckedUnderAnOldConfig(t *testing.T) {
+	for name, reworked := range map[string]bool{"publishing": false, "stuck and reworked": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			h := f.publishingJob()
+			f.upstream(".factory.yml", strings.Replace(testConfig, "language: go\n", "", 1))
+			old := git(t, f.other, "rev-parse", "HEAD")
+			f.upstream(".factory.yml", testConfig+"# with the language\n")
+			git(t, f.owner, "fetch", "--quiet", "origin")
+			f.set(h, func(j *job.Job) {
+				j.CheckedBase = old
+				if reworked {
+					j.Stage, j.Next, j.StuckReason = job.Stuck, job.Publishing, "refused"
+				}
+			})
+			h.Release()
+			if reworked {
+				if err := f.engine.Rework(t.Context(), 1, ""); err != nil {
+					t.Fatal(err)
+				}
+				if j := f.job(1); j.Stage != job.Rework || j.Next != job.Publishing {
+					t.Fatalf("job = %+v", j)
+				}
+			}
+			f.forge()
+			f.bobs(nil, nil)
+			f.run()
+			f.published(1)
+			contains(t, f.out.String(), "back to the checks", "the config at "+old[:12]+" that the job was checked with", "language is missing")
+			if n := strings.Count(f.out.String(), "back to the checks"); n != 1 {
+				t.Errorf("back to the checks %d times:\n%s", n, f.out)
+			}
+			if j := f.job(1); j.CheckedBase == old {
+				t.Errorf("job = %+v", j)
+			}
+		})
+	}
+}
+
+// Reviews made under one language are not those of another.
+func TestLanguageChangeReviewsAgain(t *testing.T) {
+	t.Run("repo", func(t *testing.T) {
+		f := newFixture(t)
+		f.publishingJob().Release()
+		f.checks(`"true"`, "language: go", "language: javascript")
+		f.forge()
+		f.bobs(nil, nil)
+		f.run()
+		f.published(1)
+		calls := callsTo(t, "reviewer concurrency")
+		if len(calls) != 1 || !strings.Contains(calls[0].Prompt, "AbortSignal") {
+			t.Errorf("concurrency calls = %+v", calls)
+		}
+	})
+	t.Run("local", func(t *testing.T) {
+		f := newFixture(t)
+		dir := f.local(localConfig)
+		f.bobs(works, nil)
+		f.publishingJob().Release()
+		if calls := callsTo(t, "reviewer security"); len(calls) != 1 || !strings.Contains(calls[0].Prompt, "Go backend") {
+			t.Fatalf("security calls = %+v", calls)
+		}
+		writeFile(t, filepath.Join(dir, "factory.yml"), strings.Replace(localConfig, "language: go", "language: javascript", 1))
+		f.forge()
+		f.run()
+		f.published(1)
+		calls := callsTo(t, "reviewer security")
+		if len(calls) != 2 || !strings.Contains(calls[1].Prompt, "prototype pollution") {
+			t.Errorf("security calls = %+v", calls)
+		}
+	})
+}

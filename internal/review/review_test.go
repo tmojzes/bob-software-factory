@@ -155,8 +155,10 @@ func TestBuiltinReviewersPerLanguage(t *testing.T) {
 		}
 	}
 	for name, wants := range map[int][]string{
-		1: {"promise", "await", "event loop", "AbortSignal", "fetch", "timers", "listeners", "streams", "backpressure", "child process"},
-		2: {"Secrets", "child_process", "path traversal", "prototype pollution", "eval", "Function", "install scripts", "Permissions"},
+		1: {"promise", "await", "event loop", "AbortSignal", "fetch", "timers", "listeners", "streams", "backpressure", "child process",
+			"Polling", "upper bound", "Shared state across await"},
+		2: {"Secrets", "child_process", "path traversal", "prototype pollution", "eval", "Function", "install scripts", "Permissions",
+			"request forgery", "SQL", "NoSQL", "templates", "injection", "unbounded reads", "memory growth", "URL, query, template"},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(js[name].Instructions, want) {

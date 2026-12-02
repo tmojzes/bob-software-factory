@@ -10,6 +10,7 @@ import (
 	"math"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,12 @@ const (
 	Go         = "go"
 	JavaScript = "javascript"
 )
+
+// languages are all of them.
+var languages = []string{Go, JavaScript}
+
+// Known tells whether a config can name the language.
+func Known(language string) bool { return slices.Contains(languages, language) }
 
 // Limits bound a job. Cost figures are Bob's units.
 type Limits struct {
@@ -144,7 +151,7 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 		return Config{}, err, nil
 	}
 
-	if _, known := defaultProtected[r.Language]; !known {
+	if !Known(r.Language) {
 		what := "language is missing"
 		if r.Language != "" {
 			what = fmt.Sprintf("language: %q is not one the factory knows", r.Language)

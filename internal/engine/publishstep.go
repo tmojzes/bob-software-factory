@@ -148,6 +148,10 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		return missing("%s is not a commit of the base branch", p.base)
 	}
 	pinned, err := e.pinned(ctx, p.base, branch)
+	// As one that was checked before the config had to name the language.
+	if bad := (badConfig{}); errors.As(err, &bad) {
+		return missing("the config at %.12s that the job was checked with cannot be used: %s: %v", p.base, config.Filename, bad.err)
+	}
 	if err != nil {
 		return proof{}, err
 	}

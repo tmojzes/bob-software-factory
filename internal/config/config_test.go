@@ -221,3 +221,19 @@ func TestDefaultProtectedPerLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestKnownLanguages(t *testing.T) {
+	for _, language := range []string{Go, JavaScript} {
+		if !Known(language) || len(DefaultProtected(language)) == 0 {
+			t.Errorf("%s is not known, or has no default protected list", language)
+		}
+	}
+	for _, language := range []string{"", "Go", "rust", "go/", "../go"} {
+		if Known(language) || DefaultProtected(language) != nil {
+			t.Errorf("%q is known", language)
+		}
+		if _, err := Parse([]byte("language: '" + language + "'\nchecks: [x]\n")); err == nil {
+			t.Errorf("language %q parses", language)
+		}
+	}
+}
