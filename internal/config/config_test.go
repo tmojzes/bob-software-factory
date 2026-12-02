@@ -71,6 +71,20 @@ func TestRoundsZeroIsKept(t *testing.T) {
 	}
 }
 
+func TestUnlimitedCost(t *testing.T) {
+	cfg := mustParse(t, "checks: [x]\nlimits: {step-cost: unlimited, job-cost: unlimited}\n")
+	if cfg.Limits.StepCost != Unlimited || cfg.Limits.JobCost != Unlimited {
+		t.Errorf("limits = %+v, want both costs Unlimited", cfg.Limits)
+	}
+	if cfg.Limits.StepTurns != 200 || cfg.Limits.Rounds != 2 {
+		t.Errorf("other limits changed: %+v", cfg.Limits)
+	}
+	cfg = mustParse(t, "checks: [x]\nlimits: {step-cost: 7.5, job-cost: unlimited}\n")
+	if cfg.Limits.StepCost != 7.5 || cfg.Limits.JobCost != Unlimited {
+		t.Errorf("limits = %+v, want step-cost 7.5 and job-cost Unlimited", cfg.Limits)
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -92,6 +106,10 @@ func TestParseErrors(t *testing.T) {
 		{"inf job-cost", "checks: [x]\nlimits: {job-cost: .inf}\n", "limits.job-cost"},
 		{"zero job-cost", "checks: [x]\nlimits: {job-cost: 0}\n", "limits.job-cost"},
 		{"zero step-turns", "checks: [x]\nlimits: {step-turns: 0}\n", "limits.step-turns"},
+		{"other word for step-cost", "checks: [x]\nlimits: {step-cost: infinite}\n", "limits.step-cost"},
+		{"capitalised unlimited", "checks: [x]\nlimits: {job-cost: Unlimited}\n", "limits.job-cost"},
+		{"quoted number job-cost", "checks: [x]\nlimits: {job-cost: '20'}\n", "limits.job-cost"},
+		{"unlimited step-turns", "checks: [x]\nlimits: {step-turns: unlimited}\n", "unlimited"},
 		{"bad duration", "checks: [x]\nlimits: {step-timeout: soon}\n", "limits.step-timeout"},
 		{"bad reviewer", "checks: [x]\nreviewers: [Spec]\n", "reviewers"},
 		{"empty reviewers", "checks: [x]\nreviewers: []\n", "reviewers"},

@@ -46,7 +46,8 @@ var (
 	reviewerName     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 )
 
-// raw mirrors the file. Limit fields are pointers so an explicit zero differs from absent.
+// raw mirrors the file. Limit fields are pointers or nodes, so an explicit
+// zero differs from absent.
 type raw struct {
 	Base      string     `yaml:"base"`
 	Checks    []string   `yaml:"checks"`
@@ -56,11 +57,28 @@ type raw struct {
 }
 
 type rawLimits struct {
-	Rounds      *int     `yaml:"rounds"`
-	StepTimeout *string  `yaml:"step-timeout"`
-	StepCost    *float64 `yaml:"step-cost"`
-	StepTurns   *int     `yaml:"step-turns"`
-	JobCost     *float64 `yaml:"job-cost"`
+	Rounds      *int      `yaml:"rounds"`
+	StepTimeout *string   `yaml:"step-timeout"`
+	StepCost    yaml.Node `yaml:"step-cost"`
+	StepTurns   *int      `yaml:"step-turns"`
+	JobCost     yaml.Node `yaml:"job-cost"`
+}
+
+// Unlimited is what `unlimited` gives step-cost and job-cost: a cap that no
+// job comes near. It is finite, so it can be saved and given to Bob as a
+// number; Bob reads 0 as no cap, which a mistyped limit must never become.
+const Unlimited = 1e9
+
+// cost reads a cost limit: a positive finite number, or the word unlimited.
+func cost(n *yaml.Node, name string) (float64, error) {
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && n.Value == "unlimited" {
+		return Unlimited, nil
+	}
+	var f float64
+	if n.Kind != yaml.ScalarNode || (n.Tag != "!!int" && n.Tag != "!!float") || n.Decode(&f) != nil || !isPositiveFinite(f) {
+		return 0, fmt.Errorf("limits.%s: must be a positive finite number or unlimited", name)
+	}
+	return min(f, Unlimited), nil
 }
 
 // Parse decodes and validates a .factory.yml. Unknown keys are errors.
@@ -137,11 +155,12 @@ func applyLimits(l *Limits, r *rawLimits) error {
 		}
 		l.StepTimeout = d
 	}
-	if r.StepCost != nil {
-		if !isPositiveFinite(*r.StepCost) {
-			return errors.New("limits.step-cost: must be a positive finite number")
+	if r.StepCost.Kind != 0 {
+		c, err := cost(&r.StepCost, "step-cost")
+		if err != nil {
+			return err
 		}
-		l.StepCost = *r.StepCost
+		l.StepCost = c
 	}
 	if r.StepTurns != nil {
 		if *r.StepTurns <= 0 {
@@ -149,11 +168,12 @@ func applyLimits(l *Limits, r *rawLimits) error {
 		}
 		l.StepTurns = *r.StepTurns
 	}
-	if r.JobCost != nil {
-		if !isPositiveFinite(*r.JobCost) {
-			return errors.New("limits.job-cost: must be a positive finite number")
+	if r.JobCost.Kind != 0 {
+		c, err := cost(&r.JobCost, "job-cost")
+		if err != nil {
+			return err
 		}
-		l.JobCost = *r.JobCost
+		l.JobCost = c
 	}
 	return nil
 }

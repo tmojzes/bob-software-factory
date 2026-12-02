@@ -311,6 +311,19 @@ func maxCostFlag(t *testing.T, call fakebin.Call) string {
 	return call.Args[i+1]
 }
 
+func TestLargeMaxCostIsAPlainNumber(t *testing.T) {
+	// What `unlimited` becomes in .factory.yml.
+	setup(t, everything(fakebin.Response{Final: "x", Cost: 0.04}))
+	req := request(t)
+	req.MaxCost = 1e9
+	if _, err := (Runner{}).Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := maxCostFlag(t, fakebin.Calls(t)[0]); got != "1000000000" {
+		t.Errorf("--max-cost = %s, want 1000000000", got)
+	}
+}
+
 func TestResumeCost(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -144,9 +144,9 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | `protected` | `[.factory.yml, .factory/, Taskfile.yml, .golangci.yml]` | paths a job may not change unless its approved spec names them; your list replaces this one |
 | `limits.rounds` | `2` | how many rounds there may be after the first |
 | `limits.step-timeout` | `45m` | how long each call of Bob, and each check, may take |
-| `limits.step-cost` | `5` | what each call of Bob may spend |
+| `limits.step-cost` | `5` | what each call of Bob may spend, or `unlimited` |
 | `limits.step-turns` | `200` | how many turns each call of Bob may take |
-| `limits.job-cost` | `20` | what a job may spend per approval or rework |
+| `limits.job-cost` | `20` | what a job may spend per approval or rework, or `unlimited` |
 
 An entry of `protected` is an exact path, a directory if it ends in `/`, or a
 pattern if it has `*`, `?` or `[`. A `*` does not match `/`, and upper and lower
@@ -197,6 +197,12 @@ time and share it equally. A job that has nothing left is stuck. `COST` in the
 table is what the job has cost in total, as far as Bob reported it: a run of Bob
 that was stopped before it reported is not in it. A builder stopped like that
 starts afresh the next time, and is told that earlier work may exist.
+
+`step-cost: unlimited` and `job-cost: unlimited` lift the cost limits, for when
+Bob's credit is not yours to save. They stand for 1,000,000,000 units, which Bob
+gets as an ordinary limit, never as 0 (which Bob reads as no cap). The turn,
+time and round limits still apply: they stop a step or a job that goes nowhere.
+When the credit itself runs out, Bob fails and the run halts.
 
 If Bob fails, a step is tried once more. What is not a job's fault halts the whole
 run and leaves every job as it was: no key or credit, no network, a `gh` login
