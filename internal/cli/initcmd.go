@@ -38,8 +38,10 @@ const (
 	maxLastLine = 8 << 10
 )
 
-// tried is a suggested check, and why it fails, or "".
-type tried struct{ command, failure string }
+// tried is a suggested check, and how it fails, or "": status for the file,
+// and failure, with the last line of the output, for the terminal only, since
+// that line may hold a path of the owner's or a secret.
+type tried struct{ command, status, failure string }
 
 // init writes a .factory.yml with the checks that pass today. It only writes
 // that file, and commits nothing. What the checks change is told.
@@ -165,7 +167,7 @@ func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, time
 		t := tried{command: command}
 		for _, o := range outcomes {
 			if !o.Passed() {
-				t.failure = failure(o)
+				t.status, t.failure = status(o), failure(o)
 			}
 		}
 		results = append(results, t)
@@ -178,15 +180,20 @@ func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, time
 	return results, nil
 }
 
-// failure is why a check has failed, on one line.
-func failure(o check.Outcome) string {
-	why := fmt.Sprintf("exit status %d", o.ExitCode)
+// status is how a check that failed has ended.
+func status(o check.Outcome) string {
 	switch {
 	case o.TimedOut:
-		why = "timed out"
+		return "timed out"
 	case o.ExitCode < 0:
-		why = "killed by a signal"
+		return "killed by a signal"
 	}
+	return fmt.Sprintf("exit status %d", o.ExitCode)
+}
+
+// failure is why a check has failed, on one line.
+func failure(o check.Outcome) string {
+	why := status(o)
 	if last := lastLine(o.OutputPath); last != "" {
 		why += ": " + last
 	}
@@ -239,8 +246,8 @@ func (a *app) tellChanges(ctx context.Context, owner gitx.Owner, before string) 
 	return nil
 }
 
-// starter is the text of the file. The checks that fail are comments, whose
-// text has been made one line of plain characters.
+// starter is the text of the file. The checks that fail are comments, with
+// how they ended and nothing of what they printed.
 func starter(cfg config.Config, results []tried) (string, error) {
 	var b bytes.Buffer
 	var checks bytes.Buffer
@@ -248,7 +255,7 @@ func starter(cfg config.Config, results []tried) (string, error) {
 	for _, t := range results {
 		if t.failure != "" {
 			failed++
-			fmt.Fprintf(&checks, "  # - %s  # %s\n", t.command, t.failure)
+			fmt.Fprintf(&checks, "  # - %s  # %s\n", t.command, t.status)
 			continue
 		}
 		value, err := yaml.Marshal(t.command)

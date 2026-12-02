@@ -37,9 +37,9 @@ const (
 var validName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // Load returns the named reviewers in order. A file .factory/reviewers/<name>.md
-// on origin/<base> replaces the built-in of that name. A name that is neither is
-// an error, as is an empty repo file.
-func Load(ctx context.Context, o gitx.Owner, base string, names []string) ([]Reviewer, error) {
+// in commit, which is one of the base branch, replaces the built-in of that
+// name. A name that is neither is an error, as is an empty repo file.
+func Load(ctx context.Context, o gitx.Owner, commit string, names []string) ([]Reviewer, error) {
 	if len(names) == 0 {
 		return nil, errors.New("no reviewers named")
 	}
@@ -55,17 +55,17 @@ func Load(ctx context.Context, o gitx.Owner, base string, names []string) ([]Rev
 		seen[name] = true
 
 		file := ".factory/reviewers/" + name + ".md"
-		content, err := o.Show(ctx, base, file)
+		content, err := o.ShowAt(ctx, commit, file)
 		switch {
 		case err == nil:
 			if strings.TrimSpace(string(content)) == "" {
-				return nil, fmt.Errorf("%s on origin/%s is empty", file, base)
+				return nil, fmt.Errorf("%s at %s is empty", file, commit)
 			}
 			out = append(out, Reviewer{Name: name, Instructions: string(content)})
 		case errors.Is(err, gitx.ErrNoFile):
 			text, err := builtin.ReadFile("builtin/" + name + ".md")
 			if err != nil {
-				return nil, fmt.Errorf("no reviewer %q: there is no built-in of that name and no %s on origin/%s", name, file, base)
+				return nil, fmt.Errorf("no reviewer %q: there is no built-in of that name and no %s at %s", name, file, commit)
 			}
 			out = append(out, Reviewer{Name: name, Instructions: string(text)})
 		default:

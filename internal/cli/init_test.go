@@ -75,7 +75,12 @@ tasks:
 			if want := []string{"task build", "task test", "task vuln"}; !slices.Equal(cfg.Checks, want) {
 				t.Errorf("checks = %q, want %q", cfg.Checks, want)
 			}
-			contains(t, text, "# - task lint", "exit status 1", "3 issues")
+			// What the check printed may be private, and stays out of the file.
+			contains(t, text, "# - task lint  # exit status 1\n")
+			if strings.Contains(text, "issues") {
+				t.Errorf("the output is in the file:\n%s", text)
+			}
+			contains(t, r.stdout, "task lint: fails: exit status 1: 3 issues")
 			if !slices.Contains(cfg.Protected, name) && len(cfg.ProtectedMatches([]string{name})) == 0 {
 				t.Errorf("%s is not protected: %q", name, cfg.Protected)
 			}
@@ -278,7 +283,7 @@ func TestInitReasons(t *testing.T) {
 	f.tool("go", `case "$1" in build) kill -9 $$;; test) exit 1;; esac`)
 	f.want(0, "init")
 	text, _ := f.read()
-	contains(t, text, "# - go build ./...  # exit status 137: ", "# - go test -race ./...  # exit status 1\n")
+	contains(t, text, "# - go build ./...  # exit status 137\n", "# - go test -race ./...  # exit status 1\n")
 }
 
 func TestInitTellsWhatTheChecksChanged(t *testing.T) {

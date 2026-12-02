@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -427,13 +428,22 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 	})
 	t.Run("other instructions", func(t *testing.T) {
 		f, h := setup(t)
-		f.upstream(".factory/reviewers/security.md", "Look harder.\n")
-		f.cfg = nil
+		// As a review by a built-in reviewer of an earlier factory.
+		saved := f.path(1, "rounds/1/review-security.json")
+		var review map[string]any
+		if err := json.Unmarshal([]byte(readFile(t, saved)), &review); err != nil {
+			t.Fatal(err)
+		}
+		review["Instructions"] = hashOf("Look less.\n")
+		data, err := json.Marshal(review)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, saved, string(data))
 		f.steps(h, job.Publishing)
-		if n := len(callsTo(t, "reviewer")); n != 4 {
+		if n := len(callsTo(t, "reviewer")); n != 4 || len(callsTo(t, "reviewer security")) != 2 {
 			t.Errorf("%d calls", n)
 		}
-		contains(t, callsTo(t, "reviewer security")[1].Prompt, "Look harder.")
 	})
 	t.Run("cannot be read", func(t *testing.T) {
 		f, h := setup(t)
@@ -445,23 +455,49 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 	})
 }
 
+// The reviewers' instructions are those of the commit of the base branch that
+// the job was checked with, as their names are.
+func TestReviewersFromCheckedBase(t *testing.T) {
+	f := newFixture(t)
+	f.upstream(".factory/reviewers/security.md", "Look as checked.\n")
+	f.bobs(works, nil)
+	h := f.reviewingJob()
+	f.upstream(".factory/reviewers/security.md", "Look as later.\n")
+	if err := f.engine.Owner.Fetch(t.Context(), "main"); err != nil {
+		t.Fatal(err)
+	}
+	f.steps(h, job.Publishing)
+	calls := callsTo(t, "reviewer security")
+	if len(calls) != 1 || !strings.Contains(calls[0].Prompt, "Look as checked.") || strings.Contains(calls[0].Prompt, "as later") {
+		t.Errorf("calls = %+v", calls)
+	}
+}
+
+// A reviewer of the commit of the base branch that the job was checked with
+// reviews it, also when the base branch has lost it since. Publishing then
+// repeats the checks, with the reviewers of the new base.
 func TestReviewerGoneFromBaseRepeatsTheChecks(t *testing.T) {
 	f := newFixture(t)
 	f.upstream(".factory/reviewers/extra.md", "Look.\n")
 	f.upstream(".factory.yml", testConfig+"reviewers: [spec, extra]\n")
 	f.cfg = nil
-	f.bobs(works, nil)
+	fakebin.Script(t, []fakebin.Rule{
+		{Match: "ROLE: builder", Responses: works},
+		{Match: "ROLE: reviewer spec", Responses: []fakebin.Response{{Final: pass}}},
+		{Match: "ROLE: reviewer extra", Responses: []fakebin.Response{{Final: pass}}},
+	})
 	h := f.reviewingJob()
 	git(t, f.other, "rm", "--quiet", ".factory/reviewers/extra.md")
 	f.upstream(".factory.yml", testConfig+"reviewers: [spec]\n")
 	f.cfg = nil
+	f.steps(h, job.Publishing)
 	j := f.steps(h, job.Checking)
 	if j.CheckedHead != "" || j.RoundsLeft != 3 {
 		t.Errorf("job = %+v", j)
 	}
 	f.steps(h, job.Reviewing, job.Publishing)
-	if n := len(callsTo(t, "reviewer")); n != 1 {
-		t.Errorf("%d calls", n)
+	if n, extra := len(callsTo(t, "reviewer")), len(callsTo(t, "reviewer extra")); n != 3 || extra != 1 {
+		t.Errorf("%d calls, %d of extra", n, extra)
 	}
 }
 

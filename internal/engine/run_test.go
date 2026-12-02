@@ -314,11 +314,38 @@ func TestBusyJobIsSkipped(t *testing.T) {
 		f.approved()
 		h := f.acquire(1)
 		defer h.Release()
+		was := busyWait
+		busyWait = time.Second
+		defer func() { busyWait = was }()
+		start := time.Now()
 		f.run()
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("the run took %v", d)
+		}
 		f.published(2)
 		if j := f.job(1); j.Stage != job.Approved || strings.Count(f.out.String(), "in use") != 1 {
 			t.Errorf("job = %+v\n%s", j, f.out)
 		}
+	})
+	// As another command holds it.
+	t.Run("for a moment", func(t *testing.T) {
+		f := newFixture(t)
+		f.forge()
+		f.bobs(works, nil)
+		f.approved()
+		h, err := f.store.Acquire(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan struct{})
+		go func() {
+			defer close(released)
+			time.Sleep(300 * time.Millisecond)
+			h.Release()
+		}()
+		f.run()
+		<-released
+		f.published(1)
 	})
 	t.Run("for a while", func(t *testing.T) {
 		f := newFixture(t)

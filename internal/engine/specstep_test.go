@@ -552,6 +552,30 @@ func TestLoadConfigReadsOnlyBaseFromWorkingCopy(t *testing.T) {
 	}
 }
 
+// Without the file in the working copy, the base is origin's default branch.
+func TestBaseWithoutConfigInWorkingCopy(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.other, "checkout", "--quiet", "-b", "trunk")
+	writeFile(t, filepath.Join(f.other, ".factory.yml"), strings.Replace(testConfig, "base: main", "base: trunk", 1))
+	git(t, f.other, "commit", "--quiet", "-am", "trunk")
+	git(t, f.other, "push", "--quiet", "origin", "HEAD:trunk")
+	git(t, f.other, "checkout", "--quiet", "main")
+	git(t, f.owner, "fetch", "--quiet", "origin")
+	git(t, f.owner, "remote", "set-head", "origin", "trunk")
+	if err := os.Remove(filepath.Join(f.owner, ".factory.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := f.engine.loadConfig(t.Context()); err != nil || cfg.Base != "trunk" {
+		t.Errorf("cfg = %+v, %v", cfg, err)
+	}
+	// Nor is it the branch that is checked out.
+	git(t, f.owner, "remote", "set-head", "origin", "--delete")
+	git(t, f.owner, "checkout", "--quiet", "--detach")
+	if _, err := f.engine.loadConfig(t.Context()); err == nil || !strings.Contains(err.Error(), "check out the base branch") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestConfigMissingOnBase(t *testing.T) {
 	f := newFixture(t)
 	git(t, f.other, "rm", "--quiet", ".factory.yml")

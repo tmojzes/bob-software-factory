@@ -196,28 +196,51 @@ func TestStepLimits(t *testing.T) {
 	})
 }
 
-func TestKilledResumeKeepsTask(t *testing.T) {
-	f := newFixture(t)
-	f.builder(fakebin.Response{Sh: work, Cost: 0.5}, fakebin.Response{Sleep: time.Minute}, fakebin.Response{Cost: 0.25})
-	f.checks(`"false"`)
-	h := f.building(specText("T"))
-	f.steps(h, job.Checking, job.Building)
-	f.checks(`"false"`, "30s", "1s")
-	j := f.steps(h, job.Stuck)
-	if j.BuilderTask != "fake-task-0001" || !near(j.BuilderCost, 0.5) || !strings.Contains(j.StuckReason, "timed out") {
-		t.Errorf("job = %+v", j)
-	}
-	f.checks(`"false"`)
-	h.Job.Stage = job.Building
-	if err := h.Save(); err != nil {
-		t.Fatal(err)
-	}
-	j = f.steps(h, job.Checking)
-	if c := fakebin.Calls(t)[2]; arg(c, "--resume") != "fake-task-0001" || arg(c, "--max-cost") != "5.5" {
-		t.Errorf("args = %v", c.Args)
-	}
-	if !near(j.BuilderCost, 0.75) || !near(j.Cost, 0.75) {
-		t.Errorf("job = %+v", j)
+// What a resumed task spent before it was stopped is not known, so the next
+// build starts a new task, which that cannot hold back.
+func TestInterruptedResumeStartsAfresh(t *testing.T) {
+	for name, stop := range map[string]func(f *fixture, h *job.Handle) job.Job{
+		"timeout": func(f *fixture, h *job.Handle) job.Job {
+			f.checks(`"false"`, "30s", "1s")
+			defer f.checks(`"false"`)
+			j := f.steps(h, job.Stuck)
+			if !strings.Contains(j.StuckReason, "timed out") {
+				f.t.Errorf("job = %+v", j)
+			}
+			return j
+		},
+		"cancel": func(f *fixture, h *job.Handle) job.Job {
+			if err := f.engine.buildStep(cancelWhen(f.t, f.path(1, "started")), h, f.config()); !errors.Is(err, context.Canceled) {
+				f.t.Fatalf("err = %v", err)
+			}
+			return f.job(1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.builder(fakebin.Response{Sh: work, Cost: 0.5}, fakebin.Response{Sh: "touch ../started", Sleep: time.Minute, Cost: 4.9}, fakebin.Response{Sh: work, Cost: 0.25})
+			f.checks(`"false"`)
+			h := f.building(specText("T"))
+			f.steps(h, job.Checking, job.Building)
+			h.Job = f.job(1)
+			j := stop(f, h)
+			if j.BuilderTask != "" || j.BuilderCost != 0 || !near(j.Cost, 0.5) {
+				t.Errorf("job = %+v", j)
+			}
+			f.set(h, func(j *job.Job) { j.Stage = job.Building })
+			j = f.steps(h, job.Checking)
+			c := fakebin.Calls(t)[2]
+			if arg(c, "--resume") != "" || arg(c, "--max-cost") != "5" {
+				t.Errorf("args = %v", c.Args)
+			}
+			contains(t, c.Prompt, "Earlier work may exist")
+			if arg(fakebin.Calls(t)[1], "--resume") != "fake-task-0001" {
+				t.Error("it was not resumed, so this test proves nothing")
+			}
+			if j.BuilderTask != "fake-task-0002" || !near(j.BuilderCost, 0.25) || !near(j.Cost, 0.75) {
+				t.Errorf("job = %+v", j)
+			}
+		})
 	}
 }
 

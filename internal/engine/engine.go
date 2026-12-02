@@ -7,7 +7,8 @@
 // to a pass without proof: not its configuration, hooks, attributes, index,
 // object store or refs, and not files that are ignored, untracked or in an
 // embedded repository. So the program takes only commits from the clone, and
-// merges the base branch, looks for protected paths and runs the checks in a
+// merges the base branch, and what others pushed to the job's branch at
+// origin, looks for protected paths and runs the checks in a
 // repository of its own, the job's verify directory, made afresh each time.
 // What is published is the commit that passed there. The reviewers read a fresh
 // checkout of it, with nothing that the checks have left.
@@ -22,7 +23,7 @@
 //
 // Out of scope is a builder that writes outside its clone, since the owner
 // chose to run it without isolation, and so is committed code or a check
-// script that reads a path outside its checkout. That is in the diff, which
+// that reads or writes a path outside its checkout. That is in the diff, which
 // the reviewers and the owner read. Committed symbolic links are not a way
 // out of the checkout: one that the job adds or changes may not be absolute or
 // have a .. in its target, and no link may lead outside on the file system,
@@ -89,8 +90,8 @@ const (
 	pidSuffix = ".pid"
 )
 
-// defaultBase is the base branch of a repo whose working copy names none, as
-// in package config.
+// defaultBase is the base branch of a working copy whose .factory.yml names
+// none, as in package config. Without the file, it is origin's default branch.
 const defaultBase = "main"
 
 var (
@@ -126,7 +127,8 @@ func (e *Engine) acquire(id int) (*job.Handle, error) {
 func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
 	local := filepath.Join(e.Owner.Dir, config.Filename)
 	data, err := os.ReadFile(local)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
 		return config.Config{}, err
 	}
 	var named struct{ Base string }
@@ -134,6 +136,12 @@ func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
 		return config.Config{}, fmt.Errorf("%s: %w", local, err)
 	}
 	base := cmp.Or(named.Base, defaultBase)
+	if missing {
+		// As on a branch from before the file.
+		if base, err = e.Owner.LikelyBase(ctx); err != nil {
+			return config.Config{}, fmt.Errorf("there is no %s to name the base branch, and: %w", local, err)
+		}
+	}
 
 	if err := e.Owner.Fetch(ctx, base); err != nil {
 		return config.Config{}, err

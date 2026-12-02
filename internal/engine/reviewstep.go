@@ -273,13 +273,14 @@ func changedSince(ctx context.Context, repo *gitx.Checkout, head string) (string
 }
 
 // reviewers are those that the config names on the commit of the base branch
-// that the job was checked with, with the reviews they have made already.
+// that the job was checked with, with their instructions on that commit, and
+// the reviews they have made already.
 func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*reviewing, error) {
 	cfg, err := e.configAt(ctx, j.CheckedBase, branch)
 	if err != nil {
 		return nil, err
 	}
-	loaded, err := review.Load(ctx, e.Owner, branch, cfg.Reviewers)
+	loaded, err := review.Load(ctx, e.Owner, j.CheckedBase, cfg.Reviewers)
 	if err != nil {
 		return nil, err
 	}

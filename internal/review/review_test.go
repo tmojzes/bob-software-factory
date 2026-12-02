@@ -37,6 +37,18 @@ func owner(t *testing.T, files map[string]string) gitx.Owner {
 	return gitx.Owner{Dir: dir}
 }
 
+// head is the commit of origin's main branch.
+func head(t *testing.T, o gitx.Owner) string {
+	t.Helper()
+	cmd := exec.Command("git", "rev-parse", "origin/main")
+	cmd.Dir = o.Dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -58,7 +70,7 @@ func write(t *testing.T, path, content string) {
 
 func TestLoadBuiltins(t *testing.T) {
 	o := owner(t, nil)
-	got, err := Load(t.Context(), o, "main", []string{"spec", "concurrency", "security"})
+	got, err := Load(t.Context(), o, head(t, o), []string{"spec", "concurrency", "security"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +100,7 @@ func TestLoadBuiltins(t *testing.T) {
 
 func TestBuiltinsAskForEvidenceAndSayWhatIsNotAFinding(t *testing.T) {
 	o := owner(t, nil)
-	got, err := Load(t.Context(), o, "main", []string{"spec", "concurrency", "security"})
+	got, err := Load(t.Context(), o, head(t, o), []string{"spec", "concurrency", "security"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +118,7 @@ func TestRepoFileReplacesBuiltin(t *testing.T) {
 		".factory/reviewers/spec.md":     "Only check spelling.\n",
 		".factory/reviewers/resource.md": "Check resource safety.\n",
 	})
-	got, err := Load(t.Context(), o, "main", []string{"spec", "resource", "security"})
+	got, err := Load(t.Context(), o, head(t, o), []string{"spec", "resource", "security"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +135,7 @@ func TestRepoFileReplacesBuiltin(t *testing.T) {
 
 func TestUnknownReviewerNamesFile(t *testing.T) {
 	o := owner(t, nil)
-	_, err := Load(t.Context(), o, "main", []string{"spec", "x"})
+	_, err := Load(t.Context(), o, head(t, o), []string{"spec", "x"})
 	if err == nil || !strings.Contains(err.Error(), ".factory/reviewers/x.md") {
 		t.Fatalf("err = %v, want one naming .factory/reviewers/x.md", err)
 	}
@@ -131,7 +143,7 @@ func TestUnknownReviewerNamesFile(t *testing.T) {
 
 func TestEmptyRepoFileIsAnError(t *testing.T) {
 	o := owner(t, map[string]string{".factory/reviewers/spec.md": " \n\n"})
-	_, err := Load(t.Context(), o, "main", []string{"spec"})
+	_, err := Load(t.Context(), o, head(t, o), []string{"spec"})
 	if err == nil || !strings.Contains(err.Error(), ".factory/reviewers/spec.md") {
 		t.Fatalf("err = %v, want one naming the empty file", err)
 	}
@@ -139,23 +151,25 @@ func TestEmptyRepoFileIsAnError(t *testing.T) {
 
 func TestShowErrorOtherThanNoFileIsReturned(t *testing.T) {
 	o := owner(t, nil)
-	// A base that does not exist on origin is not "no such file".
-	_, err := Load(t.Context(), o, "nobranch", []string{"spec"})
+	// A commit that does not exist is not "no such file".
+	_, err := Load(t.Context(), o, strings.Repeat("0", 40), []string{"spec"})
 	if err == nil {
-		t.Fatal("want an error for a base branch that does not exist")
+		t.Fatal("want an error for a commit that does not exist")
 	}
 	if errors.Is(err, gitx.ErrNoFile) {
-		t.Fatalf("a missing branch was reported as a missing file: %v", err)
+		t.Fatalf("a missing commit was reported as a missing file: %v", err)
 	}
-	if _, err := Load(t.Context(), o, "-bad", []string{"spec"}); err == nil {
-		t.Fatal("want an error for an invalid base branch")
+	for _, name := range []string{"-bad", "main"} {
+		if _, err := Load(t.Context(), o, name, []string{"spec"}); err == nil {
+			t.Fatalf("want an error for %q, which is not a hash", name)
+		}
 	}
 }
 
 func TestBadAndRepeatedNamesAreRefused(t *testing.T) {
 	o := owner(t, nil)
 	for _, names := range [][]string{{"../spec"}, {"Spec"}, {""}, {"spec", "spec"}, nil} {
-		if _, err := Load(t.Context(), o, "main", names); err == nil {
+		if _, err := Load(t.Context(), o, head(t, o), names); err == nil {
 			t.Errorf("Load(%q) succeeded", names)
 		}
 	}
@@ -218,7 +232,7 @@ func TestFindingsInNameOrder(t *testing.T) {
 		"spec":        "VERDICT: PASS",
 	})
 	c, sec, s := strings.Index(got, "concurrency text"), strings.Index(got, "security text"), strings.Index(got, "VERDICT: PASS")
-	if c < 0 || sec < 0 || s < 0 || !(c < sec && sec < s) {
+	if c < 0 || sec < 0 || s < 0 || c >= sec || sec >= s {
 		t.Fatalf("findings out of order or incomplete:\n%s", got)
 	}
 	for _, name := range []string{"concurrency", "security", "spec"} {

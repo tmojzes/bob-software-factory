@@ -179,28 +179,31 @@ func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, specMD, find
 }
 
 // callBuilder runs Bob in the clone, in a new task if resume is empty, and
-// records the task, its cost and its final message, also if it failed. A run
-// that ended without a result changes none of them.
+// records the task, its cost and its final message, also if it failed. After
+// a run that ended without a result, what the task has spent is not known, so
+// it is not resumed again: the next run starts a new one.
 func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, text, resume string) (bob.Result, error) {
 	j := &h.Job
-	if resume == "" {
-		j.BuilderTask, j.BuilderCost = "", 0
-		if err := h.Save(); err != nil {
-			return bob.Result{}, err
-		}
+	prior := 0.0
+	if resume != "" {
+		prior = j.BuilderCost
+	}
+	j.BuilderTask, j.BuilderCost = "", 0
+	if err := h.Save(); err != nil {
+		return bob.Result{}, err
 	}
 	dir := e.Store.RoundDir(j.ID, j.Round)
 	res, err := e.runBob(ctx, h, bob.Request{
 		Dir:       clone.Dir,
 		Prompt:    text,
 		Resume:    resume,
-		PriorCost: j.BuilderCost,
+		PriorCost: prior,
 		LogPath:   filepath.Join(dir, buildLog),
 		PIDFile:   e.path(j.ID, "build"+pidSuffix),
 	}, cfg, 1)
 	if res.TaskID != "" {
 		j.BuilderTask = res.TaskID
-		j.BuilderCost += res.Cost
+		j.BuilderCost = prior + res.Cost
 		err = withSaveError(err, h.Save())
 	}
 	if res.TaskID != "" || err == nil {

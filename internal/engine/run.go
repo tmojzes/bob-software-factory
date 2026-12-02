@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/config"
@@ -17,6 +18,14 @@ var ErrHalted = errors.New("the run has halted")
 
 // maxBobFailures is how many jobs in a row may get stuck because Bob failed.
 const maxBobFailures = 2
+
+// busyWait is how long a run waits for jobs in use, when there is nothing else
+// left, before it ends without them. It looks again after busyPause, then
+// after twice as long each time.
+var (
+	busyWait  = 5 * time.Second
+	busyPause = 100 * time.Millisecond
+)
 
 // runnable are the stages that a run works on.
 var runnable = []job.Stage{job.Approved, job.Rework, job.Building, job.Checking, job.Reviewing, job.Publishing}
@@ -51,17 +60,30 @@ func (e *Engine) Run(ctx context.Context) error {
 		return halted(ctx, err)
 	}
 	r.base = cfg.Base
+	waited, pause := time.Duration(0), busyPause
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		h, err := r.next()
+		h, busy, err := r.next()
 		if err != nil {
 			return halted(ctx, err)
 		}
 		if h == nil {
-			return nil
+			// A job may be in use only for a moment, as by `factory status`.
+			if !busy || waited >= busyWait {
+				return nil
+			}
+			pause = min(pause, busyWait-waited)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pause):
+			}
+			waited, pause = waited+pause, pause*2
+			continue
 		}
+		waited, pause = 0, busyPause
 		err = r.work(ctx, h)
 		h.Release()
 		if err != nil {
@@ -82,12 +104,13 @@ func halted(ctx context.Context, err error) error {
 	return fmt.Errorf("%w: %w\n%s, then use `factory run` again", ErrHalted, err, todo)
 }
 
-// next returns the oldest job that there is something to do for, or nil. Jobs
-// in use are left out. They are tried again after the next step of another.
-func (r *run) next() (*job.Handle, error) {
+// next returns the oldest job that there is something to do for, or nil, and
+// whether one was left out because it is in use. Such jobs are tried again
+// after the next step of another.
+func (r *run) next() (h *job.Handle, busy bool, err error) {
 	jobs, err := r.Store.List()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, j := range jobs {
 		if !slices.Contains(runnable, j.Stage) {
@@ -98,18 +121,18 @@ func (r *run) next() (*job.Handle, error) {
 			if !r.busy[j.ID] {
 				r.say("job %d: skipped for now, it is in use by another factory process", j.ID)
 			}
-			r.busy[j.ID] = true
+			r.busy[j.ID], busy = true, true
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if slices.Contains(runnable, h.Job.Stage) {
-			return h, nil
+			return h, busy, nil
 		}
 		h.Release() // changed since it was listed
 	}
-	return nil, nil
+	return nil, busy, nil
 }
 
 // work does one step of a job. An error is one to halt for.
