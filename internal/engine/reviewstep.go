@@ -91,6 +91,11 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	if j.CheckedHead == "" || j.CheckedBase == "" {
 		return e.recheck(h, "no commit has passed the checks")
 	}
+	if changed, err := e.configChanged(ctx, *j, cfg); err != nil {
+		return halt(ctx, h, err)
+	} else if changed {
+		return e.recheck(h, errConfigChanged.Error())
+	}
 	j.ReviewedHead = ""
 	if err := h.Save(); err != nil {
 		return halt(ctx, h, err)
@@ -108,7 +113,10 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	reviewers, err := e.reviewers(ctx, *j, cfg.Base)
 	if err != nil {
 		// The base branch may not have any more what it had when the commit
-		// was checked.
+		// was checked. A local config is not on it.
+		if j.ConfigHash != "" {
+			return halt(ctx, h, err)
+		}
 		if base, baseErr := repo.FetchBase(ctx, e.Owner, cfg.Base); baseErr == nil && base != j.CheckedBase {
 			return e.recheck(h, "the base branch has moved: "+err.Error())
 		}
@@ -274,13 +282,18 @@ func changedSince(ctx context.Context, repo *gitx.Checkout, head string) (string
 
 // reviewers are those that the config names on the commit of the base branch
 // that the job was checked with, with their instructions on that commit, and
-// the reviews they have made already.
+// the reviews they have made already. With a local config, they are those it
+// names, with the instructions in its directory.
 func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*reviewing, error) {
-	cfg, err := e.configAt(ctx, j.CheckedBase, branch)
+	cfg, local, err := e.configIn(ctx, j.CheckedBase, branch)
 	if err != nil {
 		return nil, err
 	}
-	loaded, err := review.Load(ctx, e.Owner, j.CheckedBase, cfg.Reviewers)
+	files := review.AtCommit(e.Owner, j.CheckedBase)
+	if local {
+		files = review.InDir(filepath.Join(e.LocalConfig, config.LocalReviewers))
+	}
+	loaded, err := review.Load(ctx, files, cfg.Reviewers)
 	if err != nil {
 		return nil, err
 	}
@@ -426,11 +439,13 @@ type reviewOf struct {
 	Head, Base, SpecHash string
 	// Instructions is the hash of what the reviewer was told to look for.
 	Instructions string
+	// Config is the job's ConfigHash.
+	Config string
 }
 
 // whatReviewed is what a review by r has to be of to count for the job.
 func whatReviewed(j job.Job, r review.Reviewer) reviewOf {
-	return reviewOf{Head: j.CheckedHead, Base: j.CheckedBase, SpecHash: j.SpecHash, Instructions: spec.Hash([]byte(r.Instructions))}
+	return reviewOf{Head: j.CheckedHead, Base: j.CheckedBase, SpecHash: j.SpecHash, Instructions: spec.Hash([]byte(r.Instructions)), Config: j.ConfigHash}
 }
 
 // reviewPath is a file of a reviewer in the job's round.

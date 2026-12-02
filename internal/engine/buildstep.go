@@ -247,7 +247,7 @@ func cut(s string, n int) string {
 
 // forgetResults makes earlier checks and reviews of the job stop counting.
 func forgetResults(j *job.Job) {
-	j.CheckedHead, j.CheckedBase, j.ReviewedHead = "", "", ""
+	j.CheckedHead, j.CheckedBase, j.ConfigHash, j.ReviewedHead = "", "", "", ""
 }
 
 // giveUp ends a step that failed: the job is stuck if that is its own fault,

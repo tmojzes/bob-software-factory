@@ -56,6 +56,9 @@ type Job struct {
 	// commit of the base branch that is merged into it.
 	CheckedHead string
 	CheckedBase string
+	// ConfigHash is what the local config was when the checks passed, or ""
+	// if it was the repo's.
+	ConfigHash string
 	// PushedHead is the commit that was last pushed. Later ones descend from
 	// it, because nothing is ever force-pushed.
 	PushedHead string

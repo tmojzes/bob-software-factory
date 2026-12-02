@@ -53,6 +53,11 @@ func (e *Engine) publishStep(ctx context.Context, h *job.Handle, cfg config.Conf
 	if err := e.killLeftovers(j.ID); err != nil {
 		return halt(ctx, h, err)
 	}
+	if changed, err := e.configChanged(ctx, *j, cfg); err != nil {
+		return halt(ctx, h, err)
+	} else if changed {
+		return e.recheck(h, errConfigChanged.Error())
+	}
 	p, err := e.prove(ctx, h, cfg.Base)
 	if err != nil {
 		return halt(ctx, h, err)
@@ -142,8 +147,12 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	} else if !known {
 		return missing("%s is not a commit of the base branch", p.base)
 	}
-	if p.cfg, err = e.configAt(ctx, p.base, branch); err != nil {
+	hash := ""
+	if p.cfg, hash, err = e.pinnedConfig(ctx, p.base, branch); err != nil {
 		return proof{}, err
+	}
+	if hash != j.ConfigHash {
+		return missing("%v", errConfigChanged)
 	}
 	if p.outcomes, err = e.outcomes(j); err != nil {
 		return missing("%v", err)
@@ -164,7 +173,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		if err != nil {
 			return proof{}, err
 		}
-		if saved.Head != p.head || saved.Base != p.base || saved.SpecHash != j.SpecHash {
+		if saved.Head != p.head || saved.Base != p.base || saved.SpecHash != j.SpecHash || saved.Config != j.ConfigHash {
 			return missing("reviewer %s has not reviewed %s", name, p.head)
 		}
 		if verdict, err := review.ParseVerdict(saved.Message); err != nil || verdict != review.Pass {

@@ -70,7 +70,7 @@ func write(t *testing.T, path, content string) {
 
 func TestLoadBuiltins(t *testing.T) {
 	o := owner(t, nil)
-	got, err := Load(t.Context(), o, head(t, o), []string{"spec", "concurrency", "security"})
+	got, err := Load(t.Context(), AtCommit(o, head(t, o)), []string{"spec", "concurrency", "security"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestLoadBuiltins(t *testing.T) {
 
 func TestBuiltinsAskForEvidenceAndSayWhatIsNotAFinding(t *testing.T) {
 	o := owner(t, nil)
-	got, err := Load(t.Context(), o, head(t, o), []string{"spec", "concurrency", "security"})
+	got, err := Load(t.Context(), AtCommit(o, head(t, o)), []string{"spec", "concurrency", "security"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestRepoFileReplacesBuiltin(t *testing.T) {
 		".factory/reviewers/spec.md":     "Only check spelling.\n",
 		".factory/reviewers/resource.md": "Check resource safety.\n",
 	})
-	got, err := Load(t.Context(), o, head(t, o), []string{"spec", "resource", "security"})
+	got, err := Load(t.Context(), AtCommit(o, head(t, o)), []string{"spec", "resource", "security"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestRepoFileReplacesBuiltin(t *testing.T) {
 
 func TestUnknownReviewerNamesFile(t *testing.T) {
 	o := owner(t, nil)
-	_, err := Load(t.Context(), o, head(t, o), []string{"spec", "x"})
+	_, err := Load(t.Context(), AtCommit(o, head(t, o)), []string{"spec", "x"})
 	if err == nil || !strings.Contains(err.Error(), ".factory/reviewers/x.md") {
 		t.Fatalf("err = %v, want one naming .factory/reviewers/x.md", err)
 	}
@@ -143,7 +143,7 @@ func TestUnknownReviewerNamesFile(t *testing.T) {
 
 func TestEmptyRepoFileIsAnError(t *testing.T) {
 	o := owner(t, map[string]string{".factory/reviewers/spec.md": " \n\n"})
-	_, err := Load(t.Context(), o, head(t, o), []string{"spec"})
+	_, err := Load(t.Context(), AtCommit(o, head(t, o)), []string{"spec"})
 	if err == nil || !strings.Contains(err.Error(), ".factory/reviewers/spec.md") {
 		t.Fatalf("err = %v, want one naming the empty file", err)
 	}
@@ -152,7 +152,7 @@ func TestEmptyRepoFileIsAnError(t *testing.T) {
 func TestShowErrorOtherThanNoFileIsReturned(t *testing.T) {
 	o := owner(t, nil)
 	// A commit that does not exist is not "no such file".
-	_, err := Load(t.Context(), o, strings.Repeat("0", 40), []string{"spec"})
+	_, err := Load(t.Context(), AtCommit(o, strings.Repeat("0", 40)), []string{"spec"})
 	if err == nil {
 		t.Fatal("want an error for a commit that does not exist")
 	}
@@ -160,7 +160,7 @@ func TestShowErrorOtherThanNoFileIsReturned(t *testing.T) {
 		t.Fatalf("a missing commit was reported as a missing file: %v", err)
 	}
 	for _, name := range []string{"-bad", "main"} {
-		if _, err := Load(t.Context(), o, name, []string{"spec"}); err == nil {
+		if _, err := Load(t.Context(), AtCommit(o, name), []string{"spec"}); err == nil {
 			t.Fatalf("want an error for %q, which is not a hash", name)
 		}
 	}
@@ -169,8 +169,48 @@ func TestShowErrorOtherThanNoFileIsReturned(t *testing.T) {
 func TestBadAndRepeatedNamesAreRefused(t *testing.T) {
 	o := owner(t, nil)
 	for _, names := range [][]string{{"../spec"}, {"Spec"}, {""}, {"spec", "spec"}, nil} {
-		if _, err := Load(t.Context(), o, head(t, o), names); err == nil {
+		if _, err := Load(t.Context(), AtCommit(o, head(t, o)), names); err == nil {
 			t.Errorf("Load(%q) succeeded", names)
+		}
+	}
+}
+
+func TestLoadFromDir(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "spec.md"), "Only check spelling.\n")
+	write(t, filepath.Join(dir, "resource.md"), "Check resource safety.\n")
+	got, err := Load(t.Context(), InDir(dir), []string{"spec", "resource", "security"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Instructions != "Only check spelling.\n" || got[1].Instructions != "Check resource safety.\n" {
+		t.Errorf("got %+v, want the files", got)
+	}
+	if !strings.Contains(got[2].Instructions, "Secrets") {
+		t.Errorf("security should stay built in, got %+v", got[2])
+	}
+
+	write(t, filepath.Join(dir, "spec.md"), " \n")
+	if _, err := Load(t.Context(), InDir(dir), []string{"spec"}); err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "spec.md")) {
+		t.Errorf("err = %v, want one naming the empty file", err)
+	}
+	_, err = Load(t.Context(), InDir(dir), []string{"x"})
+	if err == nil || !strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), ".factory") {
+		t.Errorf("err = %v, want one naming %s", err, dir)
+	}
+
+	for name, create := range map[string]func(path string) error{
+		"directory": func(path string) error { return os.Mkdir(path, 0o700) },
+		"link":      func(path string) error { return os.Symlink("nowhere", path) },
+		"too large": func(path string) error { return os.WriteFile(path, make([]byte, 1<<20+1), 0o600) },
+	} {
+		path := filepath.Join(dir, "concurrency.md")
+		os.RemoveAll(path)
+		if err := create(path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(t.Context(), InDir(dir), []string{"concurrency"}); err == nil || errors.Is(err, gitx.ErrNoFile) {
+			t.Errorf("%s: err = %v, want one that is not a missing file", name, err)
 		}
 	}
 }

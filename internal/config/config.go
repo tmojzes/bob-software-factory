@@ -18,6 +18,13 @@ import (
 // Filename is the per-repo config file the factory reads from the target repo.
 const Filename = ".factory.yml"
 
+// LocalFile is the config file in the owner's local config directory of a
+// repo, and LocalReviewers the directory of reviewer files next to it.
+const (
+	LocalFile      = "factory.yml"
+	LocalReviewers = "reviewers"
+)
+
 // Limits bound a job. Cost figures are Bob's units.
 type Limits struct {
 	Rounds      int

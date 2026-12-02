@@ -260,7 +260,7 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, into []source
 // inspect looks for what the job may not change, then runs the checks. The
 // checkout is at j.Head.
 func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, into []source, base, branch string, approved spec.Spec) (verdict, error) {
-	cfg, err := e.configAt(ctx, base, branch)
+	cfg, hash, err := e.pinnedConfig(ctx, base, branch)
 	if err != nil {
 		return verdict{}, err
 	}
@@ -305,7 +305,7 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 	if err != nil || findings != "" {
 		return verdict{findings: findings}, err
 	}
-	j.CheckedHead, j.CheckedBase = j.Head, base
+	j.CheckedHead, j.CheckedBase, j.ConfigHash = j.Head, base, hash
 	return verdict{}, nil
 }
 
