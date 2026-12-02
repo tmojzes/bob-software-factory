@@ -91,7 +91,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	if j.CheckedHead == "" || j.CheckedBase == "" {
 		return e.recheck(h, "no commit has passed the checks")
 	}
-	if changed, err := e.configChanged(ctx, *j, cfg); err != nil {
+	if changed, err := e.configChanged(ctx, *j); err != nil {
 		return halt(ctx, h, err)
 	} else if changed {
 		return e.recheck(h, errConfigChanged.Error())
@@ -111,6 +111,9 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 		return e.giveUpAt(ctx, h, err, job.Reviewing)
 	}
 	reviewers, err := e.reviewers(ctx, *j, cfg.Base)
+	if errors.Is(err, errConfigChanged) {
+		return e.recheck(h, err.Error())
+	}
 	if err != nil {
 		// The base branch may not have any more what it had when the commit
 		// was checked. A local config is not on it.
@@ -283,17 +286,17 @@ func changedSince(ctx context.Context, repo *gitx.Checkout, head string) (string
 // reviewers are those that the config names on the commit of the base branch
 // that the job was checked with, with their instructions on that commit, and
 // the reviews they have made already. With a local config, they are those it
-// names, with the instructions in its directory.
+// names, with the instructions in its directory, as they were read with it.
+// It is errConfigChanged if that is not the config the job was checked with.
 func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*reviewing, error) {
-	cfg, local, err := e.configIn(ctx, j.CheckedBase, branch)
+	pinned, err := e.pinned(ctx, j.CheckedBase, branch)
 	if err != nil {
 		return nil, err
 	}
-	files := review.AtCommit(e.Owner, j.CheckedBase)
-	if local {
-		files = review.InDir(filepath.Join(e.LocalConfig, config.LocalReviewers))
+	if pinned.hash != j.ConfigHash {
+		return nil, errConfigChanged
 	}
-	loaded, err := review.Load(ctx, files, cfg.Reviewers)
+	loaded, err := review.Load(ctx, pinned.reviewers, pinned.cfg.Reviewers)
 	if err != nil {
 		return nil, err
 	}

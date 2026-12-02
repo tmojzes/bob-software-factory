@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -240,26 +241,42 @@ func TestSavedReviewsOnlyCountForTheSameConfig(t *testing.T) {
 }
 
 func TestBadLocalConfig(t *testing.T) {
-	for name, bad := range map[string]func(t *testing.T, path string){
-		"does not parse": func(t *testing.T, path string) { writeFile(t, path, "checks: [\n") },
-		"unknown key":    func(t *testing.T, path string) { writeFile(t, path, localConfig+"bogus: 1\n") },
-		"a directory": func(t *testing.T, path string) {
+	for name, bad := range map[string]func(t *testing.T, path string) (named string){
+		"does not parse": func(t *testing.T, path string) string { writeFile(t, path, "checks: [\n"); return path },
+		"unknown key":    func(t *testing.T, path string) string { writeFile(t, path, localConfig+"bogus: 1\n"); return path },
+		"invalid":        func(t *testing.T, path string) string { writeFile(t, path, "base: main\n"); return path },
+		"a directory": func(t *testing.T, path string) string {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Mkdir(path, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			return path
 		},
-		"a broken link": func(t *testing.T, path string) {
+		"a broken link": func(t *testing.T, path string) string {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Symlink("nowhere", path); err != nil {
 				t.Fatal(err)
 			}
+			return path
 		},
-		"too large": func(t *testing.T, path string) { writeFile(t, path, localConfig+"#"+strings.Repeat("x", 1<<20)+"\n") },
+		"a broken link as the directory": func(t *testing.T, path string) string {
+			dir := filepath.Dir(path)
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("nowhere", dir); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		},
+		"too large": func(t *testing.T, path string) string {
+			writeFile(t, path, localConfig+"#"+strings.Repeat("x", 1<<20)+"\n")
+			return path
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -267,15 +284,11 @@ func TestBadLocalConfig(t *testing.T) {
 			f.bobs(nil, nil)
 			f.approved()
 			f.specReady(specText("T"))
-			path := filepath.Join(dir, "factory.yml")
-			bad(t, path)
-			err := f.engine.Run(t.Context())
-			if err == nil || !strings.Contains(err.Error(), path) {
-				t.Errorf("Run: err = %v, want one naming %s", err, path)
-			}
-			err = f.engine.Approve(t.Context(), 2)
-			if err == nil || !strings.Contains(err.Error(), path) {
-				t.Errorf("Approve: err = %v, want one naming %s", err, path)
+			named := bad(t, filepath.Join(dir, "factory.yml"))
+			for what, err := range map[string]error{"Run": f.engine.Run(t.Context()), "Approve": f.engine.Approve(t.Context(), 2)} {
+				if err == nil || strings.Count(err.Error(), named) != 1 || strings.Contains(err.Error(), ".factory.yml") {
+					t.Errorf("%s: err = %v, want one naming %s once", what, err, named)
+				}
 			}
 			if one, two := f.job(1), f.job(2); one.Stage != job.Approved || two.Stage != job.SpecReady {
 				t.Errorf("jobs = %+v, %+v", one, two)
@@ -363,4 +376,116 @@ func TestProofNeedsTheSameConfig(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 	})
+}
+
+// A link that leads nowhere in place of the reviewers' directory is not
+// "no reviewer files": the built-ins would be used instead.
+func TestLocalReviewersBrokenLink(t *testing.T) {
+	f := newFixture(t)
+	dir := f.local(localConfig)
+	writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look.\n")
+	f.bobs(works, nil)
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking, job.Reviewing)
+	reviewers := filepath.Join(dir, "reviewers")
+	if err := os.RemoveAll(reviewers); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nowhere", reviewers); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.step(h); err == nil || !strings.Contains(err.Error(), reviewers) {
+		t.Errorf("err = %v, want one naming %s", err, reviewers)
+	}
+	if j := f.job(1); j.Stage != job.Reviewing || len(callsTo(t, "reviewer")) != 0 {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+// The reviewers get the instructions that were read with the config, and
+// only if that is the one the job was checked with: an edit after the review
+// step has looked at the config is not what they read.
+func TestReviewersPinnedToTheCheckedConfig(t *testing.T) {
+	f := newFixture(t)
+	dir := f.local(localConfig)
+	writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look as checked.\n")
+	f.bobs(works, nil)
+	h := f.building(specText("T"))
+	f.steps(h, job.Checking, job.Reviewing)
+	got, err := f.engine.reviewers(t.Context(), f.job(1), "main")
+	if err != nil || len(got) != 1 || got[0].Instructions != "Look as checked.\n" {
+		t.Fatalf("reviewers = %+v, %v", got, err)
+	}
+	writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look as edited.\n")
+	if got, err := f.engine.reviewers(t.Context(), f.job(1), "main"); !errors.Is(err, errConfigChanged) {
+		t.Errorf("reviewers = %+v, %v; want %v", got, err, errConfigChanged)
+	}
+}
+
+// What a saved review was told to look for has to be what the reviewer is
+// told now, with either config.
+func TestProofNeedsTheSameInstructions(t *testing.T) {
+	for _, mode := range []string{"repo", "local"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			fakebin.GHScript(t, nil)
+			f.bobs(works, nil)
+			var h *job.Handle
+			if mode == "local" {
+				dir := f.local(localConfig)
+				writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look.\n")
+				h = f.building(specText("T"))
+				f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+			} else {
+				h = f.publishingJob()
+			}
+			saved := f.path(1, "rounds/1/review-security.json")
+			var review map[string]any
+			if err := json.Unmarshal([]byte(readFile(t, saved)), &review); err != nil {
+				t.Fatal(err)
+			}
+			review["Instructions"] = hashOf("Look less.\n")
+			data, err := json.Marshal(review)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, saved, string(data))
+			if err := f.step(h); !errors.Is(err, errUnproven) {
+				t.Errorf("err = %v", err)
+			}
+			if len(f.pushes()) != 0 || len(fakebin.GHCalls(t)) != 0 {
+				t.Error("published")
+			}
+		})
+	}
+}
+
+// A config that changes while the job's checks run is not recorded, and the
+// job does not go round between its checks and its reviews.
+func TestConfigChangedDuringChecks(t *testing.T) {
+	for name, check := range map[string]string{
+		"appended": "echo x >> '%s'",
+		"written":  "echo Look. > '%s'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			dir := f.local(localConfig)
+			file := filepath.Join(dir, "reviewers", "security.md")
+			if name == "appended" {
+				writeFile(t, file, "Look.\n")
+			} else if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, "factory.yml"), strings.Replace(localConfig, `"echo local"`, `"`+fmt.Sprintf(check, file)+`"`, 1))
+			f.bobs(works, nil)
+			h := f.building(specText("T"))
+			j := f.steps(h, job.Checking, job.Stuck)
+			if j.Next != job.Checking || j.CheckedHead != "" || j.ConfigHash != "" || !strings.Contains(j.StuckReason, "changed while") {
+				t.Errorf("job = %+v", j)
+			}
+			if n := len(callsTo(t, "reviewer")); n != 0 {
+				t.Errorf("%d reviewer calls", n)
+			}
+		})
+	}
 }

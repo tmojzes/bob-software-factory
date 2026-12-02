@@ -199,10 +199,10 @@ func TestChecksSeeMergedBase(t *testing.T) {
 	if _, err := f.engine.loadConfig(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if cfg, err := f.engine.configAt(t.Context(), j.CheckedBase, "main"); err != nil || len(cfg.Checks) != 2 {
-		t.Errorf("cfg = %+v, %v", cfg, err)
+	if p, err := f.engine.pinned(t.Context(), j.CheckedBase, "main"); err != nil || len(p.cfg.Checks) != 2 {
+		t.Errorf("cfg = %+v, %v", p.cfg, err)
 	}
-	if _, err := f.engine.configAt(t.Context(), j.CheckedBase, "develop"); err == nil {
+	if _, err := f.engine.pinned(t.Context(), j.CheckedBase, "develop"); err == nil {
 		t.Error("the config of another base branch was accepted")
 	}
 }

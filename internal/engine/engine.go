@@ -177,22 +177,6 @@ func (e *Engine) fetchedConfig(ctx context.Context, base string) (config.Config,
 	return e.baseConfig(base, data, err)
 }
 
-// configAt is the config on a commit of the base branch, or the local config.
-func (e *Engine) configAt(ctx context.Context, commit, base string) (config.Config, error) {
-	cfg, _, err := e.configIn(ctx, commit, base)
-	return cfg, err
-}
-
-// configIn is configAt, and tells whether the config is the local one.
-func (e *Engine) configIn(ctx context.Context, commit, base string) (cfg config.Config, local bool, err error) {
-	if cfg, found, err := e.localConfig(); found || err != nil {
-		cfg, err = e.localBase(cfg, base, err)
-		return cfg, true, err
-	}
-	cfg, err = e.repoConfigAt(ctx, commit, base)
-	return cfg, false, err
-}
-
 // repoConfigAt is the config on a commit of the base branch.
 func (e *Engine) repoConfigAt(ctx context.Context, commit, base string) (config.Config, error) {
 	data, err := e.Owner.ShowAt(ctx, commit, config.Filename)
@@ -229,46 +213,17 @@ func (e *Engine) localBase(cfg config.Config, base string, err error) (config.Co
 	return cfg, nil
 }
 
-// maxLocalFile is the largest local config file that is read.
-const maxLocalFile = 1 << 20
-
 // localPath is the local config file.
 func (e *Engine) localPath() string {
 	return filepath.Join(e.LocalConfig, config.LocalFile)
 }
 
-// readLocal reads the local config file. found is false if there is none. A
-// link that leads nowhere is an error: it is not the repo's config that is
-// meant.
+// readLocal reads the local config file. found is false if there is none.
 func (e *Engine) readLocal() (data []byte, found bool, err error) {
 	if e.LocalConfig == "" {
 		return nil, false, nil
 	}
-	path := e.localPath()
-	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) {
-			return nil, false, nil
-		}
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("%s is not a regular file", path)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer f.Close()
-	if data, err = io.ReadAll(io.LimitReader(f, maxLocalFile+1)); err != nil {
-		return nil, false, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(data) > maxLocalFile {
-		return nil, false, fmt.Errorf("%s is larger than %d bytes", path, maxLocalFile)
-	}
-	return data, true, nil
+	return config.ReadFile(e.localPath())
 }
 
 // localConfig is the local config, if there is one.
@@ -277,77 +232,99 @@ func (e *Engine) localConfig() (cfg config.Config, found bool, err error) {
 	if err != nil || !found {
 		return config.Config{}, found, err
 	}
-	if cfg, err = config.Parse(data); err != nil {
-		return config.Config{}, true, fmt.Errorf("%s: %w", e.localPath(), err)
-	}
-	return cfg, true, nil
+	cfg, err = config.ParseFile(e.localPath(), data)
+	return cfg, true, err
 }
 
-// configHash is what the checks record of the local config, which is "" if
-// there is none: a hash of its file and of the files of the reviewers that cfg
-// names.
-func (e *Engine) configHash(ctx context.Context, cfg config.Config) (string, error) {
+// pin is the config that a job is checked, reviewed and published with, as
+// it was read at once.
+type pin struct {
+	cfg config.Config
+	// hash is what the job's ConfigHash has to be for it.
+	hash string
+	// reviewers has the instructions of the reviewers.
+	reviewers review.Files
+}
+
+// pinned is the config on a commit of the base branch, or the local config.
+// The local config file and the reviewer files that it names are read once,
+// and what pin hashes is what it has.
+func (e *Engine) pinned(ctx context.Context, commit, base string) (pin, error) {
 	data, found, err := e.readLocal()
-	if err != nil || !found {
-		return "", err
+	if err != nil {
+		return pin{}, err
 	}
-	return e.hashLocal(ctx, data, cfg.Reviewers)
+	if !found {
+		cfg, err := e.repoConfigAt(ctx, commit, base)
+		return pin{cfg: cfg, reviewers: review.AtCommit(e.Owner, commit)}, err
+	}
+	p, err := e.localPin(ctx, data)
+	if err == nil {
+		p.cfg, err = e.localBase(p.cfg, base, nil)
+	}
+	return p, err
 }
 
-// hashLocal is configHash for the content of the local config file.
-func (e *Engine) hashLocal(ctx context.Context, data []byte, reviewers []string) (string, error) {
-	files := review.InDir(filepath.Join(e.LocalConfig, config.LocalReviewers))
+// localPin is pinned for the content of the local config file, whatever its
+// base branch.
+func (e *Engine) localPin(ctx context.Context, data []byte) (pin, error) {
+	cfg, err := config.ParseFile(e.localPath(), data)
+	if err != nil {
+		return pin{}, err
+	}
+	dir := filepath.Join(e.LocalConfig, config.LocalReviewers)
+	files, read := review.InDir(dir), map[string][]byte{}
 	h := sha256.New()
 	// Each part with its length, so that no two configs give the same.
 	part := func(b []byte) { fmt.Fprintf(h, "%d\n%s", len(b), b) }
 	part(data)
-	for _, name := range reviewers {
+	for _, name := range cfg.Reviewers {
 		part([]byte(name))
 		content, _, err := files(ctx, name)
 		switch {
 		case errors.Is(err, gitx.ErrNoFile):
 			fmt.Fprint(h, "none\n")
 		case err != nil:
-			return "", err
+			return pin{}, err
 		default:
 			fmt.Fprint(h, "file\n")
 			part(content)
+			read[name] = content
 		}
 	}
-	return "local:" + hex.EncodeToString(h.Sum(nil)), nil
+	return pin{
+		cfg:  cfg,
+		hash: "local:" + hex.EncodeToString(h.Sum(nil)),
+		reviewers: func(_ context.Context, name string) ([]byte, string, error) {
+			where := filepath.Join(dir, name+".md")
+			if content, ok := read[name]; ok {
+				return content, where, nil
+			}
+			return nil, where, fmt.Errorf("%s: %w", where, gitx.ErrNoFile)
+		},
+	}, nil
+}
+
+// configHash is what the job's ConfigHash has to be with the config as it is
+// now: "" if there is no local config.
+func (e *Engine) configHash(ctx context.Context) (string, error) {
+	data, found, err := e.readLocal()
+	if err != nil || !found {
+		return "", err
+	}
+	p, err := e.localPin(ctx, data)
+	return p.hash, err
 }
 
 // configChanged tells whether the config is not the one that the job was
 // checked with. Switching between the local and the repo's is a change.
-func (e *Engine) configChanged(ctx context.Context, j job.Job, cfg config.Config) (bool, error) {
-	hash, err := e.configHash(ctx, cfg)
+func (e *Engine) configChanged(ctx context.Context, j job.Job) (bool, error) {
+	hash, err := e.configHash(ctx)
 	return hash != j.ConfigHash, err
 }
 
 // errConfigChanged is why a job whose config has changed goes back to its checks.
 var errConfigChanged = errors.New("the config has changed since the checks")
-
-// pinnedConfig is configAt, with the hash of the local config, both of what
-// was read at once.
-func (e *Engine) pinnedConfig(ctx context.Context, commit, base string) (cfg config.Config, hash string, err error) {
-	data, found, err := e.readLocal()
-	if err != nil {
-		return config.Config{}, "", err
-	}
-	if !found {
-		cfg, err = e.repoConfigAt(ctx, commit, base)
-		return cfg, "", err
-	}
-	cfg, err = config.Parse(data)
-	if err != nil {
-		err = fmt.Errorf("%s: %w", e.localPath(), err)
-	}
-	if cfg, err = e.localBase(cfg, base, err); err != nil {
-		return config.Config{}, "", err
-	}
-	hash, err = e.hashLocal(ctx, data, cfg.Reviewers)
-	return cfg, hash, err
-}
 
 // runBob runs Bob within the limits and adds what it cost to the job, also
 // when Bob failed. A job with nothing left to spend is errBudget, and Bob is

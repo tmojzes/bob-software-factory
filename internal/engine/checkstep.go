@@ -33,6 +33,8 @@ type verdict struct {
 	findings string
 	// protected are the paths that make the job stuck instead.
 	protected []string
+	// stuck is why the job is stuck where it is, if it is.
+	stuck string
 }
 
 // checkStep merges the base branch into what the builder committed and runs
@@ -62,6 +64,8 @@ func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config
 // conclude moves the job on to where the verdict sends it.
 func (e *Engine) conclude(h *job.Handle, v verdict) error {
 	switch {
+	case v.stuck != "":
+		return e.stick(h, v.stuck, job.Checking)
 	case len(v.protected) > 0:
 		// For the builder, if the owner has it continue.
 		if err := e.writeFindings(h.Job, v.findings); err != nil {
@@ -260,10 +264,11 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, into []source
 // inspect looks for what the job may not change, then runs the checks. The
 // checkout is at j.Head.
 func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, into []source, base, branch string, approved spec.Spec) (verdict, error) {
-	cfg, hash, err := e.pinnedConfig(ctx, base, branch)
+	pinned, err := e.pinned(ctx, base, branch)
 	if err != nil {
 		return verdict{}, err
 	}
+	cfg := pinned.cfg
 	paths, err := repo.ChangedPaths(ctx, base)
 	if err != nil {
 		return verdict{}, err
@@ -298,6 +303,12 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 		}
 		return verdict{}, err
 	}
+	// Else a check could make the config what passes it.
+	if hash, err := e.configHash(ctx); err != nil {
+		return verdict{}, err
+	} else if hash != pinned.hash {
+		return verdict{stuck: e.configMoved()}, nil
+	}
 	if err := allRan(outcomes, cfg.Checks); err != nil {
 		return verdict{}, err
 	}
@@ -305,8 +316,15 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 	if err != nil || findings != "" {
 		return verdict{findings: findings}, err
 	}
-	j.CheckedHead, j.CheckedBase, j.ConfigHash = j.Head, base, hash
+	j.CheckedHead, j.CheckedBase, j.ConfigHash = j.Head, base, pinned.hash
 	return verdict{}, nil
+}
+
+// configMoved is why a job is stuck whose config changed while its checks ran.
+func (e *Engine) configMoved() string {
+	return "the config changed while the checks ran, so they did not check with the config there is now. " +
+		"A check, or the job's code that the checks run, that writes to " + e.LocalConfig + " would do that, each time. " +
+		"If you changed the config yourself, try again"
 }
 
 // impure tells what is wrong with a checkout that is not as committed.

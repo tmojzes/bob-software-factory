@@ -8,15 +8,13 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 )
 
@@ -54,9 +52,6 @@ func AtCommit(o gitx.Owner, commit string) Files {
 	}
 }
 
-// maxFile is the largest reviewer file that InDir reads.
-const maxFile = 1 << 20
-
 // InDir is the files <name>.md in dir, which is the owner's.
 func InDir(dir string) Files {
 	return func(ctx context.Context, name string) ([]byte, string, error) {
@@ -64,39 +59,12 @@ func InDir(dir string) Files {
 		if err := ctx.Err(); err != nil {
 			return nil, path, err
 		}
-		content, err := readSmall(path, maxFile)
+		content, found, err := config.ReadFile(path)
+		if err == nil && !found {
+			err = fmt.Errorf("%s: %w", path, gitx.ErrNoFile)
+		}
 		return content, path, err
 	}
-}
-
-// readSmall reads a regular file of at most limit bytes. The error wraps
-// gitx.ErrNoFile if there is none. A link that leads nowhere is an error.
-func readSmall(path string, limit int64) ([]byte, error) {
-	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%s: %w", path, gitx.ErrNoFile)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	content, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if int64(len(content)) > limit {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
-	}
-	return content, nil
 }
 
 // Load returns the named reviewers in order. A file of that name in files

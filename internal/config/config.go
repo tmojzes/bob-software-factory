@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -90,14 +91,34 @@ func cost(n *yaml.Node, name string) (float64, error) {
 
 // Parse decodes and validates a .factory.yml. Unknown keys are errors.
 func Parse(data []byte) (Config, error) {
+	cfg, decodeErr, err := parse(data)
+	if decodeErr != nil {
+		return Config{}, fmt.Errorf("%s: %w", Filename, decodeErr)
+	}
+	return cfg, err
+}
+
+// ParseFile is Parse for the file at path. Each error names that file, and
+// no other.
+func ParseFile(path string, data []byte) (Config, error) {
+	cfg, decodeErr, err := parse(data)
+	if err := cmp.Or(decodeErr, err); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// parse is Parse. decodeErr is an error of the YAML, and err one of what it
+// says.
+func parse(data []byte) (cfg Config, decodeErr, err error) {
 	var r raw
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&r); err != nil && !errors.Is(err, io.EOF) {
-		return Config{}, fmt.Errorf("%s: %w", Filename, err)
+		return Config{}, err, nil
 	}
 
-	cfg := Config{
+	cfg = Config{
 		Base:      "main",
 		Reviewers: append([]string(nil), defaultReviewers...),
 		Protected: append([]string(nil), defaultProtected...),
@@ -107,17 +128,17 @@ func Parse(data []byte) (Config, error) {
 		cfg.Base = r.Base
 	}
 	if len(r.Checks) == 0 {
-		return Config{}, errors.New("checks: at least one check is required")
+		return Config{}, nil, errors.New("checks: at least one check is required")
 	}
 	cfg.Checks = r.Checks
 
 	if r.Reviewers != nil {
 		if len(r.Reviewers) == 0 {
-			return Config{}, errors.New("reviewers: at least one reviewer is required")
+			return Config{}, nil, errors.New("reviewers: at least one reviewer is required")
 		}
 		for _, name := range r.Reviewers {
 			if !reviewerName.MatchString(name) {
-				return Config{}, fmt.Errorf("reviewers: %q must match %s", name, reviewerName)
+				return Config{}, nil, fmt.Errorf("reviewers: %q must match %s", name, reviewerName)
 			}
 		}
 		cfg.Reviewers = r.Reviewers
@@ -127,10 +148,10 @@ func Parse(data []byte) (Config, error) {
 		for _, entry := range r.Protected {
 			if isGlob(entry) {
 				if strings.HasSuffix(entry, "/") {
-					return Config{}, fmt.Errorf("protected: %q is a glob ending in /, which cannot match; use a directory name or a file glob", entry)
+					return Config{}, nil, fmt.Errorf("protected: %q is a glob ending in /, which cannot match; use a directory name or a file glob", entry)
 				}
 				if _, err := path.Match(strings.ToLower(entry), ""); err != nil {
-					return Config{}, fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
+					return Config{}, nil, fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
 				}
 			}
 		}
@@ -139,10 +160,10 @@ func Parse(data []byte) (Config, error) {
 
 	if r.Limits != nil {
 		if err := applyLimits(&cfg.Limits, r.Limits); err != nil {
-			return Config{}, err
+			return Config{}, nil, err
 		}
 	}
-	return cfg, nil
+	return cfg, nil, nil
 }
 
 func applyLimits(l *Limits, r *rawLimits) error {

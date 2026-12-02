@@ -53,7 +53,7 @@ func (e *Engine) publishStep(ctx context.Context, h *job.Handle, cfg config.Conf
 	if err := e.killLeftovers(j.ID); err != nil {
 		return halt(ctx, h, err)
 	}
-	if changed, err := e.configChanged(ctx, *j, cfg); err != nil {
+	if changed, err := e.configChanged(ctx, *j); err != nil {
 		return halt(ctx, h, err)
 	} else if changed {
 		return e.recheck(h, errConfigChanged.Error())
@@ -147,13 +147,14 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	} else if !known {
 		return missing("%s is not a commit of the base branch", p.base)
 	}
-	hash := ""
-	if p.cfg, hash, err = e.pinnedConfig(ctx, p.base, branch); err != nil {
+	pinned, err := e.pinned(ctx, p.base, branch)
+	if err != nil {
 		return proof{}, err
 	}
-	if hash != j.ConfigHash {
+	if pinned.hash != j.ConfigHash {
 		return missing("%v", errConfigChanged)
 	}
+	p.cfg = pinned.cfg
 	if p.outcomes, err = e.outcomes(j); err != nil {
 		return missing("%v", err)
 	}
@@ -168,18 +169,23 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	if len(p.cfg.Reviewers) == 0 {
 		return missing("there are no reviewers")
 	}
-	for _, name := range p.cfg.Reviewers {
-		saved, err := e.readReview(j, name)
+	// What they are told now, as the reviews have to be.
+	reviewers, err := review.Load(ctx, pinned.reviewers, p.cfg.Reviewers)
+	if err != nil {
+		return proof{}, err
+	}
+	for _, r := range reviewers {
+		saved, err := e.readReview(j, r.Name)
 		if err != nil {
 			return proof{}, err
 		}
-		if saved.Head != p.head || saved.Base != p.base || saved.SpecHash != j.SpecHash || saved.Config != j.ConfigHash {
-			return missing("reviewer %s has not reviewed %s", name, p.head)
+		if saved.reviewOf != whatReviewed(j, r) {
+			return missing("reviewer %s has not reviewed %s with the instructions and config there are", r.Name, p.head)
 		}
 		if verdict, err := review.ParseVerdict(saved.Message); err != nil || verdict != review.Pass {
-			return missing("reviewer %s has not passed %s", name, p.head)
+			return missing("reviewer %s has not passed %s", r.Name, p.head)
 		}
-		p.messages[name] = saved.Message
+		p.messages[r.Name] = saved.Message
 	}
 	return p, nil
 }
