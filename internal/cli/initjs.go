@@ -80,20 +80,25 @@ func (p packageJSON) testScript() string {
 // lockfiles are the ones init knows, in the order it prefers them.
 var lockfiles = []string{"pnpm-lock.yaml", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json"}
 
-// nodeTest is the test runner of Node, for a repo without another.
-const nodeTest = "node --test"
+const (
+	// nodeTest is the test runner of Node, for a repo without another.
+	nodeTest = "node --test"
+	// installedBin is where the install puts the tools of the dependencies.
+	installedBin = "./node_modules/.bin/"
+)
 
 // needsInstall tells whether a suggested JavaScript check needs the install.
 func needsInstall(command string) bool {
-	return strings.HasPrefix(command, "npx --no-install ") || command == nodeTest
+	return strings.HasPrefix(command, installedBin) || command == nodeTest
 }
 
 // suggestJavaScript returns the checks to try in a JavaScript repo, and what
 // the owner should know about them. The install comes first, then the linter,
 // then the tests, so that code the tests run cannot change the linter's
-// config first. No check runs a script, of package.json or of a dependency,
-// which a job may change; tools run through npx --no-install, which fails
-// rather than fetch one that is not installed.
+// config first. No check runs a script of package.json, nor a lifecycle
+// script of a dependency, which a job may change. Tools run from
+// node_modules/.bin, so a missing one fails; npx is not used, since it runs
+// a bin of the repo's own package.json of that name, with its scripts.
 func suggestJavaScript(dir string) (commands, notes []string, err error) {
 	path := filepath.Join(dir, "package.json")
 	data, there, err := config.ReadFile(path)
@@ -114,7 +119,7 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 			found = append(found, name)
 		}
 	}
-	install := "npm install --ignore-scripts"
+	install, rebuild := "npm install --ignore-scripts", "npm rebuild <package>"
 	if len(found) == 0 {
 		notes = append(notes, "There is no lockfile: commit one, so that the checks install the versions you have tested.")
 	} else {
@@ -123,7 +128,7 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 		}
 		switch found[0] {
 		case "pnpm-lock.yaml":
-			install = "pnpm install --frozen-lockfile --ignore-scripts"
+			install, rebuild = "pnpm install --frozen-lockfile --ignore-scripts", "pnpm rebuild <package>"
 		case "yarn.lock":
 			install = "yarn install --frozen-lockfile --ignore-scripts"
 			modern, err := modernYarn(dir, pkg.packageManager)
@@ -131,7 +136,12 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 				return nil, nil, err
 			}
 			if modern {
-				install = "yarn install --immutable --mode=skip-build"
+				install, rebuild = "yarn install --immutable --mode=skip-build", "yarn rebuild <package>"
+				// Yarn 2 has no --mode, which Yarn 3 added.
+				if major, ok := yarnMajor(pkg.packageManager); ok && major == 2 {
+					install = "yarn install --immutable --skip-builds"
+				}
+				notes = append(notes, "Yarn 2 and later still run code to fetch some dependencies, such as exec: and git dependencies: the reviewers must catch such a change.")
 				pnp, err := plugNPlay(dir)
 				if err != nil {
 					return nil, nil, err
@@ -145,25 +155,25 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 		}
 	}
 	commands = append(commands, install)
-	notes = append(notes, "The install runs no scripts, of package.json or of the dependencies, since a job may change them. "+
-		"A dependency that needs its build scripts needs a check that you add after the install: for example npm rebuild <package>, which runs only that package's scripts.")
+	notes = append(notes, "The install runs no lifecycle scripts, of package.json or of the dependencies, since a job may change them. "+
+		"A dependency that needs its build scripts needs a check that you add after the install: for example "+rebuild+", which runs only that package's scripts.")
 
 	if pkg.uses("eslint") {
-		commands = append(commands, "npx --no-install eslint .")
+		commands = append(commands, installedBin+"eslint .")
 	}
 	switch {
 	case pkg.uses("vitest"):
-		commands = append(commands, "npx --no-install vitest run --allowOnly=false")
+		commands = append(commands, installedBin+"vitest run --allowOnly=false")
 	case pkg.uses("jest"):
-		commands = append(commands, "npx --no-install jest --ci")
+		commands = append(commands, installedBin+"jest --ci")
 	case pkg.uses("mocha"):
-		commands = append(commands, "npx --no-install mocha --forbid-only")
+		commands = append(commands, installedBin+"mocha --forbid-only")
 	default:
 		commands = append(commands, nodeTest)
 		// node --test passes if it finds no tests.
 		if test := pkg.testScript(); test != "" && test != nodeTest {
 			notes = append(notes, fmt.Sprintf("package.json has scripts.test: %s. init reads it and does not run it. "+
-				"node --test passes if it finds no tests: add a check that runs that test runner directly, through npx --no-install.", clip(plainLine(test), maxReason)))
+				"node --test passes if it finds no tests: add a check that runs that test runner directly, as "+installedBin+"<runner>.", clip(plainLine(test), maxReason)))
 		}
 	}
 
@@ -175,6 +185,16 @@ func suggestJavaScript(dir string) (commands, notes []string, err error) {
 	return commands, notes, nil
 }
 
+// yarnMajor is the major version of Yarn that the packageManager field names.
+func yarnMajor(packageManager string) (int, bool) {
+	version, ok := strings.CutPrefix(packageManager, "yarn@")
+	if !ok {
+		return 0, false
+	}
+	major, err := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
+	return major, err == nil
+}
+
 // maxLockHeader is how much of yarn.lock is read for its header.
 const maxLockHeader = 4 << 10
 
@@ -182,10 +202,8 @@ const maxLockHeader = 4 << 10
 // field decides, then the header of yarn.lock, then whether there is a
 // .yarnrc.yml.
 func modernYarn(dir, packageManager string) (bool, error) {
-	if version, ok := strings.CutPrefix(packageManager, "yarn@"); ok {
-		if major, err := strconv.Atoi(strings.SplitN(version, ".", 2)[0]); err == nil {
-			return major >= 2, nil
-		}
+	if major, ok := yarnMajor(packageManager); ok {
+		return major >= 2, nil
 	}
 	header, err := head(filepath.Join(dir, "yarn.lock"), maxLockHeader)
 	if err != nil {

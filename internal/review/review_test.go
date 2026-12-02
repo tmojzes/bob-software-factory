@@ -159,7 +159,8 @@ func TestBuiltinReviewersPerLanguage(t *testing.T) {
 			"Polling", "upper bound", "Shared state across await"},
 		2: {"Secrets", "child_process", "path traversal", "prototype pollution", "eval", "Function", "install scripts", "Permissions",
 			"request forgery", "SQL", "NoSQL", "templates", "injection", "unbounded reads", "memory growth", "URL, query, template",
-			"lifecycle scripts", "prepare", "overrides", "resolutions", "patches", "file: and link: dependencies", "a tool the checks run"},
+			"lifecycle scripts", "prepare", "overrides", "resolutions", "patches", "a tool the checks run",
+			"a bin of the root package.json", "file:, link:, portal:, exec: and git dependencies", "node_modules"},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(js[name].Instructions, want) {

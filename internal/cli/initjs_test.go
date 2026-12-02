@@ -21,12 +21,16 @@ func jsRepo(t *testing.T, packageJSON string) *fixture {
 	return f
 }
 
-// tools makes npm, npx, pnpm, yarn and node record their calls, and pass.
+// tools makes npm, npx, pnpm, yarn and node, and the installed eslint,
+// vitest, jest and mocha, record their calls, and pass.
 func (f *fixture) tools() func() []string {
 	f.t.Helper()
 	calls := filepath.Join(f.t.TempDir(), "calls")
 	for _, name := range []string{"npm", "npx", "pnpm", "yarn", "node"} {
 		f.tool(name, `echo "`+name+` $*" >> '`+calls+"'\n")
+	}
+	for _, name := range []string{"eslint", "vitest", "jest", "mocha"} {
+		f.bin(name, `echo "`+bin+name+` $*" >> '`+calls+"'\n")
 	}
 	return func() []string {
 		f.t.Helper()
@@ -34,6 +38,18 @@ func (f *fixture) tools() func() []string {
 			return nil
 		}
 		return strings.Split(strings.TrimSpace(readFile(f.t, calls)), "\n")
+	}
+}
+
+// bin is the dependency's tool as the install leaves it, in node_modules/.bin.
+const bin = "./node_modules/.bin/"
+
+func (f *fixture) bin(name, script string) {
+	f.t.Helper()
+	path := filepath.Join(f.owner, bin, name)
+	writeFile(f.t, path, "#!/bin/sh\n"+script)
+	if err := os.Chmod(path, 0o700); err != nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -105,28 +121,30 @@ func TestInitJavaScriptChecks(t *testing.T) {
 		name, packageJSON string
 		files             []string
 		want              []string
-		say               string
+		say, rebuild      string
 	}{
 		// The install, then the linter, then the tests: code that the tests
 		// run cannot change what the linter reads before it runs.
 		{"npm, vitest, eslint", `{"devDependencies": {"vitest": "1", "eslint": "9"}}`, []string{"package-lock.json"},
-			[]string{npmCI, "npx --no-install eslint .", "npx --no-install vitest run --allowOnly=false"}, ""},
+			[]string{npmCI, eslint, vitest}, "", npmRebuild},
 		{"pnpm, jest", `{"devDependencies": {"jest": "29"}}`, []string{"pnpm-lock.yaml"},
-			[]string{"pnpm install --frozen-lockfile --ignore-scripts", "npx --no-install jest --ci"}, ""},
+			[]string{"pnpm install --frozen-lockfile --ignore-scripts", jest}, "", "pnpm rebuild <package>"},
 		{"yarn 2+, mocha, eslint", `{"devDependencies": {"mocha": "10", "eslint": "8"}}`, []string{"yarn.lock", ".yarnrc.yml"},
-			[]string{immut, "npx --no-install eslint .", "npx --no-install mocha --forbid-only"}, ""},
+			[]string{immut, eslint, mocha}, "exec:", "yarn rebuild <package>"},
 		{"yarn 2+ by packageManager", `{"packageManager": "yarn@4.1.0"}`, []string{"yarn.lock"},
-			[]string{immut, "node --test"}, ""},
+			[]string{immut, "node --test"}, "git dependencies", "yarn rebuild <package>"},
+		{"yarn 2", `{"packageManager": "yarn@2.4.3"}`, []string{"yarn.lock"},
+			[]string{yarn2, "node --test"}, "exec:", "yarn rebuild <package>"},
 		{"yarn 1", `{"dependencies": {"mocha": "10"}}`, []string{"yarn.lock"},
-			[]string{frozen, "npx --no-install mocha --forbid-only"}, ""},
+			[]string{frozen, mocha}, "", npmRebuild},
 		{"no lockfile, no runner", `{}`, nil,
-			[]string{npmInstall, "node --test"}, "lockfile"},
+			[]string{npmInstall, "node --test"}, "lockfile", npmRebuild},
 		{"several lockfiles", `{}`, []string{"package-lock.json", "yarn.lock", "pnpm-lock.yaml"},
-			[]string{"pnpm install --frozen-lockfile --ignore-scripts", "node --test"}, "pnpm-lock.yaml"},
+			[]string{"pnpm install --frozen-lockfile --ignore-scripts", "node --test"}, "pnpm-lock.yaml", "pnpm rebuild <package>"},
 		{"npm-shrinkwrap.json", `{}`, []string{"npm-shrinkwrap.json"},
-			[]string{npmCI, "node --test"}, ""},
+			[]string{npmCI, "node --test"}, "", npmRebuild},
 		{"npm-shrinkwrap.json comes last", `{}`, []string{"npm-shrinkwrap.json", "package-lock.json"},
-			[]string{npmCI, "node --test"}, "package-lock.json, npm-shrinkwrap.json"},
+			[]string{npmCI, "node --test"}, "package-lock.json, npm-shrinkwrap.json", npmRebuild},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := jsRepo(t, tc.packageJSON)
@@ -150,11 +168,22 @@ func TestInitJavaScriptChecks(t *testing.T) {
 			if tc.say != "" {
 				contains(t, r.stdout, tc.say)
 			}
-			// No install runs a script, and init says what that means.
-			if !strings.Contains(cfg.Checks[0], "--ignore-scripts") && !strings.Contains(cfg.Checks[0], "--mode=skip-build") {
+			// No install runs a lifecycle script, and init says what that
+			// means, with the package manager's own rebuild.
+			if !strings.Contains(cfg.Checks[0], "--ignore-scripts") && !strings.Contains(cfg.Checks[0], "--mode=skip-build") &&
+				!strings.HasSuffix(cfg.Checks[0], " --skip-builds") {
 				t.Errorf("install %q runs scripts", cfg.Checks[0])
 			}
-			contains(t, r.stdout, "npm rebuild <package>")
+			contains(t, r.stdout, "no lifecycle scripts", "for example "+tc.rebuild+",")
+			for _, other := range []string{npmRebuild, "pnpm rebuild <package>", "yarn rebuild <package>"} {
+				if other != tc.rebuild && strings.Contains(r.stdout, "example "+other) {
+					t.Errorf("init names %s:\n%s", other, r.stdout)
+				}
+			}
+			// npx may run a bin of the repo's own package.json.
+			if strings.Contains(r.stdout+text, "npx") {
+				t.Errorf("init uses npx:\n%s\n%s", r.stdout, text)
+			}
 		})
 	}
 }
@@ -171,8 +200,8 @@ func TestInitJavaScriptFailingInstall(t *testing.T) {
 		t.Errorf("tried %q after the install failed", got)
 	}
 	text := readFile(t, filepath.Join(f.owner, initFile))
-	for _, c := range []string{npmCI + "  # exit status 1", "npx --no-install eslint .  # not tried: needs the install",
-		"npx --no-install vitest run --allowOnly=false  # not tried: needs the install"} {
+	for _, c := range []string{npmCI + "  # exit status 1", eslint + "  # not tried: needs the install",
+		vitest + "  # not tried: needs the install"} {
 		contains(t, text, "  # - "+c)
 	}
 	contains(t, r.stdout, "the install failed")
@@ -196,13 +225,39 @@ func TestInitJavaScriptFailingCheck(t *testing.T) {
 	f := jsRepo(t, `{"devDependencies": {"eslint": "9"}}`)
 	writeFile(t, filepath.Join(f.owner, "package-lock.json"), "")
 	f.tools()
-	f.tool("npx", `case "$*" in *eslint*) exit 1;; esac`)
+	f.bin("eslint", "exit 1")
 	f.want(0, "init")
 	text, cfg := f.read()
 	if !slices.Equal(cfg.Checks, []string{npmCI, "node --test"}) {
 		t.Errorf("checks = %q", cfg.Checks)
 	}
-	contains(t, text, "# - npx --no-install eslint .  # exit status 1")
+	contains(t, text, "# - "+eslint+"  # exit status 1")
+}
+
+// A tool that the install did not leave fails: nothing fetches it.
+func TestInitJavaScriptMissingTool(t *testing.T) {
+	f := jsRepo(t, `{"devDependencies": {"vitest": "1"}}`)
+	writeFile(t, filepath.Join(f.owner, "package-lock.json"), "")
+	calls := f.tools()
+	if err := os.Remove(filepath.Join(f.owner, bin, "vitest")); err != nil {
+		t.Fatal(err)
+	}
+	f.want(0, "init")
+	if got := calls(); !slices.Equal(got, []string{npmCI}) {
+		t.Errorf("tried %q", got)
+	}
+	contains(t, readFile(t, filepath.Join(f.owner, initFile)), "# - "+vitest+"  # exit status 127")
+}
+
+func TestNeedsInstall(t *testing.T) {
+	for command, want := range map[string]bool{
+		eslint: true, vitest: true, jest: true, mocha: true, "node --test": true,
+		npmCI: false, "npx --no-install eslint .": false, "node_modules/.bin/x": false, "make test": false,
+	} {
+		if got := needsInstall(command); got != want {
+			t.Errorf("needsInstall(%q) = %v, want %v", command, got, want)
+		}
+	}
 }
 
 func TestInitJavaScriptProtects(t *testing.T) {
@@ -220,7 +275,7 @@ func TestInitJavaScriptProtects(t *testing.T) {
 	if !slices.Equal(cfg.Protected, config.DefaultProtected(config.JavaScript)) {
 		t.Errorf("protected = %q", cfg.Protected)
 	}
-	for _, name := range append(existing, ".npmrc", ".yarnrc", ".eslintignore", ".pnpmfile.cjs", "pnpm-workspace.yaml", ".yarn/releases/yarn.cjs") {
+	for _, name := range append(existing, ".npmrc", ".yarnrc", ".eslintignore", ".pnpmfile.cjs", ".pnpmfile.mjs", "pnpm-workspace.yaml", ".yarn/releases/yarn.cjs") {
 		if len(cfg.ProtectedMatches([]string{name})) == 0 {
 			t.Errorf("%s is not protected: %q", name, cfg.Protected)
 		}
@@ -291,8 +346,15 @@ const (
 	yarn1Lock     = "# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n\n\n"
 	modernLock    = "# This file is generated by running \"yarn install\" inside your project.\n# Manual changes might be lost - proceed with caution!\n\n__metadata:\n  version: 8\n"
 	frozen, immut = "yarn install --frozen-lockfile --ignore-scripts", "yarn install --immutable --mode=skip-build"
-	npmCI         = "npm ci --ignore-scripts"
-	npmInstall    = "npm install --ignore-scripts"
+	// Yarn 2 has no --mode.
+	yarn2      = "yarn install --immutable --skip-builds"
+	npmCI      = "npm ci --ignore-scripts"
+	npmInstall = "npm install --ignore-scripts"
+	npmRebuild = "npm rebuild <package>"
+	eslint     = bin + "eslint ."
+	vitest     = bin + "vitest run --allowOnly=false"
+	jest       = bin + "jest --ci"
+	mocha      = bin + "mocha --forbid-only"
 )
 
 // packageManager decides, then the header of yarn.lock, then .yarnrc.yml.
@@ -304,6 +366,9 @@ func TestYarnVersion(t *testing.T) {
 	}{
 		{"yarn@1 with a stray .yarnrc.yml", map[string]string{"package.json": `{"packageManager": "yarn@1.22.19"}`, "yarn.lock": modernLock, ".yarnrc.yml": ""}, frozen},
 		{"yarn@4 with an old lockfile", map[string]string{"package.json": `{"packageManager": "yarn@4.1.0+sha512.abc"}`, "yarn.lock": yarn1Lock}, immut},
+		{"yarn@2", map[string]string{"package.json": `{"packageManager": "yarn@2.4.3+sha224.abc"}`, "yarn.lock": modernLock}, yarn2},
+		{"yarn@2 with an old lockfile", map[string]string{"package.json": `{"packageManager": "yarn@2"}`, "yarn.lock": yarn1Lock}, yarn2},
+		{"yarn@3", map[string]string{"package.json": `{"packageManager": "yarn@3.6.4"}`, "yarn.lock": modernLock}, immut},
 		{"modern lockfile", map[string]string{"package.json": `{}`, "yarn.lock": modernLock}, immut},
 		{"v1 lockfile with .yarnrc.yml", map[string]string{"package.json": `{}`, "yarn.lock": yarn1Lock, ".yarnrc.yml": ""}, frozen},
 		{"pnpm named, .yarnrc.yml", map[string]string{"package.json": `{"packageManager": "pnpm@9.0.0"}`, "yarn.lock": "", ".yarnrc.yml": ""}, immut},
@@ -367,9 +432,9 @@ func TestPackageJSONDecoding(t *testing.T) {
 		want              []string
 		note              string
 	}{
-		{"BOM", "\ufeff" + `{"devDependencies": {"vitest": "1"}}`, []string{npmInstall, "npx --no-install vitest run --allowOnly=false"}, ""},
+		{"BOM", "\ufeff" + `{"devDependencies": {"vitest": "1"}}`, []string{npmInstall, vitest}, ""},
 		{"keys are exact", `{"DevDependencies": {"vitest": "1"}, "Jest": {}, "PackageManager": "yarn@4.0.0"}`, []string{frozen, "node --test"}, ""},
-		{"dependencies of the wrong type", `{"dependencies": [], "devDependencies": {"mocha": "1"}}`, []string{npmInstall, "npx --no-install mocha --forbid-only"}, "dependencies"},
+		{"dependencies of the wrong type", `{"dependencies": [], "devDependencies": {"mocha": "1"}}`, []string{npmInstall, mocha}, "dependencies"},
 		{"scripts of the wrong type", `{"scripts": []}`, []string{npmInstall, "node --test"}, "scripts"},
 		{"packageManager of the wrong type", `{"packageManager": 4}`, []string{frozen, "node --test"}, "packageManager"},
 	} {
@@ -438,7 +503,8 @@ func TestNodeTestFallback(t *testing.T) {
 				}
 				return
 			}
-			if len(said) != 1 || !strings.Contains(said[0], tc.want) || !strings.Contains(said[0], "node --test") || strings.Contains(said[0], "\x1b") {
+			if len(said) != 1 || !strings.Contains(said[0], tc.want) || !strings.Contains(said[0], "node --test") || strings.Contains(said[0], "\x1b") ||
+				!strings.Contains(said[0], bin) || strings.Contains(said[0], "npx") {
 				t.Errorf("notes %q, want one naming %q and node --test", said, tc.want)
 			}
 		})
@@ -446,7 +512,9 @@ func TestNodeTestFallback(t *testing.T) {
 	f := jsRepo(t, `{"scripts": {"test": "ava"}}`)
 	calls := f.tools()
 	contains(t, f.want(0, "init").stdout, "scripts.test", "ava")
-	if got := calls(); slices.Contains(got, "npx ava") || slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, " test") && !strings.Contains(c, "--test") }) {
+	if got := calls(); slices.ContainsFunc(got, func(c string) bool {
+		return strings.HasPrefix(c, "npx ") || strings.Contains(c, "ava") || strings.Contains(c, " test") && !strings.Contains(c, "--test")
+	}) {
 		t.Errorf("tried %q", got)
 	}
 }

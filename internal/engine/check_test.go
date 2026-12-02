@@ -303,6 +303,7 @@ func TestJavaScriptToolConfigsProtected(t *testing.T) {
 		"eslintignore":          "src/.eslintignore",
 		"yarn 1 config":         ".yarnrc",
 		"pnpmfile":              ".pnpmfile.cjs",
+		"pnpmfile in .mjs":      ".pnpmfile.mjs",
 		"pnpm workspace":        "pnpm-workspace.yaml",
 		"yarn release":          ".yarn/releases/yarn-4.1.0.cjs",
 		"yarn plugin":           ".yarn/plugins/plugin.cjs",

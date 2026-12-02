@@ -66,13 +66,13 @@ var (
 	// defaultProtected are the files that decide what the checks of a
 	// language do. package.json and the lockfiles are not among them, so that
 	// a job can change the dependencies. What the package managers read can
-	// run code even when the install runs no scripts. A JavaScript tool may
-	// prefer a config with another extension, or in a subdirectory, so those
-	// are patterns.
+	// run code even when the install runs no lifecycle scripts. A JavaScript
+	// tool may prefer a config with another extension, or in a subdirectory,
+	// so those are patterns.
 	defaultProtected = map[string][]string{
 		Go: {".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"},
 		JavaScript: {".factory.yml", ".factory/", ".npmrc", ".yarnrc", ".yarnrc.yml", ".yarn/releases/", ".yarn/plugins/",
-			".pnpmfile.cjs", "pnpm-workspace.yaml",
+			".pnpmfile.*", "pnpm-workspace.yaml",
 			"**/eslint.config.*", "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*", "**/vitest.workspace.*",
 			"**/vite.config.*", "**/jest.config.*", "**/.mocharc*"},
 	}
