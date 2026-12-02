@@ -12,7 +12,7 @@ suggests, the default protected paths and the built-in reviewers.
 - `factory init` in a JavaScript repo writes a config whose checks pass today
   and that a job cannot weaken by editing `package.json`.
 - The built-in reviewers review JavaScript as well as they review Go.
-- Go repos behave exactly as today.
+- Go repos behave as today once their config names the language.
 
 Non-goals: TypeScript (no `tsc`, no `.ts` rules); front-end apps and browsers;
 monorepos and workspaces; choosing the Node version (`.nvmrc` and similar are
@@ -34,18 +34,22 @@ The owner decided how the checks may be weakened:
 
 ### Language
 
-- `.factory.yml` (and the local config) get an optional `language:` key,
-  `go` or `javascript`. Absent means `go`, so every existing config keeps
-  working.
+- `.factory.yml` (and the local config) get a required `language:` key,
+  `go` or `javascript`. A config without it, or with any other value, is an
+  error that says to add `language: go` or `language: javascript`. This is a
+  breaking change, chosen by the owner: every existing config, such as the one
+  already on a repo's base branch, must get the line before the factory runs
+  there again.
 - `language` selects the built-in reviewers (below). Nothing else in the
   engine reads it.
 
 ### `factory init`
 
-- It picks the language from the repo: a `package.json` at the top and no
-  `go.mod` means `javascript`; anything else means `go`, as today. With both,
-  it is `go`, and the output says so and how to change it. `init` writes the
-  `language:` line only for `javascript`.
+- `factory init --language go|javascript` names the language. Without the
+  flag, `init` takes it from the repo only when that is unambiguous: a `go.mod`
+  at the top and no `package.json` is `go`; a `package.json` and no `go.mod` is
+  `javascript`. Both, or neither, is an error that asks for `--language`.
+  `init` always writes the `language:` line.
 - Checks it suggests for JavaScript, each tried once as today. Only those whose
   tool is in the repo are suggested:
   - install, from the lockfile: `npm ci` (package-lock.json),
@@ -92,7 +96,8 @@ The owner decided how the checks may be weakened:
 
 ### Docs
 
-`docs/factory.md` gets a JavaScript section: what `init` suggests and why no
+`docs/factory.md` documents `language` as required (with the upgrade note
+for existing configs) and gets a JavaScript section: what `init` suggests and why no
 check uses `package.json` scripts, the protected list, the config-in-
 `package.json` gap, that every check round reinstalls (network or a cache
 needed), that install scripts run with the owner's rights, and the Node version
