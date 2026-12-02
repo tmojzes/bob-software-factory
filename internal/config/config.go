@@ -74,7 +74,9 @@ var (
 		JavaScript: {".factory.yml", ".factory/", ".npmrc", ".yarnrc", ".yarnrc.yml", ".yarn/releases/", ".yarn/plugins/",
 			".pnpmfile.*", "pnpm-workspace.yaml",
 			"**/eslint.config.*", "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*", "**/vitest.workspace.*",
-			"**/vite.config.*", "**/jest.config.*", "**/.mocharc*"},
+			"**/vite.config.*", "**/jest.config.*", "**/.mocharc*",
+			// pnpm and Yarn may keep a committed tool where the checks run it.
+			"node_modules/"},
 	}
 	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepCost: 5, StepTurns: 200, JobCost: 20}
 	reviewerName  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)

@@ -1,10 +1,10 @@
 # The factory command line
 
-`factory` takes feature requests for a Go or JavaScript (Node) repo. Bob writes a spec for each one.
-You approve the spec. Then Bob builds it, the repo's own checks run, other Bobs
-review the result, and a pull request is opened. You come in twice: to approve
-the spec and to review the PR. In between, a job either goes on by itself or gets
-stuck with a written reason.
+`factory` takes feature requests for a Go or JavaScript (Node) repo. Bob writes
+a spec for each one. You approve the spec. Then Bob builds it, the repo's own
+checks run, other Bobs review the result, and a pull request is opened. You come
+in twice: to approve the spec and to review the PR. In between, a job either
+goes on by itself or gets stuck with a written reason.
 
 Read [Limits and risks](#limits-and-risks) before the first run.
 
@@ -255,23 +255,26 @@ pass today and fail in every fresh checkout.
 The default `protected` list for JavaScript is `.factory.yml`, `.factory/`,
 what the package managers read (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, Yarn's
 `.yarn/releases/` and `.yarn/plugins/`, `.pnpmfile.*`, `pnpm-workspace.yaml`),
-and the configuration files of eslint, vitest, vite, jest and mocha with every
-extension and in any directory:
+the configuration files of eslint, vitest, vite, jest and mocha with every
+extension and in any directory, and `node_modules/`:
 
     [.factory.yml, .factory/, .npmrc, .yarnrc, .yarnrc.yml, .yarn/releases/,
      .yarn/plugins/, .pnpmfile.*, pnpm-workspace.yaml, "**/eslint.config.*",
      "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*",
      "**/vitest.workspace.*", "**/vite.config.*", "**/jest.config.*",
-     "**/.mocharc*"]
+     "**/.mocharc*", node_modules/]
 
 A package manager runs code from some of these files even when the install
 runs no lifecycle scripts. A tool may prefer a file with another extension,
 such as `vitest.config.ts` over `vitest.config.js`, or read one in a
-subdirectory, so all of them count. `package.json` and the lockfiles are not on the list, so a
-job can add and change dependencies; the reviewers and you see that in the
-diff. pnpm writes some dependency changes to `pnpm-workspace.yaml`, such as a
-catalog or the packages that pnpm 10 may build. A job that makes such a change
-needs its spec to name that file under its protected paths.
+subdirectory, so all of them count. pnpm and Yarn may keep a `node_modules`
+that is committed, and the checks run the tools from it, so a job may not add
+one; a repo that keeps its `node_modules` in git needs the spec to name it.
+`package.json` and the lockfiles are not on the list, so a job can add and
+change dependencies; the reviewers and you see that in the diff. pnpm writes
+some dependency changes to `pnpm-workspace.yaml`, such as a catalog or the
+packages that pnpm 10 may build. A job that makes such a change needs its spec
+to name that file under its protected paths.
 
 Some gaps only the reviewers and you can see in the diff:
 
@@ -284,6 +287,10 @@ Some gaps only the reviewers and you can see in the diff:
 - Files that a protected config imports or names are not protected, such as
   `./eslint/rules.js` or the `setupFiles` of vitest and jest. Name them in
   `protected` if they matter.
+- A job can replace a tool through the dependencies: a `file:`, `link:` or
+  git dependency of the tool's name, or a workspace package with a `bin` of
+  that name. A `node_modules` in a workspace package is not protected either;
+  the checks run the tools of the top one.
 
 The checks use the `node` on your `PATH`; `.nvmrc` and similar are not read.
 The checks install without lifecycle scripts, but Bob may install with them

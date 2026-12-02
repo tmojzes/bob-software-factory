@@ -243,7 +243,7 @@ func TestDefaultProtectedPerLanguage(t *testing.T) {
 	jsList := []string{".factory.yml", ".factory/", ".npmrc", ".yarnrc", ".yarnrc.yml", ".yarn/releases/", ".yarn/plugins/",
 		".pnpmfile.*", "pnpm-workspace.yaml",
 		"**/eslint.config.*", "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*", "**/vitest.workspace.*",
-		"**/vite.config.*", "**/jest.config.*", "**/.mocharc*"}
+		"**/vite.config.*", "**/jest.config.*", "**/.mocharc*", "node_modules/"}
 	for language, want := range map[string][]string{Go: goList, JavaScript: jsList} {
 		if got := DefaultProtected(language); !reflect.DeepEqual(got, want) {
 			t.Errorf("DefaultProtected(%s) = %q, want %q", language, got, want)
@@ -276,7 +276,9 @@ func TestDefaultProtectedPerLanguage(t *testing.T) {
 		"test/.mocharc.yml", "web/vite.config.js", "a/jest.config.mjs",
 		// What the install reads, which may run code even without scripts.
 		".eslintignore", "src/.eslintignore", ".yarnrc", ".pnpmfile.cjs", ".pnpmfile.mjs", ".pnpmfile.js", "pnpm-workspace.yaml",
-		".yarn/releases/yarn-4.1.0.cjs", ".yarn/plugins/@yarnpkg/plugin-x.cjs"} {
+		".yarn/releases/yarn-4.1.0.cjs", ".yarn/plugins/@yarnpkg/plugin-x.cjs",
+		// A committed tool, which pnpm and Yarn may keep at install.
+		"node_modules/.bin/eslint", "node_modules/vitest/vitest.mjs", "node_modules"} {
 		if hits := cfg.ProtectedMatches([]string{name}); len(hits) != 1 {
 			t.Errorf("%s is not protected by default", name)
 		}
