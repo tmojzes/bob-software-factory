@@ -430,7 +430,7 @@ func runSh(script string) (string, error) {
 		return "", err
 	}
 	if runErr != nil {
-		return "", fmt.Errorf("Sh script failed (%w): %s\n%s", runErr, script, out)
+		return "", fmt.Errorf("the Sh script failed (%w): %s\n%s", runErr, script, out)
 	}
 	return string(out), nil
 }

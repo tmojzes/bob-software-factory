@@ -1,0 +1,31 @@
+version: "2"
+
+linters:
+  settings:
+    errcheck:
+      # Errors that are left unchecked on purpose: of closing and removing on
+      # paths that clean up, of writing to the output, and of unlocking.
+      exclude-functions:
+        - (*os.File).Close
+        - (*os.Root).Close
+        - os.Remove
+        - os.RemoveAll
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - syscall.Flock
+  exclusions:
+    rules:
+      # Tests and the fakes they run clean up after themselves without
+      # checking each step.
+      - path: (_test\.go$|^internal/fakebin/)
+        linters: [errcheck]
+      # RemoveTree's walk only makes directories writable for the RemoveAll
+      # after it, which reports what is wrong.
+      - path: ^internal/gitx/gitx\.go$
+        source: (filepath\.WalkDir|os\.Chmod)\(
+        linters: [errcheck]
+      # The error of the group is that of a reviewer, which is kept with it.
+      - path: ^internal/engine/reviewstep\.go$
+        source: group\.Wait\(\)
+        linters: [errcheck]

@@ -390,10 +390,7 @@ func TestReportFenceOutgrowsBackticks(t *testing.T) {
 	log := "before\n````\nnot the end ``````` still inside\nafter\n"
 	r := Report([]Outcome{failing(t, "x", log)})
 	fence := regexp.MustCompile("(?m)^`{3,}$")
-	var fences []string
-	for _, m := range fence.FindAllString(r, -1) {
-		fences = append(fences, m)
-	}
+	fences := fence.FindAllString(r, -1)
 	// The content line "````" is itself a bare run, so look at the outer pair.
 	if len(fences) < 2 {
 		t.Fatalf("no fence found:\n%s", r)
