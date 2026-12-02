@@ -374,7 +374,7 @@ func (a *app) drop(ctx context.Context, args []string) error {
 
 // usableIn are the stages in which the commands about a job can be used.
 var usableIn = map[string][]job.Stage{
-	"approve": {job.SpecReady, job.Stuck, job.PROpen},
+	"approve": {job.SpecReady, job.Approved, job.Stuck, job.PROpen},
 	"reject":  {job.SpecReady},
 	"rework":  {job.Stuck, job.PROpen},
 }

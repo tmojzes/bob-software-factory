@@ -78,6 +78,12 @@ func TestCommands(t *testing.T) {
 		contains(t, lines[1], "job 9", "`factory status`")
 		writeFile(t, f.path(2, "spec.md"), specText("T"))
 		f.want(0, "approve", "2")
+		// Approved, and not started yet.
+		oneLineWith(t, f.want(1, "approve", "2").stderr, "job 2", "already approved", "`factory run`")
+		writeFile(t, f.path(2, "spec.md"), "# no spec\n\nat all\n")
+		oneLineWith(t, f.want(1, "approve", "2").stderr, "job 2", "`factory approve 2`")
+		writeFile(t, f.path(2, "spec.md"), specText("Changed"))
+		contains(t, f.want(0, "approve", "2").stdout, "job 2: approved")
 	})
 	t.Run("reject", func(t *testing.T) {
 		f := newFixture(t)

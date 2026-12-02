@@ -79,7 +79,7 @@ func TestApproveRefusedWhenBusy(t *testing.T) {
 func TestApproveWrongStage(t *testing.T) {
 	f := newFixture(t)
 	j := f.specReady(specText("T"))
-	for _, stage := range []job.Stage{job.Queued, job.Specing, job.Approved, job.Rework, job.Building, job.Checking,
+	for _, stage := range []job.Stage{job.Queued, job.Specing, job.Rework, job.Building, job.Checking,
 		job.Reviewing, job.Publishing, job.Done, job.Closed, job.Dropped} {
 		f.change(j.ID, func(j *job.Job) { j.Stage = stage; j.SpecHash = "old" })
 		if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), string(stage)) {
@@ -144,6 +144,41 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The owner may edit the spec of a job that no run has started yet.
+func TestApproveEditedSpecOfApprovedJob(t *testing.T) {
+	f := newFixture(t)
+	j := f.approved()
+	f.change(j.ID, func(j *job.Job) { j.Cost, j.RoundsLeft, j.CostBudget = 1.5, 1, 2 })
+
+	err := f.engine.Approve(t.Context(), j.ID)
+	if err == nil {
+		t.Fatal("an unchanged spec was approved again")
+	}
+	contains(t, err.Error(), "job 1", "already approved", string(job.Approved))
+	if got := f.job(j.ID); got.Stage != job.Approved || got.SpecHash != hashOf(specText("T")) || got.RoundsLeft != 1 {
+		t.Errorf("job = %+v", got)
+	}
+
+	writeFile(t, f.path(j.ID, "spec.md"), withQuestion("T"))
+	if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), "How often?") {
+		t.Errorf("err = %v", err)
+	}
+
+	changed := specText("Changed")
+	writeFile(t, f.path(j.ID, "spec.md"), changed)
+	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
+		t.Fatal(err)
+	}
+	got := f.job(j.ID)
+	if got.Stage != job.Approved || got.SpecHash != hashOf(changed) {
+		t.Errorf("job = %+v", got)
+	}
+	if got.RoundsLeft != 3 || !near(got.CostBudget, 21.5) || !near(got.Cost, 1.5) {
+		t.Errorf("rounds %d, budget %v, cost %v", got.RoundsLeft, got.CostBudget, got.Cost)
+	}
+	contains(t, f.out.String(), "job 1: approved")
 }
 
 func TestApproveKeepsStuckFileUntilSaved(t *testing.T) {

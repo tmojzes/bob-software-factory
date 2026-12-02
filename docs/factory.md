@@ -104,7 +104,9 @@ checkouts and keeps its other files. It does not touch a branch or PR at `origin
 If you change the spec after you approved it, what was checked and reviewed
 stops counting. `run` sends the job back to `spec-ready` before its next step. A
 job whose PR is open stays `pr-open` and says `approve spec (PR outdated)`.
-Approve the changed spec, and the builder continues on the same branch.
+Approve the changed spec, and the builder continues on the same branch. A job
+that is still `approved`, which no run has started, you can approve again
+straight away once its spec has changed.
 
 `status` also finds out what became of the PRs: it sets a job to `done` or
 `closed` when its PR was merged or closed, and removes its checkouts. On an open
