@@ -29,7 +29,7 @@ func (e *Engine) Settle(ctx context.Context) error {
 		}
 		switch {
 		case j.Stage == job.Done || j.Stage == job.Closed:
-			failed = append(failed, e.finishCleanup(j.ID))
+			failed = append(failed, e.finishCleanup(ctx, j.ID))
 		case j.PRURL != "" && !ended(j):
 			failed = append(failed, e.settle(ctx, j.ID))
 		}
@@ -71,9 +71,9 @@ func (e *Engine) settle(ctx context.Context, id int) error {
 		}
 		switch state {
 		case prMerged:
-			return e.end(h, job.Done, "merged")
+			return e.end(ctx, h, job.Done, "merged")
 		case prClosed:
-			return e.end(h, job.Closed, "closed")
+			return e.end(ctx, h, job.Closed, "closed")
 		}
 		unsaid = h.Job.PROutdated && !h.Job.OutdatedComment
 		return nil
@@ -103,7 +103,7 @@ func (e *Engine) warn(id int, err error) {
 
 // end gives a job its last stage because of what became of its PR, and removes
 // what it no longer needs.
-func (e *Engine) end(h *job.Handle, stage job.Stage, why string) error {
+func (e *Engine) end(ctx context.Context, h *job.Handle, stage job.Stage, why string) error {
 	id := h.Job.ID
 	if err := e.prepareCleanup(id); err != nil {
 		e.warn(id, fmt.Errorf("its PR was %s, but: %w", why, err))
@@ -114,19 +114,19 @@ func (e *Engine) end(h *job.Handle, stage job.Stage, why string) error {
 		return fmt.Errorf("job %d: %w", id, err)
 	}
 	e.say("job %d: %s, its PR was %s", id, stage, why)
-	e.tidy(id)
+	e.tidy(ctx, h.Job)
 	return nil
 }
 
 // tidy is cleanUp after which, if it fails, the next Settle tries again.
-func (e *Engine) tidy(id int) {
-	if err := e.cleanUp(id); err != nil {
-		e.warn(id, fmt.Errorf("not all that it no longer needs is removed: %w", err))
+func (e *Engine) tidy(ctx context.Context, j job.Job) {
+	if err := e.cleanUp(ctx, j); err != nil {
+		e.warn(j.ID, fmt.Errorf("not all that it no longer needs is removed: %w", err))
 	}
 }
 
 // finishCleanup does what is left of a cleanup that was interrupted.
-func (e *Engine) finishCleanup(id int) error {
+func (e *Engine) finishCleanup(ctx context.Context, id int) error {
 	left, err := e.unneeded(id)
 	if err != nil {
 		e.warn(id, err)
@@ -134,12 +134,12 @@ func (e *Engine) finishCleanup(id int) error {
 	if len(left) == 0 {
 		return nil
 	}
-	return e.ifFree(id, func(*job.Handle) error {
+	return e.ifFree(id, func(h *job.Handle) error {
 		if err := e.prepareCleanup(id); err != nil {
 			e.warn(id, err)
 			return nil
 		}
-		e.tidy(id)
+		e.tidy(ctx, h.Job)
 		return nil
 	})
 }

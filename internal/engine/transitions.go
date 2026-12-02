@@ -118,7 +118,7 @@ func (e *Engine) Drop(ctx context.Context, id int) error {
 	if err := h.Save(); err != nil {
 		return err
 	}
-	if err := e.cleanUp(id); err != nil {
+	if err := e.cleanUp(ctx, h.Job); err != nil {
 		return fmt.Errorf("job %d is dropped, but not all that it no longer needs is removed: %w", id, err)
 	}
 	e.say("job %d: dropped", id)
@@ -135,12 +135,19 @@ func (e *Engine) prepareCleanup(id int) error {
 	return e.killLeftovers(id)
 }
 
-// cleanUp removes what a job in its last stage no longer needs. It may be
-// repeated.
-func (e *Engine) cleanUp(id int) error {
+// cleanUp removes what a job in its last stage no longer needs, also what the
+// owner's repo keeps of its branch. It may be repeated: if that cannot be
+// removed, the rest is kept, so that it is tried again.
+func (e *Engine) cleanUp(ctx context.Context, j job.Job) error {
+	id := j.ID
 	names, err := e.unneeded(id)
 	if err != nil {
 		return err
+	}
+	if j.Branch != "" {
+		if err := e.Owner.Forget(ctx, j.Branch, e.path(id, verifyDir)); err != nil {
+			return err
+		}
 	}
 	var failed []error
 	for _, name := range names {

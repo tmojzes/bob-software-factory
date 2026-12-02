@@ -129,6 +129,41 @@ func TestSettle(t *testing.T) {
 	f.settle()
 }
 
+// What the owner's repo keeps of a job goes when the job ends, and nothing
+// else does.
+func TestEndForgetsTheBranch(t *testing.T) {
+	for name, end := range map[string]func(f *fixture){
+		"merged": func(f *fixture) {
+			f.pulls().states[prURL(1)] = "MERGED"
+			f.settle()
+		},
+		"dropped": func(f *fixture) {
+			if err := f.engine.Drop(f.t.Context(), 1); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			j := f.publishedJob()
+			git(t, f.owner, "update-ref", "refs/factory/origin/"+j.Branch, j.PushedHead)
+			git(t, f.owner, "update-ref", "refs/factory/jobs/factory/9-other", j.PushedHead)
+			// As a push that was killed leaves its worktree.
+			git(t, f.owner, "worktree", "add", "--quiet", "--detach", f.path(1, "verify.push"), j.PushedHead)
+			end(f)
+			if refs := git(t, f.owner, "for-each-ref", "--format=%(refname)", "refs/factory/"); refs != "refs/factory/jobs/factory/9-other" {
+				t.Errorf("refs:\n%s", refs)
+			}
+			if trees := git(t, f.owner, "worktree", "list"); strings.Contains(trees, "verify.push") {
+				t.Errorf("worktrees:\n%s", trees)
+			}
+			if j := f.job(1); j.Stage != job.Done && j.Stage != job.Dropped {
+				t.Errorf("job = %+v\n%s", j, f.out)
+			}
+		})
+	}
+}
+
 func TestSettleWithoutGH(t *testing.T) {
 	f := newFixture(t)
 	fakebin.GHScript(t, []fakebin.GHRule{

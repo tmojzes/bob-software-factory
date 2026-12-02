@@ -190,21 +190,21 @@ func (f *fixture) push(c *Clone) error {
 func TestRepoIDAndOriginHost(t *testing.T) {
 	f := newFixture(t)
 	for _, tc := range []struct{ url, hashed, name, host string }{
-		{"https://git.example.com/org/thing.git", "https://git.example.com/org/thing.git", "thing", "git.example.com"},
-		{"https://git.example.com/org/thing", "https://git.example.com/org/thing", "thing", "git.example.com"},
-		{"https://git.example.com:8443/org/thing/", "https://git.example.com:8443/org/thing/", "thing", "git.example.com"},
-		{"https://me:hunter2@git.example.com/org/thing.git", "https://git.example.com/org/thing.git", "thing", "git.example.com"},
-		{"https://me:p@ss@git.example.com/org/thing.git", "https://git.example.com/org/thing.git", "thing", "git.example.com"},
-		{"ssh://git@git.example.com:2222/org/thing.git", "ssh://git.example.com:2222/org/thing.git", "thing", "git.example.com"},
-		{"ssh://git@[2001:db8::1]:2222/org/thing.git", "ssh://[2001:db8::1]:2222/org/thing.git", "thing", "2001:db8::1"},
-		{"git@git.example.com:org/thing.git", "git.example.com:org/thing.git", "thing", "git.example.com"},
-		{"git@git.example.com:thing.git", "git.example.com:thing.git", "thing", "git.example.com"},
-		{"git@git.example.com:org/a thing:x.git", "git.example.com:org/a thing:x.git", "a-thing-x", "git.example.com"},
-		{"https://git.example.com/org/..", "https://git.example.com/org/..", "..", "git.example.com"},
-		{"https://git.example.com", "https://git.example.com", "git.example.com", "git.example.com"},
-		{"https://git.example.com/org/thing.git?access_token=hunter2", "https://git.example.com/org/thing.git", "thing", "git.example.com"},
-		{"/srv/git/thing.git", "/srv/git/thing.git", "thing", ""},
-		{"file:///srv/git/thing.git", "file:///srv/git/thing.git", "thing", ""},
+		{"https://git.example.com/org/thing.git", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"https://git.example.com/org/thing", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"https://git.example.com:8443/org/thing/", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"https://me:hunter2@git.example.com/org/thing.git", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"https://me:p@ss@git.example.com/org/thing.git", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"ssh://git@git.example.com:2222/org/thing.git", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"ssh://git@[2001:db8::1]:2222/org/thing.git", "2001:db8::1/org/thing", "thing", "2001:db8::1"},
+		{"git@git.example.com:org/thing.git", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"git@git.example.com:thing.git", "git.example.com/thing", "thing", "git.example.com"},
+		{"git@git.example.com:org/a thing:x.git", "git.example.com/org/a thing:x", "a-thing-x", "git.example.com"},
+		{"https://git.example.com/org/..", "git.example.com/org/..", "..", "git.example.com"},
+		{"https://git.example.com", "git.example.com", "git.example.com", "git.example.com"},
+		{"https://git.example.com/org/thing.git?access_token=hunter2", "git.example.com/org/thing", "thing", "git.example.com"},
+		{"/srv/git/thing.git", "/srv/git/thing", "thing", ""},
+		{"file:///srv/git/thing.git", "/srv/git/thing", "thing", ""},
 	} {
 		git(t, f.owner.Dir, "config", "remote.origin.url", tc.url)
 		id, err := f.owner.RepoID(t.Context())
@@ -1519,5 +1519,116 @@ func TestRedirectedGitIsRefused(t *testing.T) {
 				t.Errorf("got %v", err)
 			}
 		})
+	}
+}
+
+// What the owner's repo keeps of a job goes with the job, and nothing else.
+func TestForget(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	commit(t, c.Dir, "b.txt", "b\n")
+	if err := f.push(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.FetchBranch(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	head := git(t, f.owner.Dir, "rev-parse", "HEAD")
+	git(t, f.owner.Dir, "update-ref", jobRefs+"factory/2-other", head)
+	// As a push that was killed leaves its worktree, and the owner's own,
+	// whose directory is only away.
+	from, away := filepath.Join(f.root, "verify"), filepath.Join(f.root, "away")
+	for _, tree := range []string{from + pushSuffix, away} {
+		git(t, f.owner.Dir, "worktree", "add", "--quiet", "--detach", tree)
+		if err := os.RemoveAll(tree); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := f.owner.Forget(t.Context(), job, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if refs := git(t, f.owner.Dir, "for-each-ref", "--format=%(refname)", "refs/factory/"); refs != jobRefs+"factory/2-other" {
+		t.Errorf("refs:\n%s", refs)
+	}
+	if trees := git(t, f.owner.Dir, "worktree", "list", "--porcelain"); strings.Contains(trees, pushSuffix) || !strings.Contains(trees, "away") {
+		t.Errorf("worktrees:\n%s", trees)
+	}
+	if err := f.owner.Forget(t.Context(), "-x", from); err == nil {
+		t.Error("Forget accepts -x")
+	}
+}
+
+// What someone else pushed to a job's branch is kept in the owner's repo,
+// for a checkout to take.
+func TestFetchBranch(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.other, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+	git(t, f.other, "push", "--quiet", "origin", "HEAD:refs/heads/"+job)
+	theirs := git(t, f.other, "rev-parse", "HEAD")
+	got, err := f.owner.FetchBranch(t.Context(), job)
+	if err != nil || got != theirs {
+		t.Fatalf("FetchBranch %q, %v; want %s", got, err, theirs)
+	}
+	if kept := git(t, f.owner.Dir, "rev-parse", originRefs+job); kept != theirs {
+		t.Errorf("kept %s", kept)
+	}
+	v := f.checkout()
+	if err := v.FetchOrigin(t.Context(), f.owner, theirs); err != nil {
+		t.Fatal(err)
+	}
+	if kept := git(t, v.Dir, "rev-parse", originRef); kept != theirs {
+		t.Errorf("the checkout has %s", kept)
+	}
+	if _, err := f.owner.FetchBranch(t.Context(), "-x"); err == nil {
+		t.Error("FetchBranch accepts -x")
+	}
+	if err := v.FetchOrigin(t.Context(), f.owner, "HEAD"); err == nil {
+		t.Error("FetchOrigin accepts HEAD")
+	}
+}
+
+// The same repository has the same ID, however origin reaches it.
+func TestRepoIDIgnoresHowOriginIsReached(t *testing.T) {
+	f := newFixture(t)
+	id := func(url string) string {
+		t.Helper()
+		git(t, f.owner.Dir, "config", "remote.origin.url", url)
+		id, err := f.owner.RepoID(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	want := id("https://git.example.com/org/thing.git")
+	if !strings.HasPrefix(want, "thing-") {
+		t.Errorf("ID %q", want)
+	}
+	for _, url := range []string{
+		"https://git.example.com/org/thing",
+		"https://git.example.com/org/thing/",
+		"https://git.example.com/org/thing.git/",
+		"https://me:hunter2@Git.Example.COM/org/thing.git",
+		"http://git.example.com:8080/org/thing.git",
+		"ssh://git@git.example.com/org/thing.git",
+		"ssh://git@GIT.example.com:22/org/thing",
+		"git@git.example.com:org/thing.git",
+		"git.example.com:org/thing",
+		"git@git.example.com:/org/thing.git",
+	} {
+		if got := id(url); got != want {
+			t.Errorf("%s: ID %q, want %q", url, got, want)
+		}
+	}
+	for _, url := range []string{
+		"https://git.example.com/org/other.git",
+		"https://git.example.com/team/thing.git",
+		"https://other.example.com/org/thing.git",
+		"git@git.example.com:thing.git",
+	} {
+		if got := id(url); got == want {
+			t.Errorf("%s: ID %q, the same as that of another repository", url, got)
+		}
 	}
 }

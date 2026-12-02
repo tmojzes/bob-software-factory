@@ -869,3 +869,21 @@ func TestUncommittedAfterCrash(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// A job's .gitattributes cannot hide its diff from the reviewers and the PR.
+func TestDiffShowsWhatAttributesHide(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	commit(t, c.Dir, ".gitattributes", "*.go -diff\n")
+	commit(t, c.Dir, "main.go", "package main\n")
+	v, base := f.merged(c)
+	for _, paths := range [][]string{nil, {"main.go"}} {
+		diff, err := v.Diff(t.Context(), base, paths...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(diff, "\n+package main\n") || strings.Contains(diff, "Binary") {
+			t.Errorf("got:\n%s", diff)
+		}
+	}
+}

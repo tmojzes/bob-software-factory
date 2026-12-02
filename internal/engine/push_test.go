@@ -261,20 +261,143 @@ func TestRefusedCommitIsNotBuiltOn(t *testing.T) {
 	}
 }
 
-// Someone else's commit on the branch is never overwritten.
+// Someone else's commit on the branch is never overwritten: it is merged in,
+// and checked and reviewed with the rest.
 func TestForeignCommitIsLeftAlone(t *testing.T) {
 	f := newFixture(t)
 	j := f.mergedJob()
 	git(t, f.other, "push", "--quiet", "origin", "HEAD~1:refs/heads/"+j.Branch)
-	sh(t, f.other, "git checkout --quiet -b theirs && git commit --quiet --allow-empty -m theirs && git push --quiet origin HEAD:refs/heads/"+j.Branch)
+	sh(t, f.other, "git checkout --quiet -b theirs && git commit --quiet --allow-empty -m theirs && git push --quiet origin HEAD:refs/heads/"+j.Branch+" && git checkout --quiet main")
 	foreign := git(t, f.origin, "rev-parse", j.Branch)
-	for range 2 {
-		f.run()
-		if got := f.job(1); got.Stage != job.Stuck || got.Next != job.Publishing || got.PushedHead != "" || got.PushingHead != j.CheckedHead || git(t, f.origin, "rev-parse", j.Branch) != foreign {
-			t.Errorf("job = %+v", got)
-		}
-		f.rework(job.Publishing)
+	f.run()
+	f.published(1)
+	f.notForced()
+	git(t, f.origin, "merge-base", "--is-ancestor", foreign, j.Branch)
+	// The one before it was pushed.
+	if n := len(callsTo(t, "builder")); n != 1 {
+		t.Errorf("%d builds", n)
 	}
+}
+
+// theirs is what someone else pushes to the job's branch at origin: what
+// script commits in another checkout of it. It returns the commit.
+func (f *fixture) theirs(script string) string {
+	f.t.Helper()
+	sh(f.t, f.other, theirs(f.job(1).Branch, script))
+	return git(f.t, f.origin, "rev-parse", f.job(1).Branch)
+}
+
+func theirs(branch, script string) string {
+	return "git fetch --quiet origin && git checkout --quiet -B theirs origin/" + branch + " && " + script +
+		" && git push --quiet origin HEAD:refs/heads/" + branch + " && git checkout --quiet main"
+}
+
+// fixup is a commit that someone else adds.
+const fixup = "echo fix > fix.txt && git add fix.txt && git commit --quiet -m fixup"
+
+// What others push to the job's branch is merged in like the base branch, and
+// checked and reviewed with the rest, so that nothing has to be forced.
+func TestForeignCommitIsMergedIn(t *testing.T) {
+	for name, c := range map[string]struct {
+		// moved moves the base branch first.
+		moved  bool
+		script string
+	}{
+		// What GitHub's "Update branch" does.
+		"base merged": {true, "git merge --quiet --no-edit origin/main"},
+		"fixup":       {false, fixup},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.publishedJob()
+			if c.moved {
+				f.upstream("base.txt", "moved\n")
+			}
+			foreign := f.theirs(c.script)
+			f.rework(job.Building)
+			f.run()
+			f.published(1)
+			f.notForced()
+			git(t, f.origin, "merge-base", "--is-ancestor", foreign, f.job(1).Branch)
+			if !strings.Contains(git(t, f.owner, "for-each-ref", "refs/factory/origin/"), foreign) {
+				t.Error("the owner's repo does not keep it")
+			}
+		})
+	}
+}
+
+// The protected paths are those of everything that is merged.
+func TestForeignCommitChangesProtectedPath(t *testing.T) {
+	f := newFixture(t)
+	f.upstream("Taskfile.yml", "strong")
+	f.publishedJob()
+	f.theirs("echo weak > Taskfile.yml && git add Taskfile.yml && git commit --quiet -m weak")
+	f.rework(job.Building)
+	f.run()
+	if j := f.job(1); j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "protected") || !strings.HasSuffix(j.StuckReason, "Taskfile.yml") {
+		t.Fatalf("job = %+v", j)
+	}
+	contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), "git merge refs/factory/origin", "git checkout refs/factory/base -- <path>")
+	// The builder undoes it as it is told.
+	f.told(2, "Taskfile.yml")
+	f.bobs([]fakebin.Response{{Sh: "git commit --quiet -m undo"}}, nil)
+	f.rework(job.Building)
+	f.run()
+	f.published(1)
+	f.notForced()
+}
+
+func TestForeignCommitThatConflicts(t *testing.T) {
+	f := newFixture(t)
+	f.publishedJob()
+	foreign := f.theirs("echo theirs > work.txt && git commit --quiet -am theirs")
+	fetch := toFetch(f.path(1, "verify"), "refs/factory/origin")
+	f.bobs([]fakebin.Response{{Sh: work}, {Sh: fetch + " && { git merge --quiet refs/factory/origin || { echo both > work.txt && git commit --quiet -am merged; }; }"}}, nil)
+	f.rework(job.Building)
+	f.run()
+	contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), foreign, fetch, "git merge refs/factory/origin", "work.txt")
+	f.published(1)
+	f.notForced()
+	if n := len(callsTo(t, "builder")); n != 2 {
+		t.Errorf("%d builds", n)
+	}
+}
+
+// As a job that a run before this one left stuck.
+func TestReworkFromPublishingAfterForeignPush(t *testing.T) {
+	f := newFixture(t)
+	f.publishedJob()
+	foreign := f.theirs(fixup)
+	f.change(1, func(j *job.Job) { j.Stage, j.Next, j.StuckReason = job.Stuck, job.Publishing, "refused" })
+	if j := f.mustRework(1, ""); j.Next != job.Publishing {
+		t.Fatalf("job = %+v", j)
+	}
+	f.run()
+	f.published(1)
+	f.notForced()
+	git(t, f.origin, "merge-base", "--is-ancestor", foreign, f.job(1).Branch)
+	if n := len(callsTo(t, "builder")); n != 0 {
+		t.Errorf("%d builds", n)
+	}
+}
+
+// Someone pushes after origin was asked, and before the push.
+func TestForeignCommitArrivesDuringThePush(t *testing.T) {
+	f := newFixture(t)
+	f.publishedJob()
+	once := f.path(1, "theirs-pushed")
+	f.prePush("test -e '" + once + "' && exit 0\ntouch '" + once + "'\n" +
+		"unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX\n" +
+		"cd '" + f.other + "' && " + theirs(f.job(1).Branch, fixup) + "\n")
+	f.rework(job.Building)
+	f.run()
+	if !exists(once) {
+		t.Fatal("nobody pushed, so this test proves nothing")
+	}
+	f.published(1)
+	f.notForced()
+	git(t, f.origin, "cat-file", "-e", f.job(1).Branch+":fix.txt")
+	contains(t, f.out.String(), "back to the checks")
 }
 
 // Otherwise origin may be asked before the push arrives.

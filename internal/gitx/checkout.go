@@ -21,9 +21,11 @@ import (
 type Checkout struct{ Dir string }
 
 const (
-	// jobRef is the commit to verify, and pushedRef the one pushed before.
+	// jobRef is the commit to verify, pushedRef the one pushed before, and
+	// originRef one that someone else pushed to the job's branch.
 	jobRef    = "refs/factory/job"
 	pushedRef = "refs/factory/pushed"
+	originRef = "refs/factory/origin"
 )
 
 // checkoutConfig is more configuration of a checkout. It keeps the owner's
@@ -146,6 +148,17 @@ func (c *Clone) Tip(ctx context.Context, branch string) (string, error) {
 // FetchPushed fetches a commit that was pushed earlier, which the owner's
 // repository has from that push.
 func (v *Checkout) FetchPushed(ctx context.Context, o Owner, commit string) error {
+	return v.fetchOwned(ctx, o, commit, pushedRef)
+}
+
+// FetchOrigin fetches a commit that someone else pushed to a job's branch,
+// which the owner's repository has from FetchBranch.
+func (v *Checkout) FetchOrigin(ctx context.Context, o Owner, commit string) error {
+	return v.fetchOwned(ctx, o, commit, originRef)
+}
+
+// fetchOwned fetches a commit of the owner's repository to ref.
+func (v *Checkout) fetchOwned(ctx context.Context, o Owner, commit, ref string) error {
 	if err := checkCommit(commit); err != nil {
 		return err
 	}
@@ -155,7 +168,7 @@ func (v *Checkout) FetchPushed(ctx context.Context, o Owner, commit string) erro
 	}
 	r := v.repo()
 	r.settings = slices.Concat(trusted, anyCommit)
-	return r.fetch(ctx, dir, commit, pushedRef)
+	return r.fetch(ctx, dir, commit, ref)
 }
 
 // FetchFrom fetches a commit, with its history, from another checkout, which

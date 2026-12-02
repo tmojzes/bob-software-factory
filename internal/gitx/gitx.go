@@ -42,8 +42,10 @@ var pushTimeout = 10 * time.Minute
 const (
 	// baseRef is where a clone keeps the base branch it was last synced to.
 	baseRef = "refs/factory/base"
-	// jobRefs is where the owner's repo keeps the branches it pushes.
-	jobRefs = "refs/factory/jobs/"
+	// jobRefs is where the owner's repo keeps the branches it pushes, and
+	// originRefs what origin has of them.
+	jobRefs    = "refs/factory/jobs/"
+	originRefs = "refs/factory/origin/"
 
 	// Beside a clone there may be an unfinished one, and beside a checkout
 	// the worktree it is pushed from and an index for the clone's files.
@@ -62,22 +64,41 @@ type Owner struct{ Dir string }
 // repository but the one that Tip asks and FetchJob takes commits from.
 type Clone struct{ Dir string }
 
-// RepoID names the repo in the state directory. It depends only on the
-// origin URL as configured, without any user name or password in it.
+// RepoID names the repo in the state directory. It depends only on the host
+// and the path in the origin URL, so it stays the same when origin is reached
+// another way, as over ssh instead of https.
 func (o Owner) RepoID(ctx context.Context) (string, error) {
-	url, _, err := o.origin(ctx)
+	url, host, err := o.origin(ctx)
 	if err != nil {
 		return "", err
 	}
-	name := strings.TrimRight(url, "/")
-	if i := strings.LastIndex(name, "/"); i >= 0 {
-		name = name[i+1:]
-	} else {
-		name = name[strings.Index(name, ":")+1:]
-	}
-	name = unsafeInName.ReplaceAllString(strings.TrimSuffix(name, ".git"), "-")
-	hash := sha256.Sum256([]byte(url))
+	key := sameRepo(url, host)
+	name := unsafeInName.ReplaceAllString(key[strings.LastIndex(key, "/")+1:], "-")
+	hash := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%s-%x", name, hash[:4]), nil
+}
+
+// sameRepo is what URLs of one repository have in common: the host, in lower
+// case, and the path, without a trailing slash or .git. Scheme, user and port
+// are left out.
+func sameRepo(url, host string) string {
+	path := url
+	if _, rest, ok := strings.Cut(url, "://"); ok {
+		path = ""
+		if i := strings.Index(rest, "/"); i >= 0 {
+			path = rest[i:]
+		}
+	} else if host != "" {
+		_, path, _ = strings.Cut(url, ":")
+	}
+	path = strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
+	if host == "" {
+		return path
+	}
+	if path = strings.Trim(path, "/"); path == "" {
+		return strings.ToLower(host)
+	}
+	return strings.ToLower(host) + "/" + path
 }
 
 var unsafeInName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -205,6 +226,43 @@ func (o Owner) Fetch(ctx context.Context, base string) error {
 		return err
 	}
 	return repo.fetch(ctx, "origin", "refs/heads/"+base, remoteRef(base))
+}
+
+// FetchBranch fetches what origin has on a job's branch, which someone else
+// may have pushed there, and returns the commit that is. The owner's repo keeps
+// it until Forget.
+func (o Owner) FetchBranch(ctx context.Context, branch string) (string, error) {
+	if err := checkBranch(ctx, branch); err != nil {
+		return "", err
+	}
+	repo, err := o.network(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := repo.fetch(ctx, "origin", "refs/heads/"+branch, originRefs+branch); err != nil {
+		return "", err
+	}
+	out, err := o.repo().output(ctx, "rev-parse", "--verify", originRefs+branch+"^{commit}")
+	return strings.TrimSpace(out), err
+}
+
+// Forget removes what the owner's repo keeps of a job's branch, and the
+// worktree that a push from the checkout at from may have left. Other
+// worktrees are left alone, also those whose directories are away.
+func (o Owner) Forget(ctx context.Context, branch, from string) error {
+	if err := checkBranch(ctx, branch); err != nil {
+		return err
+	}
+	for _, ref := range []string{jobRefs + branch, originRefs + branch} {
+		if _, err := o.repo().output(ctx, "update-ref", "-d", ref); err != nil {
+			return err
+		}
+	}
+	from, err := filepath.Abs(from)
+	if err != nil {
+		return err
+	}
+	return o.removeWorktree(ctx, from+pushSuffix)
 }
 
 // network is the owner's repo for commands that contact origin: their
@@ -643,7 +701,8 @@ func diffArgs(base string, format ...string) ([]string, error) {
 	if err := checkCommit(base); err != nil {
 		return nil, err
 	}
-	args := append([]string{"diff", "--no-renames", "--no-relative", "--ignore-submodules=none"}, format...)
+	// With --text, a committed .gitattributes cannot hide what a file has.
+	args := append([]string{"diff", "--text", "--no-renames", "--no-relative", "--ignore-submodules=none"}, format...)
 	return append(args, base, "HEAD", "--"), nil
 }
 

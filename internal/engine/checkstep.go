@@ -100,11 +100,11 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if err := e.Owner.Fetch(ctx, cfg.Base); err != nil {
 		return verdict{}, err
 	}
-	pushed, err := e.pushed(ctx, h)
+	pushed, foreign, err := e.atOrigin(ctx, h)
 	if err != nil {
 		return verdict{}, err
 	}
-	repo, base, err := e.freshCheckout(ctx, *j, cfg.Base, pushed)
+	repo, base, err := e.freshCheckout(ctx, *j, cfg.Base, pushed, foreign)
 	if err != nil {
 		return verdict{}, err
 	}
@@ -129,7 +129,7 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 		return failed(uncommitted(dirty))
 	}
 
-	into := sources(pushed, cfg.Base, base)
+	into := sources(pushed, foreign, j.Branch, cfg.Base, base)
 	findings, err := mergeAll(ctx, repo, *j, into)
 	if err != nil || findings != "" {
 		return verdict{findings: findings}, err
@@ -140,29 +140,40 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	return e.inspect(ctx, j, repo, into, base, cfg.Base, approved)
 }
 
-// pushed is the last commit of the job that is known to be at origin, or "".
-// Later ones have to descend from it. Origin is asked about a push whose end is
-// not known. What did not arrive is not built on: it may have been refused.
-func (e *Engine) pushed(ctx context.Context, h *job.Handle) (string, error) {
+// atOrigin asks origin what is on the job's branch. pushed is the last commit
+// of the job that is known to be there, or "", and foreign one that someone
+// else has pushed there since, or "". Later commits have to descend from both,
+// since nothing is forced. A push whose end is not known is settled here. What
+// did not arrive is not built on: it may have been refused.
+//
+// Origin is asked also for a job that has pushed nothing, since its branch may
+// be there all the same, and a push could not be made over it.
+func (e *Engine) atOrigin(ctx context.Context, h *job.Handle) (pushed, foreign string, err error) {
 	j := &h.Job
-	if j.PushingHead == "" {
-		return j.PushedHead, nil
-	}
 	at, err := e.Owner.RemoteHead(ctx, j.Branch)
 	if err != nil {
-		return "", fmt.Errorf("origin cannot be reached: %w", err)
+		return "", "", fmt.Errorf("origin cannot be reached: %w", err)
 	}
-	if at == j.PushingHead {
+	if at != "" && at == j.PushingHead {
 		if err := e.arrived(ctx, h, at); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return j.PushedHead, nil
+	if at == "" || at == j.PushedHead {
+		return j.PushedHead, "", nil
+	}
+	// Kept in the owner's repository, which the builder cannot reach.
+	if foreign, err = e.Owner.FetchBranch(ctx, j.Branch); err != nil {
+		return "", "", fmt.Errorf("origin cannot be reached: %w", err)
+	}
+	e.say("job %d: someone else has pushed %s to its branch at origin, which is merged in", j.ID, foreign)
+	return j.PushedHead, foreign, nil
 }
 
 // freshCheckout makes the repository to verify the job in, with the owner's
-// origin/<branch>, which is the commit base, and what was pushed of the job.
-func (e *Engine) freshCheckout(ctx context.Context, j job.Job, branch, pushed string) (repo *gitx.Checkout, base string, err error) {
+// origin/<branch>, which is the commit base, what was pushed of the job, and
+// what others pushed to its branch.
+func (e *Engine) freshCheckout(ctx context.Context, j job.Job, branch, pushed, foreign string) (repo *gitx.Checkout, base string, err error) {
 	dir := e.path(j.ID, verifyDir)
 	if err := gitx.RemoveTree(dir); err != nil {
 		return nil, "", err
@@ -174,7 +185,12 @@ func (e *Engine) freshCheckout(ctx context.Context, j job.Job, branch, pushed st
 		return nil, "", err
 	}
 	if pushed != "" {
-		err = repo.FetchPushed(ctx, e.Owner, pushed)
+		if err := repo.FetchPushed(ctx, e.Owner, pushed); err != nil {
+			return nil, "", err
+		}
+	}
+	if foreign != "" {
+		err = repo.FetchOrigin(ctx, e.Owner, foreign)
 	}
 	return repo, base, err
 }
@@ -188,14 +204,21 @@ type source struct {
 	ref string
 }
 
-// sources are what was pushed of the job before and the base branch, whose
-// commit is base.
-func sources(pushed, branch, base string) []source {
-	into := []source{{base, "the base branch " + branch, "Merge branch '" + branch + "'", "refs/factory/base"}}
+// baseRef is what the base branch is called in the checkout.
+const baseRef = "refs/factory/base"
+
+// sources are what was pushed of the job before, what others pushed to its
+// branch at origin, and the base branch, whose commit is base.
+func sources(pushed, foreign, branch, baseBranch, base string) []source {
+	var into []source
 	if pushed != "" {
-		into = slices.Insert(into, 0, source{pushed, "what was pushed before", "Merge what was pushed before", "refs/factory/pushed"})
+		into = append(into, source{pushed, "what was pushed before", "Merge what was pushed before", "refs/factory/pushed"})
 	}
-	return into
+	if foreign != "" {
+		into = append(into, source{foreign, "what someone else pushed to " + branch + " at origin",
+			"Merge what was pushed to " + branch + " at origin", "refs/factory/origin"})
+	}
+	return append(into, source{base, "the base branch " + baseBranch, "Merge branch '" + baseBranch + "'", baseRef})
 }
 
 // mergeAll checks out the job's commit and merges the sources into it. It
@@ -249,7 +272,7 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 		return verdict{findings: nothingBuilt(j.Branch)}, nil
 	}
 	if refused := notNamed(cfg.ProtectedMatches(paths), approved.Protected); len(refused) > 0 {
-		return verdict{findings: protectedChanged(refused, repo.Dir), protected: quoted(refused)}, nil
+		return verdict{findings: protectedChanged(refused, repo.Dir, into), protected: quoted(refused)}, nil
 	}
 	links, err := repo.BadLinks(ctx, base)
 	if err != nil {
@@ -460,11 +483,24 @@ func badLinks(links []gitx.Link) string {
 		"Commit a copy of the content, or a link that has no `..` in its target and is not absolute.\n\n" + lines(list)
 }
 
-func protectedChanged(paths []string, dir string) string {
-	const ref = "refs/factory/base"
-	return fmt.Sprintf("These protected paths were changed although the spec did not name them. Unless the current spec names one, "+
-		"undo its change and commit that, with these commands, or `git rm` if it is new.\n\n%s\nThe paths:\n\n%s",
-		lines([]string{toFetch(dir, ref), "git checkout " + ref + " -- <path>"}), lines(quoted(paths)))
+func protectedChanged(paths []string, dir string, into []source) string {
+	var commands, merged []string
+	// The change may have come with one of them.
+	for _, m := range into {
+		if m.ref != baseRef {
+			merged = append(merged, m.what+" at "+m.commit)
+			commands = append(commands, toFetch(dir, m.ref), "git merge "+m.ref)
+		}
+	}
+	text := "These protected paths were changed although the spec did not name them. Unless the current spec names one, " +
+		"undo its change and commit that, with these commands, or `git rm` if it is new.\n\n"
+	if merged != nil {
+		text = "These protected paths were changed although the spec did not name them, by your branch merged with " +
+			strings.Join(merged, " and ") + ". Unless the current spec names one, undo its change and commit that, " +
+			"with these commands, which merge that first, or `git rm` if it is new.\n\n"
+	}
+	commands = append(commands, toFetch(dir, baseRef), "git checkout "+baseRef+" -- <path>")
+	return text + lines(commands) + "\nThe paths:\n\n" + lines(quoted(paths))
 }
 
 // commands lists the checks that ran.

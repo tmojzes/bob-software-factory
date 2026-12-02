@@ -210,8 +210,8 @@ func (e *Engine) baseMoved(ctx context.Context, p proof, branch string) (bool, e
 // asked what it has, before and after: what a push that was interrupted, or
 // that failed, has done there cannot be known otherwise, and what is there has
 // to be in all later commits, since nothing is ever forced: if it is not, the
-// job goes back to its checks. If the push fails for a reason that is the job's
-// own, the job is stuck.
+// job goes back to its checks, which merge it. If the push fails for a reason
+// that is the job's own, the job is stuck.
 func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) error {
 	j := &h.Job
 	at, err := e.Owner.RemoteHead(ctx, j.Branch)
@@ -227,16 +227,8 @@ func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) 
 			return err
 		}
 	}
-	if at != "" && at == j.PushedHead {
-		contained, err := p.contains(ctx, at)
-		if err != nil {
-			return halt(ctx, h, err)
-		}
-		if !contained {
-			// It arrived after the check step had asked. The next check step
-			// builds on it, so each push leads here once at most.
-			return e.recheck(h, "a commit that was pushed before has arrived since")
-		}
+	if built, err := e.builtOn(ctx, h, p, at); err != nil || !built {
+		return err
 	}
 	j.PushingHead = p.head
 	if err := h.Save(); err != nil {
@@ -252,11 +244,37 @@ func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) 
 	if at, err = e.Owner.RemoteHead(ctx, j.Branch); err != nil {
 		return halt(ctx, h, fmt.Errorf("%w (and origin cannot be reached: %v)", failed, err))
 	}
-	if at != p.head {
-		return e.notPublished(ctx, h, host, failed)
+	if at == p.head {
+		e.say("job %d: origin has the commit, although: %v", j.ID, failed)
+		return e.arrived(ctx, h, at)
 	}
-	e.say("job %d: origin has the commit, although: %v", j.ID, failed)
-	return e.arrived(ctx, h, at)
+	// Someone may have pushed in between.
+	if built, err := e.builtOn(ctx, h, p, at); err != nil || !built {
+		return err
+	}
+	return e.notPublished(ctx, h, host, failed)
+}
+
+// builtOn tells whether the commit to publish has at, what origin has on the
+// job's branch, in its history, so that a push of it is not forced. If not,
+// the job goes back to its checks, which merge at, so each commit that arrives
+// at origin leads here once at most.
+func (e *Engine) builtOn(ctx context.Context, h *job.Handle, p proof, at string) (bool, error) {
+	if at == "" {
+		return true, nil
+	}
+	contained, err := p.contains(ctx, at)
+	if err != nil {
+		return false, halt(ctx, h, err)
+	}
+	switch {
+	case contained:
+		return true, nil
+	case at == h.Job.PushedHead:
+		// It arrived after the check step had asked.
+		return false, e.recheck(h, "a commit that was pushed before has arrived since")
+	}
+	return false, e.recheck(h, fmt.Sprintf("someone else has pushed %s to its branch at origin", at))
 }
 
 // arrived records that origin has a commit whose push was begun.
