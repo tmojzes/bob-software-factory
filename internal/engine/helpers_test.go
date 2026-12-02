@@ -40,7 +40,8 @@ var template struct {
 	dir  string
 }
 
-const testConfig = `base: main
+const testConfig = `language: go
+base: main
 checks: ["true"]
 protected: [Taskfile.yml]
 limits: { rounds: 3, step-timeout: 30s, step-cost: 5, step-turns: 77, job-cost: 20 }

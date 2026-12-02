@@ -154,7 +154,7 @@ func TestInitWritesTheDefaults(t *testing.T) {
 	f.tool("go", "")
 	f.want(0, "init")
 	text, cfg := f.read()
-	defaults, err := config.Parse([]byte("checks: [x]\n"))
+	defaults, err := config.Parse([]byte("language: go\nchecks: [x]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestInitWritesTheDefaults(t *testing.T) {
 		t.Errorf("config = %+v", cfg)
 	}
 	var keys map[string]any
-	if err := yaml.Unmarshal([]byte(text), &keys); err != nil || len(keys) != 5 {
+	if err := yaml.Unmarshal([]byte(text), &keys); err != nil || len(keys) != 6 || keys["language"] != "go" {
 		t.Errorf("keys = %v, %v", keys, err)
 	}
 	contains(t, text, "step-timeout: 45m,")

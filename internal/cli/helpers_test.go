@@ -22,7 +22,8 @@ import (
 func TestMain(m *testing.M) { os.Exit(fakebin.Run(m)) }
 
 const (
-	testConfig = `base: main
+	testConfig = `language: go
+base: main
 checks: ["true"]
 limits: { rounds: 1, step-timeout: 60s }
 `

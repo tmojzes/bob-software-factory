@@ -170,7 +170,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		return missing("there are no reviewers")
 	}
 	// What they are told now, as the reviews have to be.
-	reviewers, err := review.Load(ctx, pinned.reviewers, p.cfg.Reviewers)
+	reviewers, err := review.Load(ctx, pinned.reviewers, p.cfg.Language, p.cfg.Reviewers)
 	if err != nil {
 		return proof{}, err
 	}

@@ -11,7 +11,7 @@ import (
 
 func TestParseFileNamesOnlyThePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "factory.yml")
-	for _, src := range []string{"checks: [\n", "checks: [x]\nbogus: 1\n", "base: main\n"} {
+	for _, src := range []string{"checks: [\n", "language: go\nchecks: [x]\nbogus: 1\n", "language: go\nbase: main\n", "checks: [x]\n"} {
 		_, err := ParseFile(path, []byte(src))
 		if err == nil || strings.Count(err.Error(), path) != 1 || strings.Contains(err.Error(), Filename) {
 			t.Errorf("ParseFile(%q): err = %v, want one naming %s once and not %s", src, err, path, Filename)

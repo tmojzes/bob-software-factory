@@ -249,7 +249,7 @@ func TestProtectedPath(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ sh, path string }{
 		"Taskfile":             {taskfile, "Taskfile.yml"},
-		"config":               {`echo 'checks: ["true"]' > .factory.yml && git commit --quiet -am weak`, ".factory.yml"},
+		"config":               {`printf 'language: go\nchecks: ["true"]\n' > .factory.yml && git commit --quiet -am weak`, ".factory.yml"},
 		"renamed over":         {"echo weak > w && git add w && git commit --quiet -m w && git mv -f w Taskfile.yml && git commit --quiet -m over", "Taskfile.yml"},
 		"new in the directory": {"mkdir -p .factory/reviewers && echo x > .factory/reviewers/spec.md && git add . && git commit --quiet -m new", ".factory/reviewers/spec.md"},
 		"record of base moved": {taskfile + " && git update-ref refs/factory/base HEAD && " + work, "Taskfile.yml"},
@@ -337,7 +337,7 @@ func TestProtectedPathUndoneAfterRework(t *testing.T) {
 }
 
 func TestWeakenedConfigOnBranch(t *testing.T) {
-	const weak = `printf 'base: main\nchecks: [\"true\"]\nprotected: []\n' > `
+	const weak = `printf 'language: go\nbase: main\nchecks: [\"true\"]\nprotected: []\n' > `
 	for name, c := range map[string]struct{ sh, named string }{
 		"config":              {weak + ".factory.yml && git commit --quiet -am weak", ".factory.yml"},
 		"config renamed over": {weak + "w && git add w && git commit --quiet -m w && git mv -f w .factory.yml && git commit --quiet -m over", ".factory.yml"},
@@ -681,7 +681,7 @@ func TestChecksThatCannotRunHalt(t *testing.T) {
 		prepare func(f *fixture)
 		want    string
 	}{
-		"broken config": {func(f *fixture) { f.upstream(".factory.yml", "base: main\n") }, "at least one check"},
+		"broken config": {func(f *fixture) { f.upstream(".factory.yml", "language: go\nbase: main\n") }, "at least one check"},
 		"no origin":     {func(f *fixture) { os.RemoveAll(f.origin) }, "git"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -748,7 +748,7 @@ func TestEarlierResultsStopCounting(t *testing.T) {
 		t.Errorf("after a build: job = %+v", j)
 	}
 	results(job.Checking)
-	f.upstream(".factory.yml", "base: main\n")
+	f.upstream(".factory.yml", "language: go\nbase: main\n")
 	if err := f.step(h); err == nil {
 		t.Fatal("no error")
 	}

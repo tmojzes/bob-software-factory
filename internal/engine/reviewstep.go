@@ -296,7 +296,7 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*re
 	if pinned.hash != j.ConfigHash {
 		return nil, errConfigChanged
 	}
-	loaded, err := review.Load(ctx, pinned.reviewers, pinned.cfg.Reviewers)
+	loaded, err := review.Load(ctx, pinned.reviewers, pinned.cfg.Language, pinned.cfg.Reviewers)
 	if err != nil {
 		return nil, err
 	}

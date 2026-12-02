@@ -562,7 +562,7 @@ func TestReworkPRRefused(t *testing.T) {
 		"nothing":     {func(_ *fixture, p *pulls) { p.feedback = "\n" }, " \n", "a note", nil, 2},
 		"state":       {func(_ *fixture, p *pulls) { p.errs["State"], p.feedback = down, "x" }, "note", "job 1", down, 1},
 		"feedback":    {func(_ *fixture, p *pulls) { p.errs["Feedback"] = down }, "note", "job 1", down, 2},
-		"config":      {func(f *fixture, p *pulls) { f.upstream(".factory.yml", "checks: []\n") }, "note", ".factory.yml", nil, 2},
+		"config":      {func(f *fixture, p *pulls) { f.upstream(".factory.yml", "language: go\nchecks: []\n") }, "note", ".factory.yml", nil, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

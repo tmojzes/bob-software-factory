@@ -136,7 +136,8 @@ func TestEndToEnd(t *testing.T) {
 	t.Run("to a PR", func(t *testing.T) {
 		p := newProgram(t)
 		// Neither a check nor a hook may see the key, and Bob must.
-		p.upstream(map[string]string{".factory.yml": `base: main
+		p.upstream(map[string]string{".factory.yml": `language: go
+base: main
 checks: ['test -z "${BOB_API_KEY+x}"', test -f work.txt]
 `})
 		hook := filepath.Join(p.owner, ".git", "hooks", "pre-push")
@@ -184,7 +185,7 @@ checks: ['test -z "${BOB_API_KEY+x}"', test -f work.txt]
 	t.Run("a failing check and a weakened Taskfile", func(t *testing.T) {
 		p := newProgram(t)
 		p.upstream(map[string]string{
-			".factory.yml": "base: main\nchecks: ['test ! -f broken']\nlimits: {rounds: 1}\n",
+			".factory.yml": "language: go\nbase: main\nchecks: ['test ! -f broken']\nlimits: {rounds: 1}\n",
 			"Taskfile.yml": "version: '3'\ntasks:\n  test: go test ./...\n",
 		})
 		p.forge("OPEN")
@@ -294,7 +295,7 @@ func TestEndToEndLocalConfig(t *testing.T) {
 	git(t, p.owner, "commit", "--quiet", "-m", "no config")
 	git(t, p.owner, "push", "--quiet", "origin", "HEAD:main")
 	dir := p.localDir()
-	writeFile(t, filepath.Join(dir, "factory.yml"), "base: main\nchecks: [test -f work.txt]\nreviewers: [spec, style]\n")
+	writeFile(t, filepath.Join(dir, "factory.yml"), "language: go\nbase: main\nchecks: [test -f work.txt]\nreviewers: [spec, style]\n")
 	writeFile(t, filepath.Join(dir, "reviewers", "style.md"), "Look at the style.\n")
 	p.bobs()
 	p.forge("OPEN")

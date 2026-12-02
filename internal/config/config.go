@@ -26,6 +26,12 @@ const (
 	LocalReviewers = "reviewers"
 )
 
+// The languages a config can name.
+const (
+	Go         = "go"
+	JavaScript = "javascript"
+)
+
 // Limits bound a job. Cost figures are Bob's units.
 type Limits struct {
 	Rounds      int
@@ -37,6 +43,7 @@ type Limits struct {
 
 // Config is a validated .factory.yml with defaults applied.
 type Config struct {
+	Language  string
 	Base      string
 	Checks    []string
 	Reviewers []string
@@ -49,14 +56,27 @@ var alwaysProtected = []string{".factory.yml", ".factory/"}
 
 var (
 	defaultReviewers = []string{"spec", "concurrency", "security"}
-	defaultProtected = []string{".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"}
-	defaultLimits    = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepCost: 5, StepTurns: 200, JobCost: 20}
-	reviewerName     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	// defaultProtected are the files that decide what the checks of a
+	// language do. package.json and the lockfiles are not among them, so that
+	// a job can change the dependencies.
+	defaultProtected = map[string][]string{
+		Go: {".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"},
+		JavaScript: {".factory.yml", ".factory/", ".npmrc", ".yarnrc.yml",
+			"eslint.config.js", "eslint.config.mjs", "eslint.config.cjs",
+			".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml", ".eslintrc",
+			"vitest.config.js", "vitest.config.mjs", "vitest.config.cjs",
+			"vite.config.js", "vite.config.mjs", "vite.config.cjs",
+			"jest.config.js", "jest.config.mjs", "jest.config.cjs", "jest.config.json",
+			".mocharc.js", ".mocharc.cjs", ".mocharc.json", ".mocharc.yml", ".mocharc.yaml", ".mocharc.jsonc"},
+	}
+	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepCost: 5, StepTurns: 200, JobCost: 20}
+	reviewerName  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 )
 
 // raw mirrors the file. Limit fields are pointers or nodes, so an explicit
 // zero differs from absent.
 type raw struct {
+	Language  string     `yaml:"language"`
 	Base      string     `yaml:"base"`
 	Checks    []string   `yaml:"checks"`
 	Reviewers []string   `yaml:"reviewers"`
@@ -89,6 +109,12 @@ func cost(n *yaml.Node, name string) (float64, error) {
 	return min(f, Unlimited), nil
 }
 
+// DefaultProtected is what a config of the language protects if it does not
+// say. It is nil for a language that is not known.
+func DefaultProtected(language string) []string {
+	return append([]string(nil), defaultProtected[language]...)
+}
+
 // Parse decodes and validates a .factory.yml. Unknown keys are errors.
 func Parse(data []byte) (Config, error) {
 	cfg, decodeErr, err := parse(data)
@@ -118,10 +144,18 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 		return Config{}, err, nil
 	}
 
+	if _, known := defaultProtected[r.Language]; !known {
+		what := "language is missing"
+		if r.Language != "" {
+			what = fmt.Sprintf("language: %q is not one the factory knows", r.Language)
+		}
+		return Config{}, nil, fmt.Errorf("%s: add language: %s or language: %s", what, Go, JavaScript)
+	}
 	cfg = Config{
+		Language:  r.Language,
 		Base:      "main",
 		Reviewers: append([]string(nil), defaultReviewers...),
-		Protected: append([]string(nil), defaultProtected...),
+		Protected: DefaultProtected(r.Language),
 		Limits:    defaultLimits,
 	}
 	if r.Base != "" {

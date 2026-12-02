@@ -173,8 +173,10 @@ func suggest(dir string) (taskfile string, commands []string, err error) {
 	return "", plainChecks, nil
 }
 
-// defaults is the config of a file that has nothing but checks.
-func defaults() (config.Config, error) { return config.Parse([]byte("checks: [x]\n")) }
+// defaults is the config of a Go file that has nothing but checks.
+func defaults() (config.Config, error) {
+	return config.Parse([]byte("language: " + config.Go + "\nchecks: [x]\n"))
+}
 
 // unprotected are files of the repo that decide what its checks do, under names
 // that are not among the protected ones.
@@ -319,7 +321,7 @@ func starter(cfg config.Config, results []tried, header string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&b, "%sbase: %s", header, base)
+	fmt.Fprintf(&b, "%slanguage: %s\nbase: %s", header, cfg.Language, base)
 	b.WriteString("# These must pass before anyone sees a job. Each runs in a fresh checkout.\n")
 	if failed > 0 {
 		b.WriteString("# Those that are commented out failed when `factory init` tried them.\n")

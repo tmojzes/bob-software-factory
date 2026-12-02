@@ -18,7 +18,7 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 )
 
-//go:embed builtin/*.md
+//go:embed builtin/*/*.md
 var builtin embed.FS
 
 // Reviewer is a name and the instructions its prompt starts with.
@@ -68,9 +68,13 @@ func InDir(dir string) Files {
 }
 
 // Load returns the named reviewers in order. A file of that name in files
-// replaces the built-in of that name. A name that is neither is an error, as
-// is an empty file.
-func Load(ctx context.Context, files Files, names []string) ([]Reviewer, error) {
+// replaces the built-in of that name for the language. A name that is neither
+// is an error, as is an empty file.
+func Load(ctx context.Context, files Files, language string, names []string) ([]Reviewer, error) {
+	// It becomes part of a path too.
+	if language != config.Go && language != config.JavaScript {
+		return nil, fmt.Errorf("there are no built-in reviewers for the language %q", language)
+	}
 	if len(names) == 0 {
 		return nil, errors.New("no reviewers named")
 	}
@@ -93,7 +97,7 @@ func Load(ctx context.Context, files Files, names []string) ([]Reviewer, error) 
 			}
 			out = append(out, Reviewer{Name: name, Instructions: string(content)})
 		case errors.Is(err, gitx.ErrNoFile):
-			text, err := builtin.ReadFile("builtin/" + name + ".md")
+			text, err := builtin.ReadFile("builtin/" + language + "/" + name + ".md")
 			if err != nil {
 				return nil, fmt.Errorf("no reviewer %q: there is no built-in of that name and no %s", name, where)
 			}
