@@ -286,6 +286,25 @@ func TestInitLocal(t *testing.T) {
 	}
 }
 
+// Plain init says that a local config, if there is one, is used instead.
+func TestInitSaysWhenALocalConfigWins(t *testing.T) {
+	f := newRepo(t)
+	f.tried("go", "")
+	path := filepath.Join(f.localDir(), "factory.yml")
+	if r := f.want(0, "init"); strings.Contains(r.stdout, path) || strings.Contains(r.stdout, "instead") {
+		t.Errorf("it mentions a local config that is not there:\n%s", r.stdout)
+	}
+	if err := os.Remove(initFile); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, testConfig)
+	r := f.want(0, "init")
+	contains(t, r.stdout, "wrote "+filepath.Join(f.owner, initFile), path+" is used instead", "while it exists")
+	if got := readFile(t, path); got != testConfig {
+		t.Errorf("the local config was changed:\n%s", got)
+	}
+}
+
 func TestInitNothingPasses(t *testing.T) {
 	f := newRepo(t)
 	f.tool("go", "exit 2")
@@ -406,4 +425,30 @@ func TestInitCancelledAfterTheLastCheck(t *testing.T) {
 		t.Errorf("exit code %d, %s", code, stderr.String())
 	}
 	oneLineWith(t, stderr.String(), "stopped", initFile)
+}
+
+func TestInitLocalCancelled(t *testing.T) {
+	f := newRepo(t)
+	path := filepath.Join(f.localDir(), "factory.yml")
+	begun := filepath.Join(t.TempDir(), "begun")
+	f.tool("go", "echo $$ > '"+begun+"'; sleep 300")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan result, 1)
+	go func() { done <- runMain(ctx, "init", "--local") }()
+	pid := waitFor(t, begun)
+	cancel()
+	select {
+	case r := <-done:
+		if r.code != 1 || exists(path) {
+			t.Errorf("%v", r)
+		}
+		oneLineWith(t, r.stderr, "stopped", path)
+		if strings.Contains(r.stderr, initFile) {
+			t.Errorf("it says %s: %s", initFile, r.stderr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("init goes on")
+	}
+	wantGone(t, pid)
 }

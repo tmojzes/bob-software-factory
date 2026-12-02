@@ -268,6 +268,22 @@ func TestShowNamesTheConfig(t *testing.T) {
 	}
 }
 
+// If the config cannot be named, show says so, and still succeeds.
+func TestShowWhenTheConfigHasNoName(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.SpecReady)
+	writeFile(t, filepath.Join(f.owner, ".factory.yml"), "base: [unclosed\n")
+	r := f.want(0, "show", "1")
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, "config: unknown (") || !strings.HasSuffix(last, ")") || strings.Contains(last, "`factory ") {
+		t.Errorf("last line %q", last)
+	}
+	if r.stderr != "" {
+		t.Errorf("stderr = %q", r.stderr)
+	}
+}
+
 // Each command that reads a local config says so once, however many jobs it
 // works on.
 func TestUsesLocalConfigOnce(t *testing.T) {

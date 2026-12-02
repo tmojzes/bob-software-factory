@@ -53,6 +53,7 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	}
 	path, header, mode := filepath.Join(owner.Dir, config.Filename), repoHeader, fs.FileMode(0o644)
 	if a.local {
+		a.stopped = "stopped: no local config was written"
 		id, err := owner.RepoID(ctx)
 		if err != nil {
 			return err
@@ -62,6 +63,7 @@ func (a *app) init(ctx context.Context, _ []string) error {
 			return err
 		}
 		path, header, mode = filepath.Join(dir, config.LocalFile), localHeader, 0o600
+		a.stopped = fmt.Sprintf("stopped: no local config was written to %s", path)
 	}
 	if _, err := os.Lstat(path); err == nil {
 		return alreadyThere(path)
@@ -112,11 +114,31 @@ func (a *app) init(ctx context.Context, _ []string) error {
 		a.stdout.printf("wrote %s\nIt is outside the repo, so nothing needs committing. As long as it is there, the factory reads it instead of the repo's .factory.yml.\n", path)
 	} else {
 		a.stdout.printf("wrote %s\nIt counts once it is committed and pushed to %s: the factory reads it from origin/%s.\n", path, base, base)
+		if local := localConfigPath(ctx, owner); local != "" {
+			a.stdout.printf("%s is used instead, while it exists.\n", local)
+		}
 	}
 	if len(passed) == 0 {
 		return fmt.Errorf("no check passes today, so the list in %s is empty and `factory run` would refuse it: make one pass and add it", path)
 	}
 	return nil
+}
+
+// localConfigPath is the owner's local config for the repo, if there is one.
+func localConfigPath(ctx context.Context, owner gitx.Owner) string {
+	id, err := owner.RepoID(ctx)
+	if err != nil {
+		return ""
+	}
+	dir, err := localConfigDir(id)
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(dir, config.LocalFile)
+	if _, err := os.Lstat(path); err != nil {
+		return ""
+	}
+	return path
 }
 
 func alreadyThere(path string) error {

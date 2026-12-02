@@ -189,9 +189,11 @@ The file has the keys of a `.factory.yml`, `base` among them. As long as it is
 there, it wins: the factory reads nothing of the repo's `.factory.yml` or
 `.factory/reviewers/`, on `origin` or in your working copy. A reviewer that is
 not built in needs its file in the local `reviewers/`. A command that uses the
-file says `using config <path>` once, before the first thing it reports, and
-`factory show <id>` ends with the config that its job uses. `.factory.yml` and `.factory/` stay protected paths in
-the repo.
+file says `using config <path>` once, before the first thing it reports on
+standard output. A command that reports nothing does not say it.
+`factory show <id>` ends with the config that jobs use now, or with
+`config: unknown (<why>)` if that cannot be told. `.factory.yml` and `.factory/`
+stay protected paths in the repo.
 
 An edit counts at once, without a commit. A job whose checks passed with another
 version of the file, or of a reviewer file that the file lists, goes back to its checks
@@ -208,7 +210,9 @@ directory like any of your files: the factory does not isolate them, see
 while its checks run gets stuck, and says so: look at the files there before you
 use `factory rework`. If it changes them earlier, for example while the builder
 works, the factory does not notice, and the job is checked and reviewed with
-what it wrote.
+what it wrote. Any other change, also after the checks or by the Bob of another
+job, is taken as yours: the job goes back to its checks, and is checked and
+reviewed with it.
 
 ## Stuck and rework
 

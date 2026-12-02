@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -92,6 +93,9 @@ type app struct {
 	stdout, stderr *cleaner
 	// local is --local.
 	local bool
+	// stopped is what to say if the command was cancelled, if it knows better
+	// than its entry in commands.
+	stopped string
 }
 
 // Main runs the command that the arguments name and returns the exit code. A
@@ -158,7 +162,7 @@ func (a *app) exit(ctx context.Context, c command, err error) int {
 		a.stderr.printf("factory %s: %s\nusage: %s\n", c.name, wrong, c.usage())
 		return exitUsage
 	case ctx.Err() != nil:
-		said := c.stopped
+		said := cmp.Or(a.stopped, c.stopped)
 		if said == "" {
 			said = fmt.Sprintf("stopped: the job stays where it is, and `factory %s` goes on from there", c.name)
 		}

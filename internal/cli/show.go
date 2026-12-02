@@ -45,11 +45,12 @@ func (a *app) show(ctx context.Context, args []string) error {
 			a.stdout.printf("PR: %s\n", j.PRURL)
 		}
 		a.stdout.printf("all files: %s\n", dir)
-		name, err := e.ConfigName(ctx)
-		if err != nil {
-			return fmt.Errorf("job %d: %w", id, err)
+		// The job was shown, so not being able to name the config is no failure.
+		if name, err := e.ConfigName(ctx); err != nil {
+			a.stdout.printf("config: unknown (%s)\n", clip(oneLine(err.Error()), maxCause))
+		} else {
+			a.stdout.printf("config: %s\n", name)
 		}
-		a.stdout.printf("config: %s\n", name)
 		return nil
 	})
 }
