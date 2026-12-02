@@ -318,7 +318,8 @@ func (e *Engine) notPublished(ctx context.Context, h *job.Handle, host string, e
 	return e.stick(h, err.Error(), job.Publishing)
 }
 
-// body is the description of the PR.
+// body is the description of the PR. It is errUnproven if the output of a
+// check cannot be read.
 func (e *Engine) body(ctx context.Context, j job.Job, p proof) (string, error) {
 	paths, err := p.repo.ChangedPaths(ctx, p.base)
 	if err != nil {
@@ -333,8 +334,9 @@ func (e *Engine) body(ctx context.Context, j job.Job, p proof) (string, error) {
 	}
 	tails := map[string]string{}
 	for _, o := range p.outcomes {
+		// The checks write it again.
 		if tails[o.Command], err = tail(o.OutputPath); err != nil {
-			return "", err
+			return "", fmt.Errorf("%w: the output of the check %q cannot be read: %v", errUnproven, o.Command, err)
 		}
 	}
 	return forge.Body(forge.Evidence{

@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/bob"
+	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
@@ -477,9 +479,65 @@ func TestRunChecksAgainWithoutProof(t *testing.T) {
 	f.during("builder", func() { t.Error("it was built again") })
 	r := run{Engine: f.engine, base: "main", busy: map[int]bool{}, unproven: map[int]bool{1: true}}
 	h = f.acquire(1)
-	if err := r.work(t.Context(), h); !errors.Is(err, errUnproven) || f.pushes() != nil {
+	if err := r.work(t.Context(), h); err != nil || f.pushes() != nil {
 		t.Errorf("err = %v", err)
 	}
+	if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Checking || !strings.Contains(j.StuckReason, "the reviewers have passed") {
+		t.Errorf("job = %+v", j)
+	}
+	contains(t, readFile(t, f.path(1, "stuck.md")), "the reviewers have passed")
+}
+
+// The checks write their output again.
+func TestRunChecksAgainWithoutCheckOutput(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.bobs(works, nil)
+	h := f.publishingJob()
+	h.Release()
+	removeCheckOutput(t, f.path(1, "rounds/1/checks/checks.json"))
+	f.run()
+	f.published(1)
+	contains(t, f.out.String(), "back to the checks")
+}
+
+// removeCheckOutput removes the output files of the checks whose results are
+// in path.
+func removeCheckOutput(t *testing.T, path string) {
+	t.Helper()
+	var outcomes []check.Outcome
+	if err := json.Unmarshal([]byte(readFile(t, path)), &outcomes); err != nil {
+		t.Fatal(err)
+	}
+	if len(outcomes) == 0 {
+		t.Fatal("no checks, so this test proves nothing")
+	}
+	for _, o := range outcomes {
+		if err := os.Remove(o.OutputPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A job that cannot be proven, even after its checks again, is stuck, and the
+// run goes on with the others.
+func TestUnprovenJobDoesNotBlock(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	// The checks of job 1 lose their output every time.
+	f.checks(`"case $PWD in */1/verify*) rm -f ../rounds/*/checks/*.log;; esac"`)
+	f.bobs(works, nil)
+	f.approved()
+	f.approved()
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Stuck || j.Next != job.Checking || !strings.Contains(j.StuckReason, ".log") {
+		t.Errorf("job = %+v\n%s", j, f.out)
+	}
+	if f.pushes() == nil || strings.Count(f.out.String(), "job 1: back to the checks") != 1 {
+		t.Errorf("pushes %v\n%s", f.pushes(), f.out)
+	}
+	f.published(2)
 }
 
 func TestDropRemovesUnfinishedCheckouts(t *testing.T) {

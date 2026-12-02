@@ -231,6 +231,7 @@ Where it goes on depends on why it got stuck:
 | what the reviewers read was changed meanwhile | the reviews |
 | the checked commit cannot be taken from the verify directory | the checks |
 | the local config changed while the checks ran | the checks, once you have looked at the local config |
+| the commit to publish could not be proven, even after its checks ran again | the checks |
 | the push or the PR failed | publishing, if the branch is unchanged, else the checks |
 
 Only the builder reads notes, so with a note a job goes back to the builder. If it

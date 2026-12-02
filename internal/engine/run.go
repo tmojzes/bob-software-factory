@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/bob"
@@ -45,7 +46,7 @@ type run struct {
 
 // Run works on all jobs that are approved or begun, the oldest first, until
 // there is none left that it can work on. A job that gets stuck does not stop
-// it. The error is ErrHalted if something else does, ctx's own if ctx is done,
+// it, nor does one that cannot be proven after its checks once more. The error is ErrHalted if something else does, ctx's own if ctx is done,
 // and job.ErrRunLocked if there is another run.
 func (e *Engine) Run(ctx context.Context) error {
 	release, err := e.Store.LockRun()
@@ -151,6 +152,10 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 		// Once, so that a proof that cannot be had does not cost any more.
 		r.unproven[j.ID] = true
 		err = r.recheck(h, err.Error())
+	case errors.Is(err, errUnproven):
+		// It is the job's alone, so the others go on.
+		what := strings.TrimPrefix(err.Error(), fmt.Sprintf("job %d: ", j.ID))
+		err = r.stick(h, "it went back to its checks in this run already, and still: "+what, job.Checking)
 	}
 	if err != nil {
 		return err
