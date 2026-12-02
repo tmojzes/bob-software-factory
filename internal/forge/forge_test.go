@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -216,8 +217,23 @@ func TestUpsertRejectsWhatItCannotSend(t *testing.T) {
 func TestGHFailureIsAnErrorWithItsMessage(t *testing.T) {
 	useGH(t, fakebin.GHRule{Match: "pr list", Responses: []fakebin.GHResponse{{Stderr: "HTTP 502 from git.example.com\n", Exit: 1}}})
 	_, err := GH{}.Upsert(context.Background(), testPR(t.TempDir()))
-	if err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+	if err == nil || !strings.Contains(err.Error(), "HTTP 502") || errors.Is(err, ErrLocal) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A description that cannot be written down is not GitHub's doing.
+func TestUpsertFailsLocally(t *testing.T) {
+	useGH(t, fakebin.GHRule{Match: "pr list", Responses: out("[]")})
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
+	if _, err := (GH{}).Upsert(context.Background(), testPR(dir)); !errors.Is(err, ErrLocal) {
+		t.Errorf("err = %v", err)
+	}
+	for _, c := range fakebin.GHCalls(t) {
+		if !slices.Equal(c.Args[:2], []string{"pr", "list"}) {
+			t.Errorf("gh %q", c.Args)
+		}
 	}
 }
 

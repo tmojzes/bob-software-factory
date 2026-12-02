@@ -32,6 +32,11 @@ var ErrClone = errors.New("the job's clone cannot be used")
 // ErrNoFile means the file does not exist on the base branch.
 var ErrNoFile = errors.New("no such file")
 
+// ErrLocal means that a push failed at what it does on this machine alone:
+// before origin is asked, or in cleaning up after. That is not because of the
+// commit or the branch, and origin has not refused anything.
+var ErrLocal = errors.New("the push failed on this machine")
+
 // gitTimeout bounds each git command, so that one waiting for a passphrase
 // or a credential fails.
 var gitTimeout = 2 * time.Minute
@@ -426,6 +431,7 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 // worktree: they see the job's files, and cannot see or change what the owner
 // is working on. The PID file records git push, with the hooks, while it runs.
 // After an error, RemoteHead tells whether the commit has arrived all the same.
+// What fails before git push, or in cleaning up after it, is ErrLocal.
 func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (err error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return err
@@ -435,19 +441,19 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 	}
 	from, err = filepath.Abs(from)
 	if err != nil {
-		return err
+		return local(err)
 	}
 	fetch := o.repo()
 	fetch.settings = anyCommit
 	if err := fetch.fetch(ctx, from, commit, jobRefs+branch); err != nil {
-		return err
+		return local(err)
 	}
 	push, err := o.network(ctx)
 	if err != nil {
-		return err
+		return local(err)
 	}
 	if push.hooks, err = o.relativeHooks(ctx); err != nil {
-		return err
+		return local(err)
 	}
 	push.dir = from + pushSuffix
 	push.isRoot = true
@@ -456,20 +462,28 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 
 	// A killed push may have left its worktree.
 	if err := o.removeWorktree(ctx, push.dir); err != nil {
-		return err
+		return local(err)
 	}
 	defer func() {
-		err = errors.Join(err, o.removeWorktree(context.WithoutCancel(ctx), push.dir))
+		err = errors.Join(err, local(o.removeWorktree(context.WithoutCancel(ctx), push.dir)))
 	}()
 	add := o.repo()
 	// A hook for checkouts may take longer than adding a worktree may.
 	add.hooks = os.DevNull
 	if _, err := add.output(ctx, "worktree", "add", "--quiet", "--detach", push.dir, commit); err != nil {
-		return err
+		return local(err)
 	}
 	_, err = push.output(ctx, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no",
 		"origin", commit+":refs/heads/"+branch)
 	return err
+}
+
+// local marks an error as ErrLocal, if there is one.
+func local(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrLocal, err)
 }
 
 // Has tells whether the owner's repo has a commit, given by its full hash.

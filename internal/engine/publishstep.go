@@ -302,8 +302,12 @@ func (e *Engine) arrived(ctx context.Context, h *job.Handle, commit string) erro
 }
 
 // notPublished ends a step in which a push or gh has failed. The job is stuck,
-// unless origin or the forge cannot be used at all.
+// unless it failed on this machine, or origin or the forge cannot be used at
+// all: that would hit other jobs too.
 func (e *Engine) notPublished(ctx context.Context, h *job.Handle, host string, err error) error {
+	if errors.Is(err, gitx.ErrLocal) || errors.Is(err, forge.ErrLocal) {
+		return halt(ctx, h, err)
+	}
 	if ctx.Err() == nil {
 		if down := e.Owner.Reachable(ctx); down != nil {
 			return halt(ctx, h, fmt.Errorf("%w (and origin cannot be reached: %v)", err, down))

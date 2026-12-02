@@ -236,6 +236,57 @@ func TestPublishFailure(t *testing.T) {
 	}
 }
 
+// What fails on this machine would fail for any job, so the run halts, and
+// the job is left as it was.
+func TestPublishFailsLocally(t *testing.T) {
+	for name, c := range map[string]struct {
+		damage func(t *testing.T, f *fixture) (repair func())
+		// pushed is whether the push arrived.
+		pushed bool
+	}{
+		"push worktree": {damage: func(t *testing.T, f *fixture) func() {
+			trees := filepath.Join(f.owner, ".git", "worktrees")
+			if err := os.MkdirAll(trees, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(trees, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			repair := func() { os.Chmod(trees, 0o700) }
+			t.Cleanup(repair)
+			return repair
+		}},
+		"PR description": {pushed: true, damage: func(t *testing.T, f *fixture) func() {
+			was := os.Getenv("TMPDIR")
+			t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+			return func() { os.Setenv("TMPDIR", was) }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.bobs(works, nil)
+			h := f.publishingJob()
+			f.forge()
+			repair := c.damage(t, f)
+			err := f.step(h)
+			if err == nil || isOwnFault(err) {
+				t.Errorf("err = %v", err)
+			}
+			j := f.job(1)
+			if j.Stage != job.Publishing || exists(f.path(1, "stuck.md")) || j.PRURL != "" {
+				t.Errorf("job = %+v", j)
+			}
+			if c.pushed != (j.PushedHead == j.CheckedHead) || c.pushed == (j.PushingHead == j.CheckedHead) || c.pushed != (len(f.pushes()) == 1) {
+				t.Errorf("pushed %v, job = %+v", f.pushes(), j)
+			}
+			repair()
+			f.forge()
+			f.steps(h, job.PROpen)
+			f.published(1)
+		})
+	}
+}
+
 func TestPublishCancelled(t *testing.T) {
 	f := newFixture(t)
 	f.forge()

@@ -256,8 +256,9 @@ When the credit itself runs out, Bob fails and the run halts.
 
 If Bob fails, a step is tried once more. What is not a job's fault halts the whole
 run and leaves every job as it was: no key or credit, no network, a `gh` login
-that has expired. The run also halts when two jobs in a row got stuck because Bob
-failed, since that may not be because of them.
+that has expired, a push or PR that fails on this machine and not at `origin` or
+GitHub, as on a full disk. The run also halts when two jobs in a row got stuck
+because Bob failed, since that may not be because of them.
 
 | Exit code | Meaning |
 |---|---|

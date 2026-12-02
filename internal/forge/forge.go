@@ -45,6 +45,11 @@ type PR struct {
 	Title, Body  string
 }
 
+// ErrLocal means that a call failed at what it does on this machine alone,
+// such as writing the description to a file for gh. GitHub has not refused
+// anything.
+var ErrLocal = errors.New("failed on this machine")
+
 // GH uses the gh CLI.
 type GH struct{}
 
@@ -80,7 +85,8 @@ func gh(ctx context.Context, dir, host string, args ...string) (string, error) {
 }
 
 // Upsert opens a PR for p.Branch, or, if one is already open for that branch
-// against p.Base, updates its title and description. It returns the URL.
+// against p.Base, updates its title and description. It returns the URL. What
+// fails on this machine, and not at GitHub, is ErrLocal.
 func (GH) Upsert(ctx context.Context, p PR) (string, error) {
 	if !validHost.MatchString(p.Host) {
 		return "", fmt.Errorf("not a forge host: %q", p.Host)
@@ -269,21 +275,22 @@ func lastLine(s string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// writeTemp puts text in a new file that only the owner can read.
+// writeTemp puts text in a new file that only the owner can read. An error is
+// ErrLocal.
 func writeTemp(text string) (string, error) {
 	f, err := os.CreateTemp("", "factory-pr-*.md")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrLocal, err)
 	}
 	if err := f.Chmod(0o600); err != nil {
 		f.Close()
 		os.Remove(f.Name())
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrLocal, err)
 	}
 	_, err = f.WriteString(text)
 	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(f.Name())
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrLocal, err)
 	}
 	return f.Name(), nil
 }

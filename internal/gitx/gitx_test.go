@@ -908,7 +908,7 @@ func TestPushNeverForces(t *testing.T) {
 	remote := git(t, f.origin, "rev-parse", job)
 	wantRefused := func(what string) {
 		t.Helper()
-		if err := f.push(c); err == nil || !strings.Contains(err.Error(), "git push") {
+		if err := f.push(c); err == nil || !strings.Contains(err.Error(), "git push") || errors.Is(err, ErrLocal) {
 			t.Errorf("%s: %v", what, err)
 		}
 		if got := git(t, f.origin, "rev-parse", job); got != remote {
@@ -1027,7 +1027,7 @@ func TestFailedPushLeavesNothing(t *testing.T) {
 	}
 	t.Run("rejected", func(t *testing.T) {
 		f, c, wantUnchanged := setup(t, "echo not today >&2; exit 1\n")
-		if err := f.push(c); err == nil || !strings.Contains(err.Error(), "not today") {
+		if err := f.push(c); err == nil || !strings.Contains(err.Error(), "not today") || errors.Is(err, ErrLocal) {
 			t.Errorf("got %v", err)
 		}
 		wantUnchanged()
@@ -1060,6 +1060,40 @@ func TestFailedPushLeavesNothing(t *testing.T) {
 		}
 		wantUnchanged()
 	})
+}
+
+// What fails before origin is asked is not the job's doing.
+func TestPushFailsLocally(t *testing.T) {
+	for name, damage := range map[string]func(t *testing.T, f *fixture, c *Clone){
+		"worktree": func(t *testing.T, f *fixture, c *Clone) {
+			// Nothing can be made beside the clone.
+			parent := filepath.Dir(c.Dir)
+			if err := os.Chmod(parent, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(parent, 0o700) })
+		},
+		"fetch": func(t *testing.T, f *fixture, c *Clone) {
+			// As a git that was killed leaves it.
+			writeFile(t, filepath.Join(f.owner.Dir, ".git", "refs", "factory", "jobs", job+".lock"), "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			c, err := f.owner.Clone(t.Context(), filepath.Join(f.root, "job", "clone"), "main", job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			commit(t, c.Dir, "a.txt", "a\n")
+			damage(t, f, c)
+			if err := f.push(c); !errors.Is(err, ErrLocal) {
+				t.Errorf("got %v", err)
+			}
+			if refs := git(t, f.origin, "for-each-ref", "refs/heads/factory"); refs != "" {
+				t.Errorf("origin has %s", refs)
+			}
+		})
+	}
 }
 
 func TestPushUsesItsOwnTimeout(t *testing.T) {
