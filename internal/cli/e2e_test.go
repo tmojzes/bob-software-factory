@@ -135,17 +135,18 @@ func mkfifo(t *testing.T, path string) {
 func TestEndToEnd(t *testing.T) {
 	t.Run("to a PR", func(t *testing.T) {
 		p := newProgram(t)
-		// Neither a check nor a hook may see the key, and Bob must.
+		t.Setenv("BOB_SESSION", "1")
+		// Neither a check nor a hook may see the key or the session marker, and Bob must see the key.
 		p.upstream(map[string]string{".factory.yml": `language: go
 base: main
-checks: ['test -z "${BOB_API_KEY+x}"', test -f work.txt]
+checks: ['test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}"', test -f work.txt]
 `})
 		hook := filepath.Join(p.owner, ".git", "hooks", "pre-push")
-		writeFile(t, hook, "#!/bin/sh\necho hook >> '"+filepath.Join(p.state, "hook")+"'\ntest -z \"${BOB_API_KEY+x}\"\n")
+		writeFile(t, hook, "#!/bin/sh\necho hook >> '"+filepath.Join(p.state, "hook")+"'\ntest -z \"${BOB_API_KEY+x}\"\ntest -z \"${BOB_SESSION+x}\"\n")
 		if err := os.Chmod(hook, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		p.bobs(fakebin.Response{Sh: `test -n "$BOB_API_KEY" && ` + work, Final: "Done. The key is " + testKey, Cost: 0.5})
+		p.bobs(fakebin.Response{Sh: `test -n "$BOB_API_KEY" && test -z "${BOB_SESSION+x}" && ` + work, Final: "Done. The key is " + testKey, Cost: 0.5})
 		p.forge("OPEN")
 
 		p.must(0, "add", "retry downloads")
