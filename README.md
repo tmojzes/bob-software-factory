@@ -121,7 +121,7 @@ factory/
 
 ## The `factory` Program
 
-A separate command-line program for Go and JavaScript (Node) repos. Ordinary code, not an agent, decides what happens next: Bob writes the spec, you approve it, Bob builds it, the repo's own checks and reviewers pass it, and a pull request is opened. For a repo that will not take its config file, you can keep the config outside the repo with `factory init --local`. See [`docs/factory.md`](./docs/factory.md).
+A separate command-line program for Go and JavaScript (Node) repos. Ordinary code, not an agent, decides what happens next: Bob writes the spec, you approve it, Bob builds it, the repo's own checks and reviewers pass it, and a pull request is opened. For a repo that will not take its config file, you can keep the config outside the repo with `factory init --local`. The factory can also be driven from inside a Bob session: `factory skill` installs the skill for it. See [`docs/factory.md`](./docs/factory.md), section [Inside Bob](./docs/factory.md#inside-bob).
 
 ---
 

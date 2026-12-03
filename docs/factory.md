@@ -38,8 +38,8 @@ runs, such as the tests and scripts that the builder runs. The factory's own
 checks, git hooks, git and `gh` do not get it, and the factory does not store or
 print it.
 
-Run `factory` from a normal shell, not inside Bob: Bob refuses to start inside
-another Bob session.
+You can also drive the factory from inside a Bob session; see
+[Inside Bob](#inside-bob).
 
 ## The daily loop
 
@@ -58,6 +58,7 @@ will do.
     factory status               list the jobs, and see which ones need you
     factory rework <id> ["note"] send a stuck job or an open PR for another pass
     factory drop <id>            give up on a job
+    factory skill                install the skill that drives all this in Bob
 
 A usual day:
 
@@ -362,6 +363,31 @@ works, the factory does not notice, and the job is checked and reviewed with
 what it wrote. Any other change, also after the checks or by the Bob of another
 job, is taken as yours: the job goes back to its checks, and is checked and
 reviewed with it.
+
+## Inside Bob
+
+`factory skill` installs a skill that lets a Bob session drive the daily loop
+for you. The session runs the commands, shows you the specs, and waits for your
+explicit approval before it builds anything. It does not approve anything on
+its own.
+
+`factory skill` writes `~/.bob/skills/factory/SKILL.md`. It never overwrites
+what is there: to update, remove the directory and run `factory skill` again.
+Bob loads the skill in its next task, not the one running when you install it.
+
+`spec` and `run` need `BOB_API_KEY`, and that means in Bob's environment. A key
+that Bob stores for you with `/login` stays in Bob's settings and never reaches
+the commands a session runs. Start Bob with the key exported:
+
+    read -rs BOB_API_KEY && export BOB_API_KEY && bob
+
+A repo that has its own `.bob/skills/factory/` shadows the global skill there:
+Bob loads that one instead, whatever it says. It is in the repo, so you see
+what it changes in a diff.
+
+The skill starts the long commands — `run`, `spec`, `init` — in the command
+tool's background mode. The session watches them on their events and when you
+ask, not on a poll loop.
 
 ## Stuck and rework
 

@@ -121,3 +121,13 @@ From Bob's code, not provoked. These are the descriptions Bob raises (all transl
 - Network: `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `EAI_AGAIN`, `ETIMEDOUT`.
 
 Where Bob prints the rejected-key and no-credit messages in headless mode (stderr or an `error` event) was not observed, so match them in both.
+
+## What Bob 2.1.0 does about nesting and skills
+
+The five facts the factory-inside-Bob feature relies on:
+
+1. Observed — `bob run` refuses to start when `BOB_SESSION` is in the environment, whatever its value, and starts without it. `BOB_SESSION=x env -u BOB_SESSION bob run …` passes the guard and fails on the missing key instead.
+2. From code — `--allow-nested` is dead in 2.1.0. It is registered only behind a hardcoded-off dev gate, reachable by no flag, setting or env var.
+3. From code — Bob itself deletes `BOB_SESSION` when it re-spawns itself nested, and sets `BOB_SUPERVISED`, which only gates the interactive supervision a headless run never reaches. A headless `bob run` sets `BOB_SESSION` again for the commands it runs, so the strip must happen at every spawn.
+4. From code — skills load from `~/.bob/skills/<name>/SKILL.md` in every workspace regardless of trust, interactive and headless. The directory name is the skill name (kebab-case, at most 64 characters) and the frontmatter name is ignored. A workspace skill shadows a global one of the same name. The `description` is the trigger and is truncated at 1024 characters in the listing. An installed skill appears in the next task.
+5. From code — a key stored by `/login` stays in Bob's settings store and never reaches the environment of commands a session runs, while a key exported when Bob starts does.
