@@ -34,21 +34,21 @@ func outcomes(commands ...string) []check.Outcome {
 
 func TestBodyOrder(t *testing.T) {
 	body := Body(Evidence{
+		Goal:          "Make downloads retry.",
 		SpecMD:        "# The spec\nDo the thing.",
 		ProtectedDiff: "diff --git a/.github/ci.yml b/.github/ci.yml\n+x",
 		Unproven:      []string{"retries are not tested", "timeouts are not tested"},
 		Checks:        []check.Outcome{{Command: "go test ./...", Duration: 2300 * time.Millisecond}, {Command: "go vet ./...", ExitCode: 1}, {Command: "sleep 99", ExitCode: -1, TimedOut: true}},
+		CheckTails:    map[string]string{"go vet ./...": "vet output"},
 		Verdicts:      map[string]string{"security": "REJECT: leaks\nmore", "correctness": "APPROVE: fine"},
-		Rounds:        3,
-		Cost:          1.25,
 	})
 	order := []string{
-		"## Protected files changed", "+x",
+		"Make downloads retry.",
 		"## Unproven behaviour", "- retries are not tested", "- timeouts are not tested",
-		"## Spec", "Do the thing.",
-		"## Checks", "| Command | Result | Time |", "go test ./...", "go vet ./...", "sleep 99",
-		"## Review verdicts", "correctness", "APPROVE: fine", "security", "REJECT: leaks",
-		"## Rounds and cost", "Rounds: 3", "Cost: $1.25",
+		"## Protected files changed", "+x",
+		"1 of 3 checks passed:", "`go vet ./...`: fail (exit 1)", "`sleep 99`: timed out",
+		"Reviews: correctness: APPROVE: fine", "security: REJECT: leaks",
+		"<summary>The full spec</summary>", "Do the thing.",
 	}
 	last := -1
 	for _, want := range order {
@@ -61,20 +61,19 @@ func TestBodyOrder(t *testing.T) {
 		}
 		last = i
 	}
-	for _, want := range []string{"| pass | 2.3s |", "| fail (exit 1) |", "| timed out |"} {
+	for _, want := range []string{"<summary>Output of go vet ./...</summary>", "```\nvet output\n```\n"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("table lacks %q:\n%s", want, body)
+			t.Errorf("checks lack %q:\n%s", want, body)
 		}
 	}
 }
 
 func TestBodyLeavesOutWhatIsNotThere(t *testing.T) {
-	body := Body(Evidence{Checks: outcomes("make"), Verdicts: map[string]string{"a": "APPROVE"}, Rounds: 1})
-	if strings.Contains(body, "Protected files") || strings.Contains(body, "## Spec") {
-		t.Errorf("body has sections without content:\n%s", body)
-	}
-	if !strings.Contains(body, "## Unproven behaviour") || !strings.Contains(body, "None reported.") {
-		t.Errorf("the unproven section must always be there:\n%s", body)
+	body := Body(Evidence{Goal: "Do the thing."})
+	for _, want := range []string{"## Unproven behaviour", "Protected files", "checks passed", "Reviews:", "The full spec"} {
+		if strings.Contains(body, want) {
+			t.Errorf("body has %q without content:\n%s", want, body)
+		}
 	}
 }
 
@@ -91,11 +90,11 @@ func TestBodyShowsVerdictsInNameOrderVerdictLineFirst(t *testing.T) {
 		"alpha": "REJECT: a\nbecause a",
 		"mid":   "APPROVE: m",
 	}})
-	a, m, z := strings.Index(body, "### alpha"), strings.Index(body, "### mid"), strings.Index(body, "### zeta")
+	a, m, z := strings.Index(body, "alpha: "), strings.Index(body, "mid: "), strings.Index(body, "zeta: ")
 	if a < 0 || a > m || m > z {
 		t.Fatalf("order alpha %d, mid %d, zeta %d:\n%s", a, m, z, body)
 	}
-	if !strings.Contains(body, "### zeta\n\nAPPROVE: z\n\n```\nbecause z\n```\n") {
+	if !strings.Contains(body, "<summary>zeta</summary>\n\nAPPROVE: z\n\n```\nbecause z\n```\n") {
 		t.Errorf("the verdict line is not first:\n%s", body)
 	}
 }
@@ -157,7 +156,7 @@ var (
 	ownHTML    = strings.NewReplacer("<details>", "", "</details>", "", "</summary>", "")
 	summary    = regexp.MustCompile(`<summary>[^<\n]*`)
 	atxHeading = regexp.MustCompile(`^ {0,3}#{1,6}( |$)`)
-	ownLine    = regexp.MustCompile(`^## (Protected files changed|Unproven behaviour|Spec|Checks|Review verdicts|Rounds and cost)$|^### reviewer-[a-z-]+$`)
+	ownLine    = regexp.MustCompile(`^## (Protected files changed|Unproven behaviour)$`)
 )
 
 // inert fails the test if, outside the fenced blocks given (exactly as the
@@ -197,10 +196,9 @@ func TestBodyKeepsBobsTextInert(t *testing.T) {
 			body := Body(Evidence{
 				Checks:   outcomes("make"),
 				Verdicts: map[string]string{"reviewer-a": h.message, "reviewer-b": "APPROVE: fine"},
-				Rounds:   2,
 			})
 			inert(t, body, h.fenced)
-			for _, want := range []string{"\n### reviewer-a\n", "\n### reviewer-b\n\nAPPROVE: fine\n", "\n## Rounds and cost\n\n- Rounds: 2\n"} {
+			for _, want := range []string{"Reviews: ", "<summary>reviewer-a</summary>", "<summary>reviewer-b</summary>\n\nAPPROVE: fine\n"} {
 				if !strings.Contains(body, want) {
 					t.Errorf("body lacks %q:\n%s", want, body)
 				}
@@ -214,7 +212,7 @@ func TestBodyKeepsBobsTextInert(t *testing.T) {
 
 func TestBodyShowsTheVerdictLineOutsideTheFenceEscaped(t *testing.T) {
 	body := Body(Evidence{Verdicts: map[string]string{"reviewer-a": "- REJECT: <b>@alice</b> & #5\nwhy"}})
-	want := "### reviewer-a\n\n\\- REJECT: &lt;b>@\u200balice&lt;/b> &amp; #\u200b5\n\n```\nwhy\n```\n"
+	want := "<summary>reviewer-a</summary>\n\n\\- REJECT: &lt;b>@\u200balice&lt;/b> &amp; #\u200b5\n\n```\nwhy\n```\n"
 	if !strings.Contains(body, want) {
 		t.Errorf("body lacks %q:\n%s", want, body)
 	}
@@ -232,7 +230,7 @@ func TestBodyKeepsUnprovenItemsInertAndVisible(t *testing.T) {
 	inert(t, body)
 	var bullets []string
 	for line := range strings.SplitSeq(body, "\n") {
-		if strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "- Rounds") && !strings.HasPrefix(line, "- Cost") {
+		if strings.HasPrefix(line, "- ") {
 			bullets = append(bullets, line)
 		}
 	}
@@ -261,12 +259,13 @@ func TestBodyKeepsReviewerNamesAndCommandsInertInHeadingsAndSummaries(t *testing
 	if !strings.Contains(body, summaryLine) {
 		t.Errorf("summary is not escaped:\n%s", body)
 	}
-	if !strings.Contains(body, "### \\``` @\u200bevil &lt;i>\n") {
-		t.Errorf("heading is not escaped:\n%s", body)
+	const nameSummary = "<summary>\\``` @\u200bevil &lt;i></summary>"
+	if !strings.Contains(body, nameSummary) {
+		t.Errorf("the reviewer's summary is not escaped:\n%s", body)
 	}
-	// The command is code in its table cell, and the output is fenced.
-	rest := strings.NewReplacer("| `make <b>@\u200bx #\u200b1` |", "", "```\nout\n```\n", "", summaryLine, "").Replace(body)
-	rest = strings.Replace(rest, "### \\``` @\u200bevil &lt;i>", "### reviewer-x", 1)
+	// The command is code in the checks line, and the output is fenced.
+	rest := strings.NewReplacer(summaryLine, "", "```\nout\n```\n", "").Replace(body)
+	rest = strings.Replace(rest, nameSummary, "<summary>reviewer-x", 1)
 	inert(t, rest)
 }
 
@@ -281,25 +280,56 @@ func TestBodyShowsEachTailOnce(t *testing.T) {
 }
 
 func TestBodyEscapesCommandsInTheTable(t *testing.T) {
-	body := Body(Evidence{Checks: outcomes("echo a | wc -l\nmake `x`")})
+	cs := []check.Outcome{{Command: "echo a | wc -l\nmake `x`", ExitCode: 1}}
+	body := Body(Evidence{Checks: cs})
 	if !strings.Contains(body, "``echo a \\| wc -l make `x```") && !strings.Contains(body, "`` echo a \\| wc -l make `x` ``") {
-		t.Errorf("command is not safe in a table cell:\n%s", body)
+		t.Errorf("command is not safe in the checks line:\n%s", body)
 	}
-	if n := strings.Count(body, "\n|"); n != 3 {
-		t.Errorf("table has %d rows (header, rule, one check):\n%s", n, body)
+	if !strings.Contains(body, ": fail (exit 1)") {
+		t.Errorf("the failing check is not named:\n%s", body)
+	}
+}
+
+func TestBodyLeadsWithTheGoal(t *testing.T) {
+	body := Body(Evidence{Goal: "Retries failed downloads, with backoff.", Checks: outcomes("make")})
+	if !strings.HasPrefix(body, "Retries failed downloads, with backoff.\n") {
+		t.Errorf("body:\n%s", body)
+	}
+	bare := Body(Evidence{Checks: outcomes("make")})
+	if bare == "" || strings.HasPrefix(bare, "\n") || strings.Contains(bare, "\n\n\n") {
+		t.Errorf("an empty goal leaves a hole:\n%q", bare)
+	}
+}
+
+func TestBodyNamesChecksThatDidNotPass(t *testing.T) {
+	cs := []check.Outcome{{Command: "make build", ExitCode: 2}, {Command: "make test"}}
+	body := Body(Evidence{Checks: cs, CheckTails: map[string]string{"make build": "boom"}})
+	for _, want := range []string{"1 of 2 checks passed:", "`make build`: fail (exit 2)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "All 2 checks passed.") {
+		t.Errorf("body:\n%s", body)
+	}
+}
+
+func TestBodyKeepsTheGoalInert(t *testing.T) {
+	body := Body(Evidence{Goal: "- **bold** @alice #5 [link](https://x)", Checks: outcomes("make")})
+	if strings.Contains(body, "**bold**") || strings.Contains(body, "](https") || !strings.Contains(body, "@") {
+		t.Errorf("body:\n%s", body)
 	}
 }
 
 func evidenceOf(tails, diff, spec int) Evidence {
 	e := Evidence{
+		Goal:          "Keep the goal in view.",
 		ProtectedDiff: strings.Repeat("+diff line\n", diff/11),
 		SpecMD:        strings.Repeat("spec line\n", spec/10),
 		Checks:        outcomes("check one", "check two", "check three"),
 		CheckTails:    map[string]string{},
 		Verdicts:      map[string]string{"alpha": "APPROVE: ok\nreasons", "beta": "REJECT: no\nreasons"},
 		Unproven:      []string{"unproven one", "unproven two"},
-		Rounds:        4,
-		Cost:          2.5,
 	}
 	for _, c := range e.Checks {
 		e.CheckTails[c.Command] = strings.Repeat("output line\n", tails/12/3)
@@ -310,8 +340,8 @@ func evidenceOf(tails, diff, spec int) Evidence {
 func mustKeep(t *testing.T, body string) {
 	t.Helper()
 	for _, want := range []string{
-		"check one", "check two", "check three", "APPROVE: ok", "REJECT: no", "reasons",
-		"unproven one", "unproven two", "Rounds: 4", "Cost: $2.50",
+		"Keep the goal in view.", "All 3 checks passed.",
+		"APPROVE: ok", "REJECT: no", "reasons", "unproven one", "unproven two",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lost %q", want)
@@ -324,8 +354,11 @@ func TestBodyLimit(t *testing.T) {
 	body := Body(e)
 	fits(t, body)
 	mustKeep(t, body)
-	if !strings.Contains(body, "cut") || !strings.Contains(body, "job folder") {
+	if !strings.Contains(body, "cut") || !strings.Contains(body, "omitted") {
 		t.Errorf("no note that text was cut:\n%.2000s", body)
+	}
+	if !strings.Contains(body, "Output of check one") {
+		t.Errorf("the checks' output blocks are gone:\n%.2000s", body)
 	}
 }
 
@@ -404,22 +437,22 @@ func TestBodyCountsUTF16(t *testing.T) {
 }
 
 func TestBodyReducesVerdictsToTheirFirstLineWhenNothingElseCanGo(t *testing.T) {
-	e := Evidence{Checks: outcomes("make"), Verdicts: map[string]string{}, Rounds: 2, Cost: 1}
+	e := Evidence{Checks: outcomes("make"), Verdicts: map[string]string{}}
 	for i := range 30 {
 		e.Verdicts[fmt.Sprintf("reviewer-%02d", i)] = fmt.Sprintf("APPROVE: number %d\n%s", i, strings.Repeat("a long explanation\n", 300))
 	}
 	body := Body(e)
 	fits(t, body)
 	for i := range 30 {
-		if !strings.Contains(body, fmt.Sprintf("### reviewer-%02d\n\nAPPROVE: number %d\n", i, i)) {
+		if !strings.Contains(body, fmt.Sprintf("<summary>reviewer-%02d</summary>\n\nAPPROVE: number %d\n", i, i)) {
 			t.Errorf("verdict %d is gone", i)
 		}
 	}
 	if strings.Contains(body, "a long explanation") {
 		t.Error("verdicts were not reduced")
 	}
-	if !strings.Contains(body, "Rounds: 2") || !strings.Contains(body, "Cost: $1.00") {
-		t.Error("rounds and cost were cut")
+	if !strings.Contains(body, "All 1 checks passed.") {
+		t.Error("the checks line was cut")
 	}
 }
 

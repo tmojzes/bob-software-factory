@@ -55,8 +55,11 @@ func TestPublish(t *testing.T) {
 		}
 	}
 	text := body(t)
-	contains(t, text, "Protected files changed", "+version: 3", "- what the cloud does", "# T", "| pass |", "from the check", "VERDICT: PASS",
-		"### concurrency", "### security", "### spec", "Rounds: 1", "Cost: $0.50")
+	contains(t, text, "Protected files changed", "+version: 3", "- what the cloud does", "# T", "All 1 checks passed.", "from the check", "VERDICT: PASS",
+		"Reviews: ", "<summary>concurrency</summary>", "<summary>security</summary>", "<summary>spec</summary>", "<summary>The full spec</summary>")
+	if strings.Contains(text, "Rounds:") || strings.Contains(text, "Cost:") {
+		t.Error("the body still tells rounds and cost")
+	}
 	if strings.Contains(text, "+work") {
 		t.Error("the diff of other files is there")
 	}
