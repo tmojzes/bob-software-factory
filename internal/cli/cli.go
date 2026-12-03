@@ -62,6 +62,7 @@ type command struct {
 
 var commands = []command{
 	{name: "init", args: "[--local] [--language L]", help: "write a starter .factory.yml (or with --local one outside the repo); L is go or javascript", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true},
+	{name: "skill", help: "install the Bob skill that drives the factory", run: (*app).skill, stopped: "stopped: no SKILL.md was written"},
 	{name: "add", args: `"<feature>"`, help: "queue a feature", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added"},
 	{name: "spec", help: "write specs for every queued job", run: (*app).spec},
 	{name: "show", args: "<id>", help: "print the job's files, spec first", takes: [2]int{1, 1}, run: (*app).show},

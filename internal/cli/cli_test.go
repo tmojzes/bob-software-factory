@@ -150,6 +150,7 @@ func TestWrongArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{}, {"unknown"}, {"-x"}, {""},
 		{"init", "x"}, {"init", "-x"}, {"init", "--bogus"}, {"init", "--local", "extra"},
+		{"skill", "x"},
 		{"add"}, {"add", ""}, {"add", " \n"}, {"add", "two", "words"}, {"add", "-x"},
 		{"spec", "1"}, {"run", "1"}, {"status", "1"}, {"run", "-v"},
 		{"show"}, {"show", "0"}, {"show", "-1"}, {"show", "x"}, {"show", "01"}, {"show", "+1"}, {"show", "1", "2"},
@@ -179,7 +180,7 @@ func TestHelp(t *testing.T) {
 		if r.code != 0 || r.stderr != "" {
 			t.Errorf("factory %q: %v", args, r)
 		}
-		for _, command := range []string{"init", `add "<feature>"`, "spec", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", `rework <id> ["note"]`, "status", "drop <id>"} {
+		for _, command := range []string{"init", "skill", `add "<feature>"`, "spec", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", `rework <id> ["note"]`, "status", "drop <id>"} {
 			contains(t, r.stdout, "factory "+command)
 		}
 	}
