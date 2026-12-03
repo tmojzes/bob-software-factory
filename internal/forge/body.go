@@ -17,7 +17,8 @@ import (
 // runes, so the limit is applied to both: size is the larger of the two.
 const maxBody = 65_000
 
-// maxCommand is how much of a check's command the table shows.
+// maxCommand is how much of a check's command the body shows
+// (the non-passing check lines and the details summaries).
 const maxCommand = 300
 
 // Evidence is what the owner reads to decide on a PR. Everything in it is
@@ -215,7 +216,7 @@ func (l *layout) largestFit(shown *int, max int) int {
 }
 
 func hardCut(s string) string {
-	const note = "\n\n_The rest was cut to fit the limit. The full text is in the job folder._\n"
+	const note = "\n\n_The rest was cut to fit the limit._\n"
 	r := []rune(s)
 	for len(r) > 0 && size(string(r))+size(note) > maxBody {
 		r = r[:len(r)-max(1, (size(string(r))+size(note)-maxBody)/2)]
@@ -384,7 +385,7 @@ func longestRun(s string, ch rune) int {
 	return longest
 }
 
-// cell shows a command as code inside a table cell.
+// cell shows a command as code.
 func cell(command string) string {
 	command = strings.ReplaceAll(defuse(clip(oneLine(command), maxCommand)), "|", `\|`)
 	ticks := strings.Repeat("`", longestRun(command, '`')+1)

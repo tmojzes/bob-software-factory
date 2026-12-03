@@ -68,6 +68,20 @@ func TestBodyOrder(t *testing.T) {
 	}
 }
 
+func TestBodyMentionsNoJobFolder(t *testing.T) {
+	body := Body(Evidence{
+		Goal:       "Make downloads retry.",
+		SpecMD:     "# The spec\nDo the thing.",
+		Unproven:   []string{"retries are not tested"},
+		Checks:     []check.Outcome{{Command: "go test ./...", Duration: 2300 * time.Millisecond}, {Command: "go vet ./...", ExitCode: 1}},
+		CheckTails: map[string]string{"go vet ./...": strings.Repeat("vet output line\n", 5000)},
+		Verdicts:   map[string]string{"security": "REJECT: leaks\nmore"},
+	})
+	if strings.Contains(body, "job folder") {
+		t.Errorf("body mentions the job folder, which the PR reader cannot see:\n%s", body)
+	}
+}
+
 func TestBodyLeavesOutWhatIsNotThere(t *testing.T) {
 	body := Body(Evidence{Goal: "Do the thing."})
 	for _, want := range []string{"## Unproven behaviour", "Protected files", "checks passed", "Reviews:", "The full spec"} {
