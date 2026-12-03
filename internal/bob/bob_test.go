@@ -604,6 +604,15 @@ func TestBobGetsTheKey(t *testing.T) {
 	}
 }
 
+func TestBobGetsNoSessionMarker(t *testing.T) {
+	t.Setenv("BOB_API_KEY", "sk-test-0123456789")
+	t.Setenv("BOB_SESSION", "1")
+	setup(t, everything(fakebin.Response{Sh: `test -n "$BOB_API_KEY" && test -z "${BOB_SESSION+x}"`}))
+	if _, err := (Runner{}).Run(context.Background(), request(t)); err != nil {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestShortKeyIsLeftAlone(t *testing.T) {
 	t.Setenv("BOB_API_KEY", "abc1234") // 7 characters: too short to tell from other text
 	setup(t, everything(fakebin.Response{Stderr: "abc1234\n", Exit: 1, NoResult: true}))

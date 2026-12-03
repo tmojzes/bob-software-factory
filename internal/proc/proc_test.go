@@ -476,6 +476,23 @@ func TestKillStale(t *testing.T) {
 	})
 }
 
+// A Bob session marks everything it runs, and bob refuses to start under
+// the marker, so no spawned command may see it — not even an empty value.
+func TestRunStripsTheSessionMarker(t *testing.T) {
+	for _, value := range []string{"1", ""} {
+		t.Run("BOB_SESSION="+value, func(t *testing.T) {
+			t.Setenv("BOB_SESSION", value)
+			res, err := Run(t.Context(), Cmd{Args: shell(`printf %s "${BOB_SESSION-unset}"`), Timeout: limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Stdout != "unset" {
+				t.Errorf("the command sees %q", res.Stdout)
+			}
+		})
+	}
+}
+
 // Only Bob may see the key. Checks, hooks, git and gh get the rest.
 func TestRunKeepsTheKey(t *testing.T) {
 	t.Setenv("BOB_API_KEY", "from the environment")

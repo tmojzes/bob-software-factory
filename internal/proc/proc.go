@@ -32,11 +32,17 @@ const pollInterval = 10 * time.Millisecond
 // not inherit it: only one whose Env has it gets it.
 const KeyVariable = "BOB_API_KEY"
 
+// sessionVariable is the marker a Bob session puts on everything it runs, and
+// bob refuses to start under it, so it is stripped like the key: the factory
+// must work when a Bob session runs it.
+const sessionVariable = "BOB_SESSION"
+
 // Cmd is a command to run.
 type Cmd struct {
 	Dir  string
 	Args []string
-	// Env is added to the inherited environment, which is without KeyVariable.
+	// Env is added to the inherited environment, which is without KeyVariable
+	// and the session marker.
 	Env   []string
 	Stdin io.Reader
 	// Stdout also receives standard output as it is produced.
@@ -69,7 +75,9 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 
 	cmd := exec.Command(c.Args[0], c.Args[1:]...)
 	cmd.Dir = c.Dir
-	inherited := slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, KeyVariable+"=") })
+	inherited := slices.DeleteFunc(cmd.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, KeyVariable+"=") || strings.HasPrefix(v, sessionVariable+"=")
+	})
 	cmd.Env = append(inherited, c.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
