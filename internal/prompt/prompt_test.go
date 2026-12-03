@@ -212,6 +212,14 @@ func TestBuilderRules(t *testing.T) {
 	}
 }
 
+func TestBuilderStaysOffFactoryCommands(t *testing.T) {
+	for _, p := range []string{Build("spec", nil), Rebuild("spec", "", nil, false, nil)} {
+		if !strings.Contains(p, "Do not run any factory command") {
+			t.Errorf("the rule is missing:\n%.200s", p)
+		}
+	}
+}
+
 // The prompts say what each form of a protected entry stands for.
 func TestProtectedPathsExplainAnyDepth(t *testing.T) {
 	for name, p := range map[string]string{
