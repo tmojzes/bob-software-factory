@@ -260,4 +260,16 @@ func TestDefaultUserAgent(t *testing.T) {
 			t.Errorf("User-Agent %q, want the pinned fallback", got)
 		}
 	})
+	t.Run("without the key or session marker", func(t *testing.T) {
+		// A bob that says "leaked" instead of its version if either variable
+		// reached it.
+		const script = `if [ -n "${BOB_API_KEY+x}" ] || [ -n "${BOB_SESSION+x}" ]; then echo leaked; else echo 4.5.6; fi` + "\n"
+		t.Setenv("PATH", writeBob(t, script))
+		t.Setenv("BOB_API_KEY", "not-for-the-probe")
+		t.Setenv("BOB_SESSION", "not-for-the-probe")
+		resetUserAgent(t)
+		if got := DefaultUserAgent(); got != "bob-shell/4.5.6" {
+			t.Errorf("User-Agent %q: the probe inherited the key or the session marker", got)
+		}
+	})
 }

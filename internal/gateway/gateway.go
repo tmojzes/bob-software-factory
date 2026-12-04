@@ -5,13 +5,17 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Profile is how one gateway differs from another. The differences are data:
@@ -85,10 +89,28 @@ func DefaultUserAgent() string {
 	return defaultUserAgent()
 }
 
+// The environment variables a child must not inherit: the key, and the marker
+// of the Bob session the factory may be running under (bob refuses to start
+// with it). internal/proc strips both from the commands it runs; this package
+// runs one of its own, and stdlib is all it may use, so it strips them here.
+const (
+	keyVariable     = "BOB_API_KEY"
+	sessionVariable = "BOB_SESSION"
+)
+
+// probeTimeout bounds the version probe, so a wedged bob cannot hold up the
+// first request.
+const probeTimeout = 5 * time.Second
+
 // probeUserAgent reads the version from `bob --version`, whose first line is
-// the version and whose later lines are not.
+// the version and whose later lines are not. The child gets neither the key
+// nor the session marker.
 func probeUserAgent() string {
-	out, err := exec.Command("bob", "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bob", "--version")
+	cmd.Env = envWithout(os.Environ(), keyVariable, sessionVariable)
+	out, err := cmd.Output()
 	if err != nil {
 		return pinnedUserAgent
 	}
@@ -98,6 +120,18 @@ func probeUserAgent() string {
 		return pinnedUserAgent
 	}
 	return "bob-shell/" + version
+}
+
+// envWithout returns env without the named variables.
+func envWithout(env []string, names ...string) []string {
+	kept := make([]string, 0, len(env))
+	for _, v := range env {
+		name, _, _ := strings.Cut(v, "=")
+		if !slices.Contains(names, name) {
+			kept = append(kept, v)
+		}
+	}
+	return kept
 }
 
 // Transport applies a profile to every request. It sets the Authorization and
