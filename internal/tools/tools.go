@@ -1,0 +1,444 @@
+// Package tools is the tool set an agent step runs, and the rules that keep
+// it inside the step's directory and away from protected files.
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/proc"
+)
+
+const (
+	// maxOutput is the most of a command's output the model sees. A step's
+	// context is worth more than a runaway command's first megabytes.
+	maxOutput = 64 * 1024
+	// truncatedMarker is the line that says output was cut. It is on a line of
+	// its own so that it cannot be taken for part of the output.
+	truncatedMarker = "[output truncated: showing the first 64 KiB]"
+	// defaultBashTimeout is bash's wall clock when the call names none.
+	defaultBashTimeout = 2 * time.Minute
+	// maxBashTimeout is the most a bash call may ask for.
+	maxBashTimeout = 5 * time.Minute
+)
+
+// Def is a tool as the model sees it: the name, description and the JSON
+// schema of the arguments of an OpenAI function.
+type Def struct {
+	Name        string
+	Description string
+	Schema      string
+}
+
+// Set is the tools of one step. Paths given to them are relative to dir, and
+// none may leave it.
+type Set struct {
+	dir      string
+	readOnly bool
+	// protected are the patterns the factory protects, and allowed the ones
+	// the approved spec names. A write to a protected path is refused unless
+	// an allowed pattern matches it too.
+	protected, allowed []string
+	// notes appends one note to the agent's memory. Without it there is no
+	// notes tool.
+	notes func(string) error
+}
+
+// NewSet returns the tools for a step in dir. readOnly leaves only the tools
+// that read: read_file, glob, grep and notes.
+func NewSet(dir string, readOnly bool, protected, allowed []string, notes func(string) error) *Set {
+	return &Set{dir: dir, readOnly: readOnly, protected: protected, allowed: allowed, notes: notes}
+}
+
+var (
+	readFileDef = Def{
+		Name:        "read_file",
+		Description: "Read a text file from the working directory.",
+		Schema:      `{"type":"object","properties":{"path":{"type":"string","description":"Path of the file, relative to the working directory."}},"required":["path"]}`,
+	}
+	writeFileDef = Def{
+		Name:        "write_file",
+		Description: "Write a file in the working directory, creating its directory and replacing the file if it exists.",
+		Schema:      `{"type":"object","properties":{"path":{"type":"string","description":"Path of the file, relative to the working directory."},"content":{"type":"string","description":"The complete new contents of the file."}},"required":["path","content"]}`,
+	}
+	editFileDef = Def{
+		Name:        "edit_file",
+		Description: "Replace one exact occurrence of old text in a file with new text. It fails if the old text is absent or appears more than once.",
+		Schema:      `{"type":"object","properties":{"path":{"type":"string","description":"Path of the file, relative to the working directory."},"old":{"type":"string","description":"The exact text to replace."},"new":{"type":"string","description":"The replacement text."}},"required":["path","old","new"]}`,
+	}
+	globDef = Def{
+		Name:        "glob",
+		Description: "List the files whose path matches a glob pattern, relative to the working directory.",
+		Schema:      `{"type":"object","properties":{"pattern":{"type":"string","description":"A glob such as *.go or **/testdata/*.json."}},"required":["pattern"]}`,
+	}
+	grepDef = Def{
+		Name:        "grep",
+		Description: "Search files for a regular expression and list the matching lines as path:line: text.",
+		Schema:      `{"type":"object","properties":{"pattern":{"type":"string","description":"A Go regular expression."},"path":{"type":"string","description":"A file or directory relative to the working directory. Empty searches the whole working directory."}},"required":["pattern"]}`,
+	}
+	bashDef = Def{
+		Name:        "bash",
+		Description: "Run a shell command with bash in the working directory and return its output. It cannot use the API key.",
+		Schema:      `{"type":"object","properties":{"command":{"type":"string","description":"The command to run with bash -c."},"timeout_seconds":{"type":"integer","description":"Wall clock in seconds, at most 300. Defaults to 120."}},"required":["command"]}`,
+	}
+	notesDef = Def{
+		Name:        "notes",
+		Description: "Append a note to your memory for later steps.",
+		Schema:      `{"type":"object","properties":{"note":{"type":"string","description":"The note to remember."}},"required":["note"]}`,
+	}
+)
+
+// Defs returns the tools of the set, as the model sees them.
+func (s *Set) Defs() []Def {
+	defs := []Def{readFileDef}
+	if !s.readOnly {
+		defs = append(defs, writeFileDef, editFileDef)
+	}
+	defs = append(defs, globDef, grepDef)
+	if !s.readOnly {
+		defs = append(defs, bashDef)
+	}
+	if s.notes != nil {
+		defs = append(defs, notesDef)
+	}
+	return defs
+}
+
+// Execute runs one tool call. A refusal or any other failure the model can
+// act on is a result starting "ERROR:"; only a failure of the harness itself
+// is an error.
+func (s *Set) Execute(ctx context.Context, name, argsJSON string) (string, error) {
+	switch name {
+	case "read_file":
+		return s.readFile(argsJSON)
+	case "write_file":
+		if s.readOnly {
+			return notAvailable(name), nil
+		}
+		return s.writeFile(argsJSON)
+	case "edit_file":
+		if s.readOnly {
+			return notAvailable(name), nil
+		}
+		return s.editFile(argsJSON)
+	case "glob":
+		return s.glob(argsJSON)
+	case "grep":
+		return s.grep(argsJSON)
+	case "bash":
+		if s.readOnly {
+			return notAvailable(name), nil
+		}
+		return s.bash(ctx, argsJSON)
+	case "notes":
+		if s.notes == nil {
+			return toolError("notes: not available in this step"), nil
+		}
+		return s.note(argsJSON)
+	default:
+		return toolError("unknown tool %q", name), nil
+	}
+}
+
+// toolError is a failure the model sees.
+func toolError(format string, args ...any) string {
+	return "ERROR: " + fmt.Sprintf(format, args...)
+}
+
+// notAvailable is the refusal of a tool a read-only step does not have.
+func notAvailable(name string) string {
+	return toolError("%s is not available in a read-only step", name)
+}
+
+// resolve returns the full path and the cleaned path relative to the set's
+// dir. An absolute path, or one that leaves dir, is refused.
+func (s *Set) resolve(p string) (full, rel string, err error) {
+	if p == "" {
+		return "", "", errors.New("path is required")
+	}
+	if filepath.IsAbs(p) {
+		return "", "", fmt.Errorf("%q is absolute; paths are relative to the working directory", p)
+	}
+	clean := filepath.Clean(filepath.FromSlash(p))
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", "", fmt.Errorf("%q leaves the working directory", p)
+	}
+	return filepath.Join(s.dir, clean), filepath.ToSlash(clean), nil
+}
+
+// refusesWrite reports whether rel is protected and no allowed pattern names
+// it.
+func (s *Set) refusesWrite(rel string) bool {
+	return config.Matches(s.protected, rel) && !config.Matches(s.allowed, rel)
+}
+
+func (s *Set) readFile(argsJSON string) (string, error) {
+	var args struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return toolError("read_file: invalid arguments: %v", err), nil
+	}
+	full, _, err := s.resolve(args.Path)
+	if err != nil {
+		return toolError("read_file: %v", err), nil
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return toolError("read_file: %v", err), nil
+	}
+	return string(b), nil
+}
+
+func (s *Set) writeFile(argsJSON string) (string, error) {
+	var args struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return toolError("write_file: invalid arguments: %v", err), nil
+	}
+	full, rel, err := s.resolve(args.Path)
+	if err != nil {
+		return toolError("write_file: %v", err), nil
+	}
+	if s.refusesWrite(rel) {
+		return toolError("write_file: %s is protected; the approved spec must name it", rel), nil
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return toolError("write_file: %v", err), nil
+	}
+	if err := os.WriteFile(full, []byte(args.Content), 0o644); err != nil {
+		return toolError("write_file: %v", err), nil
+	}
+	return fmt.Sprintf("wrote %s (%d bytes)", rel, len(args.Content)), nil
+}
+
+func (s *Set) editFile(argsJSON string) (string, error) {
+	var args struct {
+		Path string `json:"path"`
+		Old  string `json:"old"`
+		New  string `json:"new"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return toolError("edit_file: invalid arguments: %v", err), nil
+	}
+	if args.Old == "" {
+		return toolError("edit_file: old is required and must not be empty"), nil
+	}
+	full, rel, err := s.resolve(args.Path)
+	if err != nil {
+		return toolError("edit_file: %v", err), nil
+	}
+	if s.refusesWrite(rel) {
+		return toolError("edit_file: %s is protected; the approved spec must name it", rel), nil
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return toolError("edit_file: %v", err), nil
+	}
+	content := string(b)
+	switch n := strings.Count(content, args.Old); {
+	case n == 0:
+		return toolError("edit_file: %s does not contain the old text", rel), nil
+	case n > 1:
+		return toolError("edit_file: the old text appears %d times in %s; make it unique", n, rel), nil
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return toolError("edit_file: %v", err), nil
+	}
+	updated := strings.Replace(content, args.Old, args.New, 1)
+	if err := os.WriteFile(full, []byte(updated), info.Mode().Perm()); err != nil {
+		return toolError("edit_file: %v", err), nil
+	}
+	return fmt.Sprintf("edited %s", rel), nil
+}
+
+func (s *Set) glob(argsJSON string) (string, error) {
+	var args struct {
+		Pattern string `json:"pattern"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return toolError("glob: invalid arguments: %v", err), nil
+	}
+	if _, _, err := s.resolve(args.Pattern); err != nil {
+		return toolError("glob: %v", err), nil
+	}
+	matches, err := filepath.Glob(filepath.Join(s.dir, filepath.FromSlash(args.Pattern)))
+	if err != nil {
+		return toolError("glob: %v", err), nil
+	}
+	var rels []string
+	for _, m := range matches {
+		rel, err := filepath.Rel(s.dir, m)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		rels = append(rels, filepath.ToSlash(rel))
+	}
+	slices.Sort(rels)
+	return strings.Join(rels, "\n"), nil
+}
+
+func (s *Set) grep(argsJSON string) (string, error) {
+	var args struct {
+		Pattern string `json:"pattern"`
+		Path    string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return toolError("grep: invalid arguments: %v", err), nil
+	}
+	if args.Pattern == "" {
+		return toolError("grep: pattern is required"), nil
+	}
+	re, err := regexp.Compile(args.Pattern)
+	if err != nil {
+		return toolError("grep: %v", err), nil
+	}
+	if args.Path == "" {
+		args.Path = "."
+	}
+	full, _, err := s.resolve(args.Path)
+	if err != nil {
+		return toolError("grep: %v", err), nil
+	}
+	var out strings.Builder
+	err = filepath.WalkDir(full, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if p == full {
+				return walkErr
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(s.dir, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if re.MatchString(line) {
+				fmt.Fprintf(&out, "%s:%d:%s\n", rel, i+1, line)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return toolError("grep: %v", err), nil
+	}
+	return out.String(), nil
+}
+
+func (s *Set) bash(ctx context.Context, argsJSON string) (string, error) {
+	var args struct {
+		Command        string `json:"command"`
+		TimeoutSeconds int    `json:"timeout_seconds"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return toolError("bash: invalid arguments: %v", err), nil
+	}
+	if strings.TrimSpace(args.Command) == "" {
+		return toolError("bash: command is required"), nil
+	}
+	timeout := bashTimeout(args.TimeoutSeconds)
+	// proc.Run strips BOB_API_KEY and the session marker from the inherited
+	// environment, so the key cannot reach the command.
+	res, runErr := proc.Run(ctx, proc.Cmd{
+		Dir:     s.dir,
+		Args:    []string{"bash", "-c", args.Command},
+		Timeout: timeout,
+	})
+	output := combineOutput(res.Stdout, res.Stderr)
+	if runErr != nil {
+		// A cancelled step is the harness's, not the model's.
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if errors.Is(runErr, proc.ErrTimeout) {
+			return capOutput(toolError("bash: timed out after %s\n%s", timeout, output)), nil
+		}
+		return capOutput(toolError("bash: %v\n%s", runErr, output)), nil
+	}
+	if res.ExitCode != 0 {
+		output = fmt.Sprintf("exit status %d\n%s", res.ExitCode, output)
+	}
+	return capOutput(output), nil
+}
+
+// bashTimeout is bash's wall clock for a call that asked for seconds. A call
+// that names none gets the default, and none may exceed maxBashTimeout.
+func bashTimeout(seconds int) time.Duration {
+	switch {
+	case seconds <= 0:
+		return defaultBashTimeout
+	case seconds >= int(maxBashTimeout/time.Second):
+		return maxBashTimeout
+	default:
+		return time.Duration(seconds) * time.Second
+	}
+}
+
+// combineOutput puts standard output and standard error together, one after
+// the other, without running them into one line.
+func combineOutput(stdout, stderr string) string {
+	if stderr == "" {
+		return stdout
+	}
+	if stdout != "" && !strings.HasSuffix(stdout, "\n") {
+		stdout += "\n"
+	}
+	return stdout + stderr
+}
+
+// capOutput cuts s to maxOutput bytes, on a rune boundary, and says so on a
+// line of its own.
+func capOutput(s string) string {
+	if len(s) <= maxOutput {
+		return s
+	}
+	cut := maxOutput
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	out := s[:cut]
+	if !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	return out + truncatedMarker
+}
+
+func (s *Set) note(argsJSON string) (string, error) {
+	var args struct {
+		Note string `json:"note"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return toolError("notes: invalid arguments: %v", err), nil
+	}
+	if strings.TrimSpace(args.Note) == "" {
+		return toolError("notes: note is required"), nil
+	}
+	if err := s.notes(args.Note); err != nil {
+		// Writing the agent's memory is the harness's business; the model
+		// cannot act on a failure to do it.
+		return "", fmt.Errorf("notes: %w", err)
+	}
+	return "noted", nil
+}

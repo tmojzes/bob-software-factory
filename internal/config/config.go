@@ -282,14 +282,24 @@ func (c Config) ProtectedMatches(paths []string) []string {
 	patterns := append(append([]string(nil), alwaysProtected...), c.Protected...)
 	var hits []string
 	for _, p := range paths {
-		for _, pat := range patterns {
-			if protects(pat, p) {
-				hits = append(hits, p)
-				break
-			}
+		if Matches(patterns, p) {
+			hits = append(hits, p)
 		}
 	}
 	return hits
+}
+
+// Matches reports whether path is protected by any of the patterns.
+// Matching ignores case. An entry starting with "**/" is a path.Match glob of
+// the base name, at any depth. An entry ending in "/" protects that directory,
+// an entry with *, ? or [ is a path.Match glob, and anything else must equal the path.
+func Matches(protected []string, path string) bool {
+	for _, pat := range protected {
+		if protects(pat, path) {
+			return true
+		}
+	}
+	return false
 }
 
 func protects(pattern, name string) bool {
