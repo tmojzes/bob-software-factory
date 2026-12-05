@@ -111,14 +111,14 @@ func (e *Engine) draftSpec(ctx context.Context, h *job.Handle, cfg config.Config
 	var failed error
 	parseError := ""
 	for range specAttempts {
-		res, err := e.runStep(ctx, h, runtime.Request{
+		res, err := e.runStep(ctx, h, e.primed(h.Job, runtime.Request{
 			Agent:          runtime.SpecWriter,
 			Model:          cfg.Models.SpecWriter,
 			Dir:            dir,
 			Prompt:         prompt.Spec(h.Job.Feature, spec.Template(), h.Job.RejectReason, parseError, cfg.Protected),
 			TranscriptPath: e.path(h.Job.ID, "spec-events.jsonl"),
 			ReadOnly:       true,
-		}, cfg, 1)
+		}), cfg, 1)
 		if errors.Is(err, runtime.ErrFailed) {
 			failed = err
 			continue

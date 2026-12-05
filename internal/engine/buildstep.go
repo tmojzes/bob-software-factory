@@ -194,7 +194,7 @@ func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, specMD, find
 func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, text string, approved spec.Spec, resume bool) (runtime.Result, error) {
 	j := &h.Job
 	dir := e.Store.RoundDir(j.ID, j.Round)
-	res, err := e.runStep(ctx, h, runtime.Request{
+	res, err := e.runStep(ctx, h, e.primed(h.Job, runtime.Request{
 		Agent:            runtime.Builder,
 		Model:            cfg.Models.Builder,
 		Dir:              clone.Dir,
@@ -204,7 +204,7 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 		TranscriptPath:   filepath.Join(dir, buildLog),
 		Resume:           resume,
 		PIDFile:          e.path(j.ID, "build"+pidSuffix),
-	}, cfg, 1)
+	}), cfg, 1)
 	if err == nil {
 		err = withSaveError(err, writeAtomic(filepath.Join(dir, buildMessage), res.Final))
 	}

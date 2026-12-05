@@ -389,6 +389,7 @@ func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo
 		requests[i].Model = cfg.Models.Reviewer
 		requests[i].Prompt = prompts[i]
 		requests[i].TranscriptPath = e.reviewPath(h.Job, r.Name, ".jsonl")
+		requests[i] = e.primed(h.Job, requests[i])
 	}
 
 	type answer struct {
@@ -416,6 +417,7 @@ func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo
 			unsaved = errors.Join(unsaved, writeAtomic(e.reviewPath(h.Job, a.r.Name, ".md"), a.res.Final))
 		}
 		a.r.answered(a.res, a.err)
+		unsaved = errors.Join(unsaved, e.logStep(h.Job, runtime.Reviewer(a.r.Name), a.res, a.err))
 	}
 	group.Wait() // its error is that of a reviewer
 	if unsaved != nil {

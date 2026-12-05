@@ -50,6 +50,7 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/forge"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/memory"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
@@ -97,6 +98,14 @@ const (
 	// pidSuffix is how the PID file of every step ends. Each lies directly in
 	// the job's directory, never in a directory below it: see killLeftovers.
 	pidSuffix = ".pid"
+	// agentNotesFile is an agent's memory, in its memory directory.
+	agentNotesFile = "memory.md"
+)
+
+// How much of an agent's step log primes it, and how much its log keeps.
+const (
+	primeLogLines = 50
+	keepLogLines  = 200
 )
 
 // defaultBase is the base branch of a working copy whose .factory.yml names
@@ -370,6 +379,59 @@ func (e *Engine) configChanged(ctx context.Context, j job.Job) (bool, error) {
 // errConfigChanged is why a job whose config has changed goes back to its checks.
 var errConfigChanged = errors.New("the config has changed since the checks")
 
+// memoryDir is the directory of one agent's memory in a job.
+func (e *Engine) memoryDir(id int, agent runtime.Agent) string {
+	return memory.AgentDir(e.Store.Dir(id), string(agent))
+}
+
+// factoryRoot is the store's root, beside the job directories, where the
+// repository memory lives.
+func (e *Engine) factoryRoot(id int) string {
+	return filepath.Dir(e.Store.Dir(id))
+}
+
+// primed gives a request the agent's memory: the repository memory, its own
+// memory.md and the tail of its log.md are the priming, and the notes tool
+// appends to memory.md. Memory files live outside the step's directory, so
+// the protected paths of the job are unchanged.
+func (e *Engine) primed(j job.Job, r runtime.Request) runtime.Request {
+	dir := e.memoryDir(j.ID, r.Agent)
+	notes, _ := os.ReadFile(filepath.Join(dir, agentNotesFile))
+	repo, _ := os.ReadFile(memory.RepoPath(e.factoryRoot(j.ID)))
+	r.Prime = memory.Prime(string(repo), string(notes), memory.ReadLog(dir, primeLogLines))
+	r.Notes = func(note string) error { return memory.AppendNote(dir, note) }
+	return r
+}
+
+// logStep appends what one step did to its agent's log, and keeps that log
+// short. The line is the harness's own deterministic record of the step.
+func (e *Engine) logStep(j job.Job, agent runtime.Agent, res runtime.Result, runErr error) error {
+	if agent == "" {
+		return nil // not a step of an agent
+	}
+	where := string(j.Stage)
+	if j.Round > 0 {
+		where = fmt.Sprintf("%s round %d", where, j.Round)
+	}
+	outcome := "finished"
+	if runErr != nil {
+		first, _, _ := strings.Cut(runErr.Error(), "\n")
+		outcome = "failed: " + first
+	}
+	dir := e.memoryDir(j.ID, agent)
+	line := fmt.Sprintf("%s: %s %s (%d tokens)", where, agent, outcome, res.Usage.Total())
+	if err := memory.AppendLog(dir, line); err != nil {
+		return err
+	}
+	return memory.Compact(dir, keepLogLines)
+}
+
+// learn files a suggestion in the repository's learned memory. The harness is
+// its only writer; agents never reach that file.
+func (e *Engine) learn(id int, source, text string) error {
+	return memory.Learn(memory.LearnedPath(e.factoryRoot(id)), source, text)
+}
+
 // runStep runs one agent step within the limits and adds what it used to the
 // job, also when it failed. A job with nothing left to spend is errBudget, and
 // the step is not run.
@@ -385,7 +447,8 @@ func (e *Engine) runStep(ctx context.Context, h *job.Handle, r runtime.Request, 
 		return runtime.Result{}, err
 	}
 	res, err := e.callStep(ctx, r)
-	return res, withSaveError(err, addCost(h, res.Usage.Total()))
+	saveErr := errors.Join(addCost(h, res.Usage.Total()), e.logStep(h.Job, r.Agent, res, err))
+	return res, withSaveError(err, saveErr)
 }
 
 // callStep runs one step, and makes it plain in the error if it took too
@@ -455,6 +518,9 @@ func (e *Engine) stickFor(h *job.Handle, reason string, next job.Stage, bobFaile
 	h.Job.Stage, h.Job.Next, h.Job.StuckReason, h.Job.BobFailed = job.Stuck, next, reason, bobFailed
 	if err := h.Save(); err != nil {
 		return err
+	}
+	if err := e.learn(h.Job.ID, "stuck", strings.TrimSpace(reason)); err != nil {
+		return fmt.Errorf("job %d is stuck, but: %w", h.Job.ID, err)
 	}
 	first, _, _ := strings.Cut(reason, "\n")
 	e.say("job %d: stuck: %s", h.Job.ID, first)

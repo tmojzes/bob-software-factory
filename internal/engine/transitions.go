@@ -99,6 +99,9 @@ func (e *Engine) Reject(ctx context.Context, id int, why string) error {
 	if err := h.Save(); err != nil {
 		return err
 	}
+	if err := e.learn(id, "reject", strings.TrimSpace(why)); err != nil {
+		return fmt.Errorf("job %d is rejected, but: %w", id, err)
+	}
 	e.say("job %d: rejected, `factory spec` writes a new spec", id)
 	return nil
 }

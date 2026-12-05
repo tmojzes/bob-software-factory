@@ -71,6 +71,11 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 	if err := h.Save(); err != nil {
 		return err
 	}
+	if note != "" {
+		if err := e.learn(id, "rework", note); err != nil {
+			return fmt.Errorf("job %d is queued for rework, but: %w", id, err)
+		}
+	}
 	if err := e.removeStuckFile(id); err != nil {
 		return fmt.Errorf("job %d is queued for rework, but: %w", id, err)
 	}
