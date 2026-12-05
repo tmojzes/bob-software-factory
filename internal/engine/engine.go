@@ -459,6 +459,13 @@ func (e *Engine) factoryRoot(id int) string {
 	return filepath.Dir(e.Store.Dir(id))
 }
 
+// FactoryRoot is the store's root, beside the job directories, where the
+// repository memory lives. It is one root for every job, so the owner can
+// reach the memory files without naming a job.
+func (e *Engine) FactoryRoot() string {
+	return e.factoryRoot(0)
+}
+
 // primed gives a request the agent's memory: the repository memory, its own
 // memory.md and the tail of its log.md are the priming, and the notes tool
 // appends to memory.md. Memory files live outside the step's directory, so

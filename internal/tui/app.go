@@ -16,6 +16,7 @@ import (
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
+	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 )
 
@@ -58,6 +59,8 @@ type screen int
 const (
 	jobsScreen screen = iota
 	jobScreen
+	readyScreen
+	memoryScreen
 )
 
 // tickMsg asks for the jobs table to be read again.
@@ -74,6 +77,8 @@ type model struct {
 	cfg    config.Config
 	jobs   jobsModel
 	agent  agentModel
+	ready  readyModel
+	memory memoryModel
 	keys   keyMap
 
 	screen screen
@@ -101,6 +106,10 @@ func newModel(ctx context.Context, e *engine.Engine, cfg config.Config, run *run
 	// Steering goes through this same engine instance: its channels are per
 	// instance, and this one is what Run executes the steps on.
 	m.agent.steer = e.Steer
+	// The gate's three transitions go through the same instance too, and the
+	// memory lives under the store's root, which is where the engine reads it.
+	m.ready.wire(ctx, e)
+	m.memory = newMemory(e.FactoryRoot())
 	return m
 }
 
@@ -120,9 +129,20 @@ func poll() tea.Cmd {
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		if m.screen == jobScreen {
+		switch m.screen {
+		case jobScreen:
 			if agent, handled := m.agent.key(msg); handled {
 				m.agent = agent
+				return m, nil
+			}
+		case readyScreen:
+			if ready, handled := m.ready.key(msg); handled {
+				m.ready = ready
+				return m, nil
+			}
+		case memoryScreen:
+			if mem, handled := m.memory.key(msg); handled {
+				m.memory = mem
 				return m, nil
 			}
 		}
@@ -177,6 +197,18 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.screen = jobScreen
 		m.openJob()
 		return m, nil
+	case key.Matches(msg, m.keys.gate):
+		// The ready gate is of the selected job, from either view that shows
+		// it; there is nothing to gate on the memory screen.
+		if m.screen == jobsScreen || m.screen == jobScreen {
+			m.openReady()
+		}
+		return m, nil
+	case key.Matches(msg, m.keys.memory):
+		if m.screen == jobsScreen {
+			m.openMemory()
+		}
+		return m, nil
 	case key.Matches(msg, m.keys.back):
 		m.screen = jobsScreen
 		return m, nil
@@ -207,6 +239,36 @@ func (m *model) openJob() {
 		return
 	}
 	m.agent.attach(m.engine.Store, j, m.engine.Stepping(j.ID))
+}
+
+// openReady attaches the gate to the selected job, if it is the stage where
+// the owner opens the PR. The proof comes from the files the engine wrote.
+func (m *model) openReady() {
+	if len(m.jobs.rows) == 0 {
+		m.note = "there is no job to open"
+		return
+	}
+	id := m.jobs.rows[m.jobs.selected].ID
+	j, err := m.engine.Store.Get(id)
+	if err != nil {
+		m.note = "job: " + oneLine(err)
+		return
+	}
+	if j.Stage != job.Ready {
+		m.note = fmt.Sprintf("job %d is in stage %s: only a job that is ready has this gate", j.ID, j.Stage)
+		return
+	}
+	m.ready.attach(m.engine.Store, j)
+	m.note = "the gate shows the proof; p publishes, r reworks, d drops"
+	m.screen = readyScreen
+}
+
+// openMemory reads the memory files again, so that a suggestion another run
+// filed is there, and shows the memory view.
+func (m *model) openMemory() {
+	m.memory.reload()
+	m.note = ""
+	m.screen = memoryScreen
 }
 
 // refreshAgent keeps the steer line honest: it shows exactly while a step of
@@ -294,9 +356,14 @@ func (r *runner) wait() {
 
 func (m model) View() string {
 	var b strings.Builder
-	if m.screen == jobScreen && len(m.jobs.rows) > 0 {
+	switch {
+	case m.screen == readyScreen:
+		b.WriteString(m.ready.View())
+	case m.screen == memoryScreen:
+		b.WriteString(m.memory.View())
+	case m.screen == jobScreen && len(m.jobs.rows) > 0:
 		b.WriteString(m.jobView())
-	} else {
+	default:
 		b.WriteString("factory: jobs")
 		if m.cfg.Base != "" {
 			b.WriteString(" (base " + m.cfg.Base + ")")
@@ -307,10 +374,15 @@ func (m model) View() string {
 	if m.note != "" {
 		fmt.Fprintf(&b, "\n%s\n", m.note)
 	}
-	if m.screen == jobScreen {
-		b.WriteString("\nenter: steer  esc: back  ctrl+c: quit\n")
-	} else {
-		b.WriteString("\nr: run  s: stop  up/down: choose  enter: open  q: quit\n")
+	switch m.screen {
+	case jobScreen:
+		b.WriteString("\nenter: steer  g: ready gate  esc: back  ctrl+c: quit\n")
+	case readyScreen:
+		b.WriteString("\np: publish  r: rework  d: drop  esc: back  ctrl+c: quit\n")
+	case memoryScreen:
+		b.WriteString("\nctrl+s: save  tab: next suggestion  ctrl+p: promote  esc: back  ctrl+c: quit\n")
+	default:
+		b.WriteString("\nr: run  s: stop  up/down: choose  enter: open  g: ready gate  m: memory  q: quit\n")
 	}
 	return b.String()
 }
@@ -334,17 +406,19 @@ func oneLine(err error) string {
 
 // keyMap is the TUI's keys.
 type keyMap struct {
-	quit, run, stop, open, back, up, down key.Binding
+	quit, run, stop, open, gate, memory, back, up, down key.Binding
 }
 
 func defaultKeys() keyMap {
 	return keyMap{
-		quit: key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
-		run:  key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "run")),
-		stop: key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "stop")),
-		open: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open")),
-		back: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back")),
-		up:   key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("up/down", "choose")),
-		down: key.NewBinding(key.WithKeys("down", "j")),
+		quit:   key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
+		run:    key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "run")),
+		stop:   key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "stop")),
+		open:   key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open")),
+		gate:   key.NewBinding(key.WithKeys("g"), key.WithHelp("g", "ready gate")),
+		memory: key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "memory")),
+		back:   key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back")),
+		up:     key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("up/down", "choose")),
+		down:   key.NewBinding(key.WithKeys("down", "j")),
 	}
 }
