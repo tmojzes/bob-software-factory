@@ -251,7 +251,7 @@ func TestSettleFinishesAnInterruptedCleanup(t *testing.T) {
 	f.cleaned(1, false)
 	f.cleaned(2, true)
 	h.Release()
-	ended := f.orphan(1, "build.pid")
+	ended := f.running(1, "build.pid")
 	f.settle()
 	f.cleaned(1, true)
 	if !ended() || f.job(1).Stage != job.Done || f.job(2).Stage != job.Closed || len(p.calls) != 0 {
@@ -265,7 +265,9 @@ func TestSettleEndsWhatIsLeftRunning(t *testing.T) {
 	f.openJob()
 	f.fill(1)
 	p.states[prURL(1)] = "MERGED"
-	ended := f.orphan(1, "review-spec.pid")
+	// A reviewer cannot leave a child: it runs no bash. A killed builder can,
+	// and it is that kind of leftover that Settle ends.
+	ended := f.running(1, "build.pid")
 	f.settle()
 	if !ended() {
 		t.Error("an interrupted step is still running")

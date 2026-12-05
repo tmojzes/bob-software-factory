@@ -22,7 +22,7 @@ func TestReviewPasses(t *testing.T) {
 	h := f.reviewingJob()
 	f.bobs(works, map[string][]answer{
 		"spec":        {{Final: pass, Cost: 0.25}},
-		"security":    {{Final: pass, Sleep: time.Second}},
+		"security":    {{Final: pass, Delay: time.Second}},
 		"concurrency": {{Final: pass, Cost: 0.125}},
 	})
 	j := f.steps(h, job.Publishing)
@@ -61,7 +61,7 @@ func TestAllReviewersFinishBeforeBuilder(t *testing.T) {
 	h := f.reviewingJob()
 	f.bobs(works, map[string][]answer{
 		"security": {{Final: changes}},
-		"spec":     {{Final: pass, Sleep: 2 * time.Second}},
+		"spec":     {{Final: pass, Delay: 2 * time.Second}},
 	})
 	j := f.steps(h, job.Building)
 	if n := len(callsTo(t, "builder")); n != 0 {
@@ -168,7 +168,7 @@ func TestReviewLimits(t *testing.T) {
 	}{
 		"cost":    {answer{ErrorEvent: "limit", Cost: 5}, "token limit"},
 		"turns":   {answer{ErrorEvent: "limit", Cost: 1}, "turn limit"},
-		"timeout": {answer{Sleep: time.Minute}, "timed out"},
+		"timeout": {answer{Delay: time.Minute}, "timed out"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -176,37 +176,19 @@ func TestReviewLimits(t *testing.T) {
 			// The others end after it, and before it.
 			f.bobs(works, map[string][]answer{
 				"concurrency": {c.response},
-				"spec":        {{Final: pass, Cost: 0.25, Sleep: time.Second / 2}},
+				"spec":        {{Final: pass, Cost: 0.25, Delay: time.Second / 2}},
 				"security":    {{Final: changes, Cost: 0.25}},
 			})
 			if name == "timeout" {
 				f.checks(`"true"`, "30s", "2s")
-				// Reviewers are read-only, so a hanging tool cannot hold the
-				// step; the timeout comes from the runner as the runtime
-				// reports it.
-				real := f.engine.Runner
-				f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
-					if strings.HasPrefix(r.Prompt, "ROLE: reviewer concurrency") {
-						select {
-						case <-ctx.Done():
-						case <-time.After(r.Timeout):
-						}
-						return runtime.Result{}, runtime.ErrTimeout
-					}
-					return real.Run(ctx, r)
-				})
 			}
 			j := f.steps(h, job.Stuck)
 			if j.Next != job.Reviewing || j.Cost != tokens(1+c.response.Cost) || j.Round != 1 || j.CheckedHead == "" {
 				t.Errorf("job = %+v", j)
 			}
 			contains(t, j.StuckReason, "reviewer concurrency", c.reason)
-			want := 3
-			if name == "timeout" {
-				want = 2 // the hung one made no call
-			}
-			if n := len(callsTo(t, "reviewer")); n != want {
-				t.Errorf("%d calls, want %d", n, want)
+			if n := len(callsTo(t, "reviewer")); n != 3 {
+				t.Errorf("%d calls", n)
 			}
 			for _, name := range []string{"spec", "security"} {
 				if !exists(f.path(1, "rounds/1/review-"+name+".json")) {
@@ -243,8 +225,8 @@ func TestReviewHaltsWhenBobIsUnavailable(t *testing.T) {
 	h := f.reviewingJob()
 	f.bobs(works, map[string][]answer{
 		"spec":        {{Final: pass, Cost: 0.25}},
-		"concurrency": {{Stderr: noKey, NoResult: true, Exit: 1, Sleep: time.Second}, {Final: pass}},
-		"security":    {{Final: pass, Sleep: time.Minute}, {Final: pass}},
+		"concurrency": {{Stderr: noKey, NoResult: true, Exit: 1, Delay: time.Second}, {Final: pass}},
+		"security":    {{Final: pass, Delay: time.Minute}, {Final: pass}},
 	})
 	begin := time.Now()
 	err := f.step(h)

@@ -311,7 +311,7 @@ func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 	}
 
 	// A step of a factory that was killed may still be writing to the clone.
-	ended := f.orphan(1, "build.pid")
+	ended := f.running(1, "build.pid")
 	if err := f.engine.Drop(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}

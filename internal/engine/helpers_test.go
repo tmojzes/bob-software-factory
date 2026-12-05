@@ -78,9 +78,12 @@ type answer struct {
 	Sh, Final string
 	// Cost is in old Bobcoin units; the fake gateway reports tokens(Cost).
 	Cost float64
-	// Sleep makes the answer hang before it goes on: with no Final it is a
-	// tool call that never returns, which a test interrupts.
-	Sleep      time.Duration
+	// Sleep makes a writable step's bash call hang before it goes on: with no
+	// Final it is a tool call that never returns, which a test interrupts.
+	Sleep time.Duration
+	// Delay hangs the model call itself, which also works for a read-only
+	// step that has no bash.
+	Delay      time.Duration
 	Stderr     string
 	Exit       int
 	ErrorEvent string
@@ -123,6 +126,15 @@ func fakegwRule(r rule) fakegw.Rule {
 }
 
 func fakegwAnswers(a answer) []fakegw.Response {
+	out := stepAnswers(a)
+	if a.Delay > 0 && len(out) > 0 {
+		out[0].Delay = a.Delay
+	}
+	return out
+}
+
+// stepAnswers is the responses an answer takes, before any server delay.
+func stepAnswers(a answer) []fakegw.Response {
 	tok := tokens(a.Cost)
 	failed := a.NoResult || a.Exit != 0 || a.Status == "failed" || a.Stderr != ""
 	if failed {
@@ -429,6 +441,43 @@ func (f *fixture) specReady(spec string) job.Job {
 	writeFile(f.t, f.path(j.ID, "spec.md"), spec)
 	f.change(j.ID, func(j *job.Job) { j.Stage = job.SpecReady })
 	return f.job(j.ID)
+}
+
+// running starts a bash process in a group of its own and records it in a
+// job's PID file in proc's format, as a killed step of a factory leaves one
+// behind. The next run has to reap it with killLeftovers. Only a writable
+// step (the builder) runs bash, so only its steps can leave one.
+func (f *fixture) running(id int, pidFile string) (ended func() bool) {
+	f.t.Helper()
+	cmd := exec.Command("bash", "-c", "sleep 60")
+	cmd.Dir = f.store.Dir(id)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	before := time.Now()
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(done)
+	}()
+	f.t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+	})
+	record, err := json.Marshal(map[string]any{"pgid": cmd.Process.Pid, "startedAfter": before, "startedBefore": time.Now()})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	writeFile(f.t, f.path(id, pidFile), string(record))
+	return func() bool {
+		select {
+		case <-done:
+			return true
+		case <-time.After(5 * time.Second):
+			return false
+		}
+	}
 }
 
 // orphan starts a process group and records it in a PID file of the job, as a

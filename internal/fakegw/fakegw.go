@@ -60,6 +60,10 @@ type Response struct {
 	// Stream answers with SSE chunks even if the request did not ask for a
 	// stream. A request with stream set is always answered with SSE.
 	Stream bool
+	// Delay waits before the answer, for a step that a test needs to still be
+	// running. The wait ends with the request's context, as a real gateway's
+	// answer would.
+	Delay time.Duration
 }
 
 // ToolCall is one tool call of an answer: its id, the tool's name, and the
@@ -163,6 +167,15 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := s.nextResponse(req.lastUser)
+	if resp.Delay > 0 {
+		timer := time.NewTimer(resp.Delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if resp.Status != 0 || resp.Body != "" {
 		status := resp.Status
 		if status == 0 {

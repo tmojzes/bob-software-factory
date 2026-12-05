@@ -34,7 +34,8 @@ func TestBuildPassesToChecks(t *testing.T) {
 	if want := prompt.Build(specText("T"), []string{"Taskfile.yml"}); c.Prompt != want {
 		t.Errorf("prompt = %q", c.Prompt)
 	}
-	if c.Agent != runtime.Builder || c.Model != "builder-model" || c.Dir == "" || c.ReadOnly || c.TranscriptPath != f.path(1, "rounds/1/build.jsonl") {
+	if c.Agent != runtime.Builder || c.Model != "builder-model" || c.Dir == "" || c.ReadOnly ||
+		c.TranscriptPath != f.path(1, "rounds/1/build.jsonl") || c.PIDFile != f.path(1, "build.pid") {
 		t.Errorf("request = %+v", c)
 	}
 	if arg(c, "--resume") != "" || arg(c, "--disable-tool-groups") != "" || arg(c, "--max-cost") != "5" || arg(c, "--max-turns") != "2" {
@@ -405,7 +406,7 @@ func TestInterruptedBuildIsRepeated(t *testing.T) {
 	}
 	// What a factory that was killed leaves behind.
 	writeFile(t, f.path(1, "rounds/1/build.md"), "stale")
-	ended := f.orphan(1, "build.pid")
+	ended := f.running(1, "build.pid")
 	j = f.steps(h, job.Checking)
 	if !ended() {
 		t.Error("the interrupted builder is still running")

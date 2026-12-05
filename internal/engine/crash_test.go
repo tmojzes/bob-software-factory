@@ -210,8 +210,9 @@ func TestCrashOfTheRerun(t *testing.T) {
 func TestOrphanCheckKilledBeforeRerun(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	// It hangs after it kills the factory, once.
-	f.checks(`'test -e ../once && exit 0; touch ../once; ` + hangs + `'`)
+	// It hangs after it kills the factory once, and the next run records
+	// whether that was ended.
+	f.checks(`'test -e ../once && { ` + orphanGone + `; exit 0; }; touch ../once; ` + hangs + `'`)
 	f.bobs(works, nil)
 	f.approved()
 	f.crash("a script")
@@ -224,6 +225,42 @@ func TestOrphanCheckKilledBeforeRerun(t *testing.T) {
 	}
 	f.run()
 	f.published(1)
+	if got := readFile(t, f.path(1, "orphan")); got != "dead\n" {
+		t.Errorf("when the check was repeated, the interrupted one was %s", got)
+	}
+}
+
+// The builder's bash tool runs in a process group of its own, which the next
+// run kills through the step's PID file.
+func TestOrphanBuilderKilledBeforeRerun(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	// It commits, then hangs after it kills the factory once; the resumed
+	// attempt records whether that process was ended. The answer is one tool
+	// call (no Final, with Sleep), so a kill during it leaves no final for
+	// the resume to take instead.
+	f.bobs([]answer{{Sh: work + "; echo $$ > ../orphan.pid-seen; " + killFactory, Sleep: 5 * time.Minute},
+		{Sh: orphanGone + "; " + work}}, nil)
+	f.approved()
+	f.crash("a script")
+	if !exists(f.path(1, "build.pid")) {
+		t.Fatal("the builder's bash call wrote no build.pid, so this test proves nothing")
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, f.path(1, "orphan.pid-seen"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatal("the builder has ended with its factory, so this test proves nothing")
+	}
+	f.run()
+	f.published(1)
+	if got := readFile(t, f.path(1, "orphan")); got != "dead\n" {
+		t.Errorf("when the builder was repeated, the interrupted one was %s", got)
+	}
+	if exists(f.path(1, "build.pid")) {
+		t.Error("the step's PID file was left behind")
+	}
 }
 
 // A changed spec ends the interrupted step, too.
@@ -233,7 +270,7 @@ func TestOrphanKilledWhenTheSpecHasChanged(t *testing.T) {
 	f.approved()
 	f.change(1, func(j *job.Job) { j.Stage, j.Round = job.Building, 1 })
 	writeFile(t, f.path(1, "spec.md"), specText("Other"))
-	ended := f.orphan(1, "build.pid")
+	ended := f.running(1, "build.pid")
 	f.run()
 	if !ended() || f.job(1).Stage != job.SpecReady {
 		t.Errorf("job = %+v", f.job(1))

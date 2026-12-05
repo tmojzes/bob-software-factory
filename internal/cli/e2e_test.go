@@ -273,11 +273,9 @@ models: { builder: builder-model, reviewer: reviewer-model }
 			}
 
 			p.must(0, "run")
-			// A killed factory leaves no record of its tool's process group, so
-			// only the signals that cancel the run end it.
-			if sig != syscall.SIGKILL {
-				wantGone(t, pid)
-			}
+			// The killed factory left the builder's PID file, so the next run
+			// ends whatever its bash call left running.
+			wantGone(t, pid)
 			if j := p.job(1); j.Stage != job.PROpen || j.Round != 1 {
 				t.Errorf("job = %+v", j)
 			}

@@ -255,6 +255,7 @@ type answer struct {
 	Sh, Final string
 	Cost      float64
 	Sleep     time.Duration
+	Delay     time.Duration
 	Stderr    string
 	Exit      int
 	NoResult  bool
@@ -302,6 +303,15 @@ func fakegwRule(r rule) fakegw.Rule {
 // fakegwAnswers maps one scripted answer to the gateway requests it takes: a
 // step that calls a tool is one request, and its final text another.
 func fakegwAnswers(a answer) []fakegw.Response {
+	out := stepAnswers(a)
+	if a.Delay > 0 && len(out) > 0 {
+		out[0].Delay = a.Delay
+	}
+	return out
+}
+
+// stepAnswers is the responses an answer takes, before any server delay.
+func stepAnswers(a answer) []fakegw.Response {
 	tok := tokens(a.Cost)
 	failed := a.NoResult || a.Exit != 0 || a.Status == "failed" || a.Stderr != ""
 	if failed {

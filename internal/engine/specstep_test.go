@@ -198,25 +198,12 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 	}{
 		"cost":    {answer{ErrorEvent: "limit", Cost: 5}, "29s", "token limit"},
 		"turns":   {answer{ErrorEvent: "limit", Cost: 1}, "29s", "turn limit"},
-		"timeout": {answer{Sleep: time.Minute}, "500ms", "timed out"},
+		"timeout": {answer{Delay: time.Minute}, "500ms", "timed out"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.upstream(".factory.yml", strings.Replace(testConfig, "30s", c.timeout, 1))
-			if name == "timeout" {
-				// A model call cannot be made to hang in the fake gateway, and
-				// the spec step has no tools, so the timeout comes from the
-				// runner as the runtime reports it.
-				f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
-					select {
-					case <-ctx.Done():
-					case <-time.After(r.Timeout):
-					}
-					return runtime.Result{}, runtime.ErrTimeout
-				})
-			} else {
-				f.script(c.response)
-			}
+			f.script(c.response)
 			f.add("feature")
 			f.add("the next job still gets its turn")
 			f.change(2, func(j *job.Job) { j.Stage = job.Specing; j.Cost = 99000 })
@@ -234,10 +221,8 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 			if j := f.job(2); j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "budget") {
 				t.Errorf("job 2 = %+v", j)
 			}
-			if name != "timeout" {
-				if n := len(calls(t)); n != 1 {
-					t.Errorf("%d calls, want 1", n)
-				}
+			if n := len(calls(t)); n != 1 {
+				t.Errorf("%d calls, want 1", n)
 			}
 		})
 	}
@@ -421,10 +406,10 @@ func TestInterruptedSpecRerun(t *testing.T) {
 	f.script(answer{Final: specText("T")})
 	f.add("feature")
 	f.change(1, func(j *job.Job) { j.Stage = job.Specing })
-	// What an attempt that was killed may leave behind.
+	// What an attempt that was killed may leave behind. A spec step is
+	// read-only, so it runs no bash and cannot leave a process of its own.
 	writeFile(t, f.path(1, "clone/half-made.txt"), "x")
 	writeFile(t, f.path(1, "clone.partial/half-made.txt"), "x")
-	ended := f.orphan(1, "spec.pid")
 	if err := f.engine.WriteSpecs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -433,9 +418,6 @@ func TestInterruptedSpecRerun(t *testing.T) {
 	}
 	if exists(f.path(1, "clone/half-made.txt")) || !exists(f.path(1, "clone/.factory.yml")) {
 		t.Error("the leftover clone was not replaced")
-	}
-	if !ended() {
-		t.Error("the interrupted Bob is still running")
 	}
 }
 
