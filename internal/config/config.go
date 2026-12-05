@@ -409,7 +409,7 @@ var unquotedAnyDepth = regexp.MustCompile(`(?m)(\[|,|^\s*-)\s*\*\*/`)
 // the base name, at any depth. An entry ending in "/" protects that directory,
 // an entry with *, ? or [ is a path.Match glob, and anything else must equal the path.
 func (c Config) ProtectedMatches(paths []string) []string {
-	patterns := append(append([]string(nil), alwaysProtected...), c.Protected...)
+	patterns := WithAlwaysProtected(c.Protected)
 	var hits []string
 	for _, p := range paths {
 		if Matches(patterns, p) {
@@ -417,6 +417,16 @@ func (c Config) ProtectedMatches(paths []string) []string {
 		}
 	}
 	return hits
+}
+
+// WithAlwaysProtected returns protected with the paths that are protected
+// whatever the file says in front of them. The engine's check and the tools a
+// step runs use the same list, so a config that lists its own protected paths
+// cannot open .factory.yml or .factory/ to a builder.
+func WithAlwaysProtected(protected []string) []string {
+	out := make([]string, 0, len(alwaysProtected)+len(protected))
+	out = append(out, alwaysProtected...)
+	return append(out, protected...)
 }
 
 // Matches reports whether path is protected by any of the patterns.

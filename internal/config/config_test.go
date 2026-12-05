@@ -263,6 +263,23 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+// WithAlwaysProtected puts the paths the factory protects whatever the file
+// says in front of the file's own, so a config cannot open them to an agent.
+func TestWithAlwaysProtected(t *testing.T) {
+	got := WithAlwaysProtected([]string{"Taskfile.yml"})
+	want := []string{".factory.yml", ".factory/", "Taskfile.yml"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("WithAlwaysProtected = %v, want %v", got, want)
+	}
+	// It does not share the caller's backing array.
+	in := []string{"a"}
+	out := WithAlwaysProtected(in)
+	out[len(alwaysProtected)] = "changed"
+	if in[0] != "a" {
+		t.Error("WithAlwaysProtected shared the argument's backing array")
+	}
+}
+
 func TestProtectedMatches(t *testing.T) {
 	cfg := mustParse(t, "language: go\nchecks: [x]\n"+modelsBlock+"protected: [Taskfile.yml, 'docs/*.md', .factory/]\n")
 	cases := []struct {

@@ -201,7 +201,7 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 		Model:            cfg.Models.Builder,
 		Dir:              clone.Dir,
 		Prompt:           text,
-		Protected:        cfg.Protected,
+		Protected:        config.WithAlwaysProtected(cfg.Protected),
 		AllowedProtected: namedPaths(approved),
 		TranscriptPath:   filepath.Join(dir, buildLog),
 		Resume:           resume,
