@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/tmojzes/bob-software-factory/internal/gateway"
 )
 
 // Filename is the per-repo config file the factory reads from the target repo.
@@ -39,23 +41,44 @@ var languages = []string{Go, JavaScript}
 // Known tells whether a config can name the language.
 func Known(language string) bool { return slices.Contains(languages, language) }
 
-// Limits bound a job. Cost figures are Bob's units.
+// Limits bound a job. Token figures are the gateway's reported tokens.
 type Limits struct {
 	Rounds      int
 	StepTimeout time.Duration
-	StepCost    float64
+	StepTokens  int64
 	StepTurns   int
-	JobCost     float64
+	JobTokens   int64
+}
+
+// Gateway is where the runtime sends its requests. Its zero value means the
+// bob profile and that profile's own defaults; parse applies them, and
+// Base may also come from BOB_GATEWAY_URL for a profile that has none.
+type Gateway struct {
+	Profile   string
+	Base      string
+	UserAgent string
+}
+
+// Models names the model of each agent role. Builder and Reviewer are
+// required. SpecWriter and Tester default to Reviewer.
+type Models struct {
+	Builder    string
+	Reviewer   string
+	SpecWriter string
+	Tester     string
 }
 
 // Config is a validated .factory.yml with defaults applied.
 type Config struct {
-	Language  string
-	Base      string
-	Checks    []string
-	Reviewers []string
-	Protected []string
-	Limits    Limits
+	Language    string
+	Base        string
+	Checks      []string
+	Reviewers   []string
+	Protected   []string
+	Gateway     Gateway
+	Models      Models
+	AutoPublish bool
+	Limits      Limits
 }
 
 // alwaysProtected applies whatever the file lists.
@@ -78,44 +101,76 @@ var (
 			// pnpm and Yarn may keep a committed tool where the checks run it.
 			"node_modules/"},
 	}
-	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepCost: 5, StepTurns: 200, JobCost: 20}
-	reviewerName  = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTokens: 400000, StepTurns: 200, JobTokens: 2000000}
+	// defaultGateway is the bob profile with its own base. It is what a config
+	// that says nothing about a gateway uses.
+	defaultGateway = Gateway{Profile: "bob", Base: gatewayBase("bob")}
+	reviewerName   = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 )
+
+// gatewayURLVariable is the environment variable that supplies a gateway's
+// base when the config does not and the profile has no default of its own.
+const gatewayURLVariable = "BOB_GATEWAY_URL"
+
+// gatewayBase is a profile's default base, or "" for a profile that has none.
+func gatewayBase(name string) string {
+	p, _ := gateway.ProfileByName(name)
+	return p.Base
+}
 
 // raw mirrors the file. Limit fields are pointers or nodes, so an explicit
 // zero differs from absent.
 type raw struct {
-	Language  string     `yaml:"language"`
-	Base      string     `yaml:"base"`
-	Checks    []string   `yaml:"checks"`
-	Reviewers []string   `yaml:"reviewers"`
-	Protected []string   `yaml:"protected"`
-	Limits    *rawLimits `yaml:"limits"`
+	Language    string      `yaml:"language"`
+	Base        string      `yaml:"base"`
+	Checks      []string    `yaml:"checks"`
+	Reviewers   []string    `yaml:"reviewers"`
+	Protected   []string    `yaml:"protected"`
+	Gateway     *rawGateway `yaml:"gateway"`
+	Models      *rawModels  `yaml:"models"`
+	AutoPublish *bool       `yaml:"auto-publish"`
+	Limits      *rawLimits  `yaml:"limits"`
+}
+
+type rawGateway struct {
+	Profile   *string `yaml:"profile"`
+	Base      *string `yaml:"base"`
+	UserAgent *string `yaml:"user_agent"`
+}
+
+type rawModels struct {
+	Builder    *string `yaml:"builder"`
+	Reviewer   *string `yaml:"reviewer"`
+	SpecWriter *string `yaml:"spec-writer"`
+	Tester     *string `yaml:"tester"`
 }
 
 type rawLimits struct {
 	Rounds      *int      `yaml:"rounds"`
 	StepTimeout *string   `yaml:"step-timeout"`
-	StepCost    yaml.Node `yaml:"step-cost"`
+	StepTokens  yaml.Node `yaml:"step-tokens"`
 	StepTurns   *int      `yaml:"step-turns"`
-	JobCost     yaml.Node `yaml:"job-cost"`
+	JobTokens   yaml.Node `yaml:"job-tokens"`
+	// The Bobcoin limits are gone; the reader names what replaced them.
+	StepCost yaml.Node `yaml:"step-cost"`
+	JobCost  yaml.Node `yaml:"job-cost"`
 }
 
-// Unlimited is what `unlimited` gives step-cost and job-cost: a cap that no
-// job comes near. It is finite, so it can be saved and given to Bob as a
-// number; Bob reads 0 as no cap, which a mistyped limit must never become.
+// Unlimited is what `unlimited` gives step-tokens and job-tokens: a cap that
+// no job comes near. It is finite, so it can be saved and given to the runtime
+// as a number; zero must never stand for a limit a mistyped entry forgot.
 const Unlimited = 1e9
 
-// cost reads a cost limit: a positive finite number, or the word unlimited.
-func cost(n *yaml.Node, name string) (float64, error) {
+// tokens reads a token limit: a positive whole number, or the word unlimited.
+func tokens(n *yaml.Node, name string) (int64, error) {
 	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && n.Value == "unlimited" {
 		return Unlimited, nil
 	}
-	var f float64
-	if n.Kind != yaml.ScalarNode || (n.Tag != "!!int" && n.Tag != "!!float") || n.Decode(&f) != nil || !isPositiveFinite(f) {
-		return 0, fmt.Errorf("limits.%s: must be a positive finite number or unlimited", name)
+	var v int64
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!int" || n.Decode(&v) != nil || v <= 0 {
+		return 0, fmt.Errorf("limits.%s: must be a positive whole number or unlimited", name)
 	}
-	return min(f, Unlimited), nil
+	return min(v, int64(Unlimited)), nil
 }
 
 // DefaultProtected is what a config of the language protects if it does not
@@ -168,6 +223,7 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 		Base:      "main",
 		Reviewers: append([]string(nil), defaultReviewers...),
 		Protected: DefaultProtected(r.Language),
+		Gateway:   defaultGateway,
 		Limits:    defaultLimits,
 	}
 	if r.Base != "" {
@@ -219,15 +275,89 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 		cfg.Protected = r.Protected
 	}
 
+	if err := applyGateway(&cfg.Gateway, r.Gateway); err != nil {
+		return Config{}, nil, err
+	}
+	if r.AutoPublish != nil {
+		cfg.AutoPublish = *r.AutoPublish
+	}
 	if r.Limits != nil {
 		if err := applyLimits(&cfg.Limits, r.Limits); err != nil {
 			return Config{}, nil, err
 		}
 	}
+	if err := applyModels(&cfg.Models, r.Models); err != nil {
+		return Config{}, nil, err
+	}
 	return cfg, nil, nil
 }
 
+// applyGateway resolves the gateway block. A profile's own base is the
+// default; a profile without one, such as litellm, takes gateway.base or
+// BOB_GATEWAY_URL.
+func applyGateway(g *Gateway, r *rawGateway) error {
+	profile := g.Profile
+	if r != nil && r.Profile != nil {
+		profile = *r.Profile
+	}
+	p, ok := gateway.ProfileByName(profile)
+	if !ok {
+		return fmt.Errorf("gateway.profile: %q is not one the factory knows (bob, litellm)", profile)
+	}
+	base := p.Base
+	if r != nil && r.Base != nil {
+		if *r.Base == "" {
+			return errors.New("gateway.base: must not be empty")
+		}
+		base = *r.Base
+	}
+	if base == "" {
+		base = os.Getenv(gatewayURLVariable)
+	}
+	if base == "" {
+		return fmt.Errorf("gateway.base: the %s profile has no default base: set gateway.base or %s", p.Name, gatewayURLVariable)
+	}
+	g.Profile, g.Base = p.Name, base
+	if r != nil && r.UserAgent != nil {
+		g.UserAgent = *r.UserAgent
+	}
+	return nil
+}
+
+// applyModels requires builder and reviewer, and defaults the other roles to
+// the reviewer's model.
+func applyModels(m *Models, r *rawModels) error {
+	if r == nil || r.Builder == nil || *r.Builder == "" || r.Reviewer == nil || *r.Reviewer == "" {
+		return errors.New("models.builder and models.reviewer: both are required")
+	}
+	*m = Models{Builder: *r.Builder, Reviewer: *r.Reviewer, SpecWriter: *r.Reviewer, Tester: *r.Reviewer}
+	if r.SpecWriter != nil {
+		if *r.SpecWriter == "" {
+			return errors.New("models.spec-writer: must not be empty")
+		}
+		m.SpecWriter = *r.SpecWriter
+	}
+	if r.Tester != nil {
+		if *r.Tester == "" {
+			return errors.New("models.tester: must not be empty")
+		}
+		m.Tester = *r.Tester
+	}
+	return nil
+}
+
 func applyLimits(l *Limits, r *rawLimits) error {
+	for _, old := range []struct {
+		node      yaml.Node
+		name, now string
+	}{
+		{r.StepCost, "step-cost", "step-tokens"},
+		{r.JobCost, "job-cost", "job-tokens"},
+	} {
+		if old.node.Kind != 0 {
+			return fmt.Errorf("limits.%s: was a Bobcoin limit, which the gateway does not report; use limits.%s", old.name, old.now)
+		}
+	}
 	if r.Rounds != nil {
 		if *r.Rounds < 0 {
 			return errors.New("limits.rounds: must not be negative")
@@ -244,12 +374,12 @@ func applyLimits(l *Limits, r *rawLimits) error {
 		}
 		l.StepTimeout = d
 	}
-	if r.StepCost.Kind != 0 {
-		c, err := cost(&r.StepCost, "step-cost")
+	if r.StepTokens.Kind != 0 {
+		v, err := tokens(&r.StepTokens, "step-tokens")
 		if err != nil {
 			return err
 		}
-		l.StepCost = c
+		l.StepTokens = v
 	}
 	if r.StepTurns != nil {
 		if *r.StepTurns <= 0 {
@@ -257,12 +387,12 @@ func applyLimits(l *Limits, r *rawLimits) error {
 		}
 		l.StepTurns = *r.StepTurns
 	}
-	if r.JobCost.Kind != 0 {
-		c, err := cost(&r.JobCost, "job-cost")
+	if r.JobTokens.Kind != 0 {
+		v, err := tokens(&r.JobTokens, "job-tokens")
 		if err != nil {
 			return err
 		}
-		l.JobCost = c
+		l.JobTokens = v
 	}
 	return nil
 }
@@ -322,8 +452,4 @@ func protects(pattern, name string) bool {
 
 func isGlob(s string) bool {
 	return strings.ContainsAny(s, "*?[")
-}
-
-func isPositiveFinite(f float64) bool {
-	return f > 0 && !math.IsInf(f, 0)
 }
