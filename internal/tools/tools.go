@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -208,7 +209,9 @@ func (s *Set) readFile(argsJSON string) (string, error) {
 	if err != nil {
 		return toolError("read_file: %v", err), nil
 	}
-	return string(b), nil
+	// A lockfile or generated file can be larger than the whole step's
+	// context, so a read is capped like a command's output.
+	return capOutput(string(b)), nil
 }
 
 func (s *Set) writeFile(argsJSON string) (string, error) {
@@ -286,20 +289,92 @@ func (s *Set) glob(argsJSON string) (string, error) {
 	if _, _, err := s.resolve(args.Pattern); err != nil {
 		return toolError("glob: %v", err), nil
 	}
-	matches, err := filepath.Glob(filepath.Join(s.dir, filepath.FromSlash(args.Pattern)))
-	if err != nil {
-		return toolError("glob: %v", err), nil
-	}
+	pattern := filepath.ToSlash(filepath.Clean(filepath.FromSlash(args.Pattern)))
 	var rels []string
-	for _, m := range matches {
-		rel, err := filepath.Rel(s.dir, m)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
+	if strings.Contains(pattern, "**") {
+		// filepath.Glob reads ** as *, so it never sees a deep file. Walk the
+		// step's directory instead, and match each path with ** as any depth.
+		err := filepath.WalkDir(s.dir, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if p == s.dir {
+					return walkErr
+				}
+				return nil
+			}
+			rel, err := filepath.Rel(s.dir, p)
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return nil
+			}
+			rel = filepath.ToSlash(rel)
+			ok, err := matchAnyDepth(pattern, rel)
+			if err != nil {
+				return err
+			}
+			if ok {
+				rels = append(rels, rel)
+			}
+			return nil
+		})
+		if err != nil {
+			return toolError("glob: %v", err), nil
 		}
-		rels = append(rels, filepath.ToSlash(rel))
+	} else {
+		matches, err := filepath.Glob(filepath.Join(s.dir, filepath.FromSlash(pattern)))
+		if err != nil {
+			return toolError("glob: %v", err), nil
+		}
+		for _, m := range matches {
+			rel, err := filepath.Rel(s.dir, m)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			rels = append(rels, filepath.ToSlash(rel))
+		}
 	}
 	slices.Sort(rels)
 	return strings.Join(rels, "\n"), nil
+}
+
+// matchAnyDepth reports whether rel matches pattern, where a whole pattern
+// segment of ** matches any number of path segments, including none. Every
+// other segment is a path.Match glob.
+func matchAnyDepth(pattern, rel string) (bool, error) {
+	pat, name := strings.Split(pattern, "/"), strings.Split(rel, "/")
+	type state struct{ i, j int }
+	seen := map[state]bool{}
+	memo := map[state]bool{}
+	var match func(i, j int) (bool, error)
+	match = func(i, j int) (bool, error) {
+		st := state{i, j}
+		if seen[st] {
+			return memo[st], nil
+		}
+		seen[st] = true
+		var ok bool
+		var err error
+		defer func() { memo[st] = ok }()
+		if i == len(pat) {
+			ok = j == len(name)
+			return ok, nil
+		}
+		if pat[i] == "**" {
+			for k := j; k <= len(name); k++ {
+				if ok, err = match(i+1, k); err != nil || ok {
+					return ok, err
+				}
+			}
+			return false, nil
+		}
+		if j == len(name) {
+			return false, nil
+		}
+		if ok, err = path.Match(pat[i], name[j]); err != nil || !ok {
+			return false, err
+		}
+		ok, err = match(i+1, j+1)
+		return ok, err
+	}
+	return match(0, 0)
 }
 
 func (s *Set) grep(argsJSON string) (string, error) {
@@ -347,6 +422,11 @@ func (s *Set) grep(argsJSON string) (string, error) {
 		for i, line := range strings.Split(string(b), "\n") {
 			if re.MatchString(line) {
 				fmt.Fprintf(&out, "%s:%d:%s\n", rel, i+1, line)
+				// A search of a large tree can find more than the step's
+				// context holds; stop at the same cap as a command's output.
+				if out.Len() > maxOutput {
+					return fs.SkipAll
+				}
 			}
 		}
 		return nil
@@ -354,7 +434,7 @@ func (s *Set) grep(argsJSON string) (string, error) {
 	if err != nil {
 		return toolError("grep: %v", err), nil
 	}
-	return out.String(), nil
+	return capOutput(out.String()), nil
 }
 
 func (s *Set) bash(ctx context.Context, argsJSON string) (string, error) {

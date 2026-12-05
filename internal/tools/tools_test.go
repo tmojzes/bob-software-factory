@@ -255,6 +255,44 @@ func TestBash(t *testing.T) {
 	}
 }
 
+// A file or a search result larger than the cap is cut like a command's
+// output, with the marker that says so: one lockfile must not blow the step's
+// context.
+func TestReadAndGrepAreCapped(t *testing.T) {
+	big := strings.Repeat("x", maxOutput+1000)
+	dir := tree(t, map[string]string{"big.txt": big})
+	s := NewSet(dir, false, nil, nil, nil)
+
+	got, err := s.Execute(context.Background(), "read_file", `{"path":"big.txt"}`)
+	if err != nil {
+		t.Fatalf("read_file big: %v", err)
+	}
+	if !strings.Contains(got, truncatedMarker) {
+		t.Errorf("read_file big output has no truncation marker")
+	}
+	if n := len(got); n > maxOutput+len(truncatedMarker)+1 {
+		t.Errorf("read_file big output is %d bytes, want at most %d plus the marker", n, maxOutput)
+	}
+
+	// A search with more matching lines than the cap is cut too.
+	var matches strings.Builder
+	for range 5000 {
+		matches.WriteString("needle in a line\n")
+	}
+	dir = tree(t, map[string]string{"many.txt": matches.String()})
+	s = NewSet(dir, false, nil, nil, nil)
+	got, err = s.Execute(context.Background(), "grep", `{"pattern":"needle","path":"many.txt"}`)
+	if err != nil {
+		t.Fatalf("grep big: %v", err)
+	}
+	if !strings.Contains(got, truncatedMarker) {
+		t.Errorf("grep big output has no truncation marker")
+	}
+	if n := len(got); n > maxOutput+len(truncatedMarker)+1 {
+		t.Errorf("grep big output is %d bytes, want at most %d plus the marker", n, maxOutput)
+	}
+}
+
 // The bash timeout comes from timeout_seconds and is capped at five minutes.
 func TestBashTimeout(t *testing.T) {
 	cases := []struct {
@@ -357,6 +395,29 @@ func TestGlobGrep(t *testing.T) {
 	}
 	if !strings.Contains(got, "sub/b.go") {
 		t.Errorf("glob(**/*.go) = %q, want sub/b.go", got)
+	}
+
+	// ** means any depth, not one directory: a deep file the description
+	// promises is found.
+	deep := tree(t, map[string]string{
+		"a.go":                           "package a\n",
+		"one/testdata/x.json":            "{}\n",
+		"one/two/testdata/deep.json":     "{}\n",
+		"one/two/testdata/other.txt":     "no\n",
+		"one/two/testdata/nested/z.json": "{}\n",
+	})
+	ds := NewSet(deep, false, nil, nil, nil)
+	got, err = ds.Execute(context.Background(), "glob", `{"pattern":"**/testdata/*.json"}`)
+	if err != nil {
+		t.Fatalf("glob ** deep: %v", err)
+	}
+	for _, want := range []string{"one/testdata/x.json", "one/two/testdata/deep.json"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("glob(**/testdata/*.json) = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "nested/z.json") || strings.Contains(got, "other.txt") {
+		t.Errorf("glob(**/testdata/*.json) = %q, want only the .json files directly in a testdata directory", got)
 	}
 
 	got, err = s.Execute(context.Background(), "grep", `{"pattern":"func Foo","path":""}`)
