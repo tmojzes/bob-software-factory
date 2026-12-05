@@ -24,9 +24,16 @@ import (
 // the rule is the first one that does. Its Responses are handed out in order,
 // one per request, and the last one repeats. An empty Match matches every
 // request. A rule without responses answers with an empty success.
+//
+// RepeatFrom makes the exhausted responses start again at that index instead
+// of repeating the last one. A step that takes several requests, such as a
+// tool call and then the answer, is then repeated whole, as a caller that
+// scripts answers rather than requests wants. Nil keeps the last-response
+// behaviour.
 type Rule struct {
-	Match     string
-	Responses []Response
+	Match      string
+	Responses  []Response
+	RepeatFrom *int
 }
 
 // Response is one answer of the fake gateway.
@@ -323,7 +330,11 @@ func (s *Server) nextResponse(user string) Response {
 		}
 		n := s.next[i]
 		if n >= len(rule.Responses) {
-			n = len(rule.Responses) - 1
+			if rule.RepeatFrom != nil && *rule.RepeatFrom >= 0 && *rule.RepeatFrom < len(rule.Responses) {
+				n = *rule.RepeatFrom
+			} else {
+				n = len(rule.Responses) - 1
+			}
 		}
 		s.next[i] = n + 1
 		return rule.Responses[n]

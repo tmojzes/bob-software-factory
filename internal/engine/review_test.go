@@ -7,24 +7,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
+	"github.com/tmojzes/bob-software-factory/internal/fakegw"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 func TestReviewPasses(t *testing.T) {
 	f := newFixture(t)
-	f.bobs(works, map[string][]fakebin.Response{
-		"spec":        {{Final: pass, Cost: 0.25, Sh: "while ! test -e ../review-security.pid; do sleep 0.05; done; ls .."}},
+	h := f.reviewingJob()
+	f.bobs(works, map[string][]answer{
+		"spec":        {{Final: pass, Cost: 0.25}},
 		"security":    {{Final: pass, Sleep: time.Second}},
 		"concurrency": {{Final: pass, Cost: 0.125}},
 	})
-	h := f.reviewingJob()
 	j := f.steps(h, job.Publishing)
-	if j.ReviewedHead != j.CheckedHead || j.CheckedHead == "" || !near(j.Cost, 0.875) || j.Round != 1 || j.RoundsLeft != 3 {
+	if j.ReviewedHead != j.CheckedHead || j.CheckedHead == "" || j.Cost != tokens(0.875) || j.Round != 1 || j.RoundsLeft != 3 {
 		t.Errorf("job = %+v", j)
 	}
 	calls := callsTo(t, "reviewer")
@@ -39,8 +41,8 @@ func TestReviewPasses(t *testing.T) {
 		if got, _ := filepath.EvalSymlinks(c.Dir); got != verify {
 			t.Errorf("in %s", c.Dir)
 		}
-		if arg(c, "--disable-tool-groups") == "" || arg(c, "--resume") != "" || arg(c, "--max-cost") != "5" || arg(c, "--max-turns") != "77" {
-			t.Errorf("args = %v", c.Args)
+		if arg(c, "--disable-tool-groups") == "" || c.Resume || arg(c, "--max-cost") != "5" || arg(c, "--max-turns") != "2" {
+			t.Errorf("request = %+v", c)
 		}
 		contains(t, c.Prompt, specText("T"), "+work", "- PASS `true`")
 	}
@@ -48,7 +50,7 @@ func TestReviewPasses(t *testing.T) {
 		t.Errorf("review = %q", got)
 	}
 	log := readFile(t, f.path(1, "rounds/1/review-spec.jsonl"))
-	contains(t, log, "review-spec.pid", "review-security.pid", `"type":"result"`)
+	contains(t, log, `"kind":"final"`)
 	if exists(f.path(1, "rounds/1/findings.md")) {
 		t.Error("there are findings")
 	}
@@ -56,11 +58,11 @@ func TestReviewPasses(t *testing.T) {
 
 func TestAllReviewersFinishBeforeBuilder(t *testing.T) {
 	f := newFixture(t)
-	f.bobs(works, map[string][]fakebin.Response{
+	h := f.reviewingJob()
+	f.bobs(works, map[string][]answer{
 		"security": {{Final: changes}},
 		"spec":     {{Final: pass, Sleep: 2 * time.Second}},
 	})
-	h := f.reviewingJob()
 	j := f.steps(h, job.Building)
 	if n := len(callsTo(t, "builder")); n != 0 {
 		t.Errorf("%d calls of the builder", n)
@@ -76,29 +78,30 @@ func TestAllReviewersFinishBeforeBuilder(t *testing.T) {
 
 func TestReviewersGetEqualShare(t *testing.T) {
 	f := newFixture(t)
-	// What they cost does not matter: they divide one snapshot of the budget.
-	f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: pass, Cost: 1}}})
 	h := f.reviewingJob()
-	f.set(h, func(j *job.Job) { j.Cost = j.CostBudget - 3 })
+	// What they cost does not matter: they divide one snapshot of the budget.
+	f.bobs(works, map[string][]answer{"spec": {{Final: pass, Cost: 1}}})
+	f.set(h, func(j *job.Job) { j.Cost = j.CostBudget - tokens(3) })
 	j := f.steps(h, job.Publishing)
 	for _, c := range callsTo(t, "reviewer") {
 		if arg(c, "--max-cost") != "1" {
-			t.Errorf("args = %v", c.Args)
+			t.Errorf("request = %+v", c)
 		}
 	}
-	if !near(j.Cost, j.CostBudget-2) {
+	if j.Cost != j.CostBudget-tokens(2) {
 		t.Errorf("job = %+v", j)
 	}
 }
 
 func TestBadVerdictRetriedOnce(t *testing.T) {
-	bad := fakebin.Response{Final: "Looks good to me.", Cost: 0.25}
+	bad := answer{Final: "Looks good to me.", Cost: 0.25}
 	t.Run("then good", func(t *testing.T) {
 		f := newFixture(t)
-		f.bobs(works, map[string][]fakebin.Response{"security": {bad, {Final: pass, Cost: 0.25}}})
-		j := f.steps(f.reviewingJob(), job.Publishing)
+		h := f.reviewingJob()
+		f.bobs(works, map[string][]answer{"security": {bad, {Final: pass, Cost: 0.25}}})
+		j := f.steps(h, job.Publishing)
 		calls := callsTo(t, "reviewer security")
-		if len(calls) != 2 || len(callsTo(t, "reviewer")) != 4 || !near(j.Cost, 1) {
+		if len(calls) != 2 || len(callsTo(t, "reviewer")) != 4 || j.Cost != tokens(1) {
 			t.Fatalf("%d calls, job = %+v", len(calls), j)
 		}
 		contains(t, calls[1].Prompt, "Looks good to me.", "does not begin with VERDICT")
@@ -108,10 +111,10 @@ func TestBadVerdictRetriedOnce(t *testing.T) {
 	})
 	t.Run("twice", func(t *testing.T) {
 		f := newFixture(t)
-		f.bobs(works, map[string][]fakebin.Response{"security": {bad, bad, {Final: pass}}})
 		h := f.reviewingJob()
+		f.bobs(works, map[string][]answer{"security": {bad, bad, {Final: pass}}})
 		j := f.steps(h, job.Stuck)
-		if j.Next != job.Reviewing || j.BobFailed || !near(j.Cost, 1) || j.CheckedHead == "" || j.ReviewedHead != "" {
+		if j.Next != job.Reviewing || j.BobFailed || j.Cost != tokens(1) || j.CheckedHead == "" || j.ReviewedHead != "" {
 			t.Errorf("job = %+v", j)
 		}
 		contains(t, j.StuckReason, "reviewer security", "Looks good to me.")
@@ -131,26 +134,27 @@ func TestBadVerdictRetriedOnce(t *testing.T) {
 }
 
 func TestFailedReviewerRetriedOnce(t *testing.T) {
-	failure := fakebin.Response{Status: "failed", Final: pass, Cost: 0.25}
+	failure := answer{Status: "failed", Final: pass, Cost: 0.25}
 	for name, c := range map[string]struct {
-		responses []fakebin.Response
+		responses []answer
 		want      job.Stage
 		cost      float64
 		bobFailed bool
 	}{
-		"then good":  {[]fakebin.Response{failure, {Final: pass}}, job.Publishing, 0.75, false},
-		"twice":      {[]fakebin.Response{failure, failure, {Final: pass}}, job.Stuck, 1, true},
-		"then bad":   {[]fakebin.Response{failure, {Final: "hm"}, {Final: pass}}, job.Stuck, 0.75, false},
-		"then limit": {[]fakebin.Response{failure, {ErrorEvent: "limit", Cost: 0.25}, {Final: pass}}, job.Stuck, 1, false},
+		"then good":  {[]answer{failure, {Final: pass}}, job.Publishing, 0.75, false},
+		"twice":      {[]answer{failure, failure, {Final: pass}}, job.Stuck, 1, true},
+		"then bad":   {[]answer{failure, {Final: "hm"}, {Final: pass}}, job.Stuck, 0.75, false},
+		"then limit": {[]answer{failure, {ErrorEvent: "limit", Cost: 0.25}, {Final: pass}}, job.Stuck, 1, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.bobs(works, map[string][]fakebin.Response{"spec": c.responses})
-			j := f.steps(f.reviewingJob(), c.want)
+			h := f.reviewingJob()
+			f.bobs(works, map[string][]answer{"spec": c.responses})
+			j := f.steps(h, c.want)
 			if n := len(callsTo(t, "reviewer spec")); n != 2 || len(callsTo(t, "reviewer")) != 4 {
 				t.Errorf("%d calls", n)
 			}
-			if !near(j.Cost, c.cost) || j.BobFailed != c.bobFailed || j.Stage == job.Stuck && j.Next != job.Reviewing {
+			if j.Cost != tokens(c.cost) || j.BobFailed != c.bobFailed || j.Stage == job.Stuck && j.Next != job.Reviewing {
 				t.Errorf("job = %+v", j)
 			}
 		})
@@ -159,32 +163,50 @@ func TestFailedReviewerRetriedOnce(t *testing.T) {
 
 func TestReviewLimits(t *testing.T) {
 	for name, c := range map[string]struct {
-		response fakebin.Response
+		response answer
 		reason   string
 	}{
-		"cost":    {fakebin.Response{ErrorEvent: "limit", Cost: 5}, "cost limit"},
-		"turns":   {fakebin.Response{ErrorEvent: "limit", Cost: 1}, "turn limit"},
-		"timeout": {fakebin.Response{Sleep: time.Minute}, "timed out"},
+		"cost":    {answer{ErrorEvent: "limit", Cost: 5}, "token limit"},
+		"turns":   {answer{ErrorEvent: "limit", Cost: 1}, "turn limit"},
+		"timeout": {answer{Sleep: time.Minute}, "timed out"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
+			h := f.reviewingJob()
 			// The others end after it, and before it.
-			f.bobs(works, map[string][]fakebin.Response{
+			f.bobs(works, map[string][]answer{
 				"concurrency": {c.response},
 				"spec":        {{Final: pass, Cost: 0.25, Sleep: time.Second / 2}},
 				"security":    {{Final: changes, Cost: 0.25}},
 			})
-			h := f.reviewingJob()
 			if name == "timeout" {
 				f.checks(`"true"`, "30s", "2s")
+				// Reviewers are read-only, so a hanging tool cannot hold the
+				// step; the timeout comes from the runner as the runtime
+				// reports it.
+				real := f.engine.Runner
+				f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+					if strings.HasPrefix(r.Prompt, "ROLE: reviewer concurrency") {
+						select {
+						case <-ctx.Done():
+						case <-time.After(r.Timeout):
+						}
+						return runtime.Result{}, runtime.ErrTimeout
+					}
+					return real.Run(ctx, r)
+				})
 			}
 			j := f.steps(h, job.Stuck)
-			if j.Next != job.Reviewing || !near(j.Cost, 1+c.response.Cost) || j.Round != 1 || j.CheckedHead == "" {
+			if j.Next != job.Reviewing || j.Cost != tokens(1+c.response.Cost) || j.Round != 1 || j.CheckedHead == "" {
 				t.Errorf("job = %+v", j)
 			}
 			contains(t, j.StuckReason, "reviewer concurrency", c.reason)
-			if n := len(callsTo(t, "reviewer")); n != 3 {
-				t.Errorf("%d calls", n)
+			want := 3
+			if name == "timeout" {
+				want = 2 // the hung one made no call
+			}
+			if n := len(callsTo(t, "reviewer")); n != want {
+				t.Errorf("%d calls, want %d", n, want)
 			}
 			for _, name := range []string{"spec", "security"} {
 				if !exists(f.path(1, "rounds/1/review-"+name+".json")) {
@@ -205,9 +227,9 @@ func TestReviewLimits(t *testing.T) {
 	})
 	t.Run("budget for a retry", func(t *testing.T) {
 		f := newFixture(t)
-		f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: "hm", Cost: 3}}})
+		f.bobs(works, map[string][]answer{"spec": {{Final: "hm", Cost: 3}}})
 		h := f.reviewingJob()
-		f.set(h, func(j *job.Job) { j.Cost = j.CostBudget - 3 })
+		f.set(h, func(j *job.Job) { j.Cost = j.CostBudget - tokens(3) })
 		j := f.steps(h, job.Stuck)
 		if j.Next != job.Reviewing || len(callsTo(t, "reviewer")) != 3 {
 			t.Errorf("job = %+v", j)
@@ -218,22 +240,22 @@ func TestReviewLimits(t *testing.T) {
 
 func TestReviewHaltsWhenBobIsUnavailable(t *testing.T) {
 	f := newFixture(t)
-	f.bobs(works, map[string][]fakebin.Response{
+	h := f.reviewingJob()
+	f.bobs(works, map[string][]answer{
 		"spec":        {{Final: pass, Cost: 0.25}},
 		"concurrency": {{Stderr: noKey, NoResult: true, Exit: 1, Sleep: time.Second}, {Final: pass}},
 		"security":    {{Final: pass, Sleep: time.Minute}, {Final: pass}},
 	})
-	h := f.reviewingJob()
 	begin := time.Now()
 	err := f.step(h)
-	if !errors.Is(err, bob.ErrUnavailable) || isOwnFault(err) {
+	if !errors.Is(err, runtime.ErrUnavailable) || isOwnFault(err) {
 		t.Fatalf("err = %v", err)
 	}
 	contains(t, err.Error(), "job 1", "concurrency")
 	if took := time.Since(begin); took > 30*time.Second {
 		t.Errorf("it took %s", took)
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || !near(j.Cost, 0.75) || j.ReviewedHead != "" {
+	if j := f.job(1); j.Stage != job.Reviewing || j.Cost != tokens(0.75) || j.ReviewedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
 	if left, _ := filepath.Glob(f.path(1, "*.pid")); len(left) != 0 {
@@ -251,13 +273,13 @@ func TestReviewHaltsWhenBobIsUnavailable(t *testing.T) {
 
 func TestReviewHaltsOnWhatIsNotTheJobsFault(t *testing.T) {
 	f := newFixture(t)
-	f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: pass, Cost: 0.25}}})
 	h := f.reviewingJob()
+	f.bobs(works, map[string][]answer{"spec": {{Final: pass, Cost: 0.25}}})
 	// Its log cannot be written.
-	real := f.engine.Bob
-	f.engine.Bob = bobFunc(func(ctx context.Context, r bob.Request) (bob.Result, error) {
+	real := f.engine.Runner
+	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 		if strings.HasPrefix(r.Prompt, "ROLE: reviewer security") {
-			r.LogPath = filepath.Join(r.LogPath, "x", "y")
+			r.TranscriptPath = filepath.Join(r.TranscriptPath, "x", "y")
 		}
 		return real.Run(ctx, r)
 	})
@@ -265,36 +287,52 @@ func TestReviewHaltsOnWhatIsNotTheJobsFault(t *testing.T) {
 	if err == nil || isOwnFault(err) || !strings.Contains(err.Error(), "security") {
 		t.Fatalf("err = %v", err)
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || !near(j.Cost, 0.75) {
+	if j := f.job(1); j.Stage != job.Reviewing || j.Cost != tokens(0.75) {
 		t.Errorf("job = %+v", j)
 	}
-	if n := len(callsTo(t, "reviewer")); n != 2 {
+	if n := len(callsTo(t, "reviewer")); n != 3 {
 		t.Errorf("%d calls", n)
 	}
 }
 
 func TestReviewCancelled(t *testing.T) {
 	f := newFixture(t)
-	f.bobs(works, map[string][]fakebin.Response{
-		"spec":     {{Final: pass, Cost: 0.25, Sh: "touch ../started"}},
-		"security": {{Final: pass, Sh: "while ! test -e ../started; do sleep 0.05; done; sleep 0.5; touch ../both", Sleep: time.Minute}, {Final: pass}},
-	})
 	h := f.reviewingJob()
-	if err := f.engine.reviewStep(cancelWhen(t, f.path(1, "both")), h, f.config()); !errors.Is(err, context.Canceled) {
+	f.bobs(works, map[string][]answer{
+		"spec":     {{Final: pass, Cost: 0.25}},
+		"security": {{Final: pass}, {Final: pass}},
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	real := f.engine.Runner
+	var once sync.Once
+	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+		if strings.HasPrefix(r.Prompt, "ROLE: reviewer spec") {
+			res, err := real.Run(ctx, r)
+			once.Do(func() { close(started) })
+			return res, err
+		}
+		if strings.HasPrefix(r.Prompt, "ROLE: reviewer security") {
+			<-started
+			cancel()
+			<-ctx.Done()
+			return runtime.Result{}, ctx.Err()
+		}
+		return real.Run(ctx, r)
+	})
+	if err := f.engine.reviewStep(ctx, h, f.config()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || !near(j.Cost, 0.75) || exists(f.path(1, "stuck.md")) {
+	if j := f.job(1); j.Stage != job.Reviewing || j.Cost != tokens(0.75) || exists(f.path(1, "stuck.md")) {
 		t.Errorf("job = %+v", j)
 	}
-	ended := f.orphan(1, "review-security.pid")
+	f.engine.Runner = real
 	f.steps(h, job.Publishing)
-	if !ended() {
-		t.Error("the interrupted reviewer is still running")
-	}
 }
 
 func TestReviewerChangedTree(t *testing.T) {
-	for name, sh := range map[string]string{
+	for name, damage := range map[string]string{
 		"moves HEAD":       "git commit --quiet --allow-empty -m mine",
 		"edits a file":     "echo better > work.txt",
 		"adds a file":      "touch new.txt",
@@ -304,8 +342,18 @@ func TestReviewerChangedTree(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.forge()
-			f.bobs(works, map[string][]fakebin.Response{"security": {{Final: pass, Sh: sh}, {Final: pass}}})
 			h := f.reviewingJob()
+			f.bobs(works, map[string][]answer{"security": {{Final: pass}, {Final: pass}}})
+			// A read-only reviewer cannot run a command, so the test changes
+			// the checkout itself, at the same point.
+			real, damaged := f.engine.Runner, false
+			f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+				if strings.HasPrefix(r.Prompt, "ROLE: reviewer security") && !damaged {
+					damaged = true
+					sh(t, f.path(1, "verify"), damage)
+				}
+				return real.Run(ctx, r)
+			})
 			j := f.steps(h, job.Stuck)
 			if j.Next != job.Reviewing || j.ReviewedHead != "" {
 				t.Errorf("job = %+v", j)
@@ -341,12 +389,22 @@ func TestReviewersReadTheCheckedCommit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: pass, Sh: "cat work.txt; ls; git status --porcelain"}}})
+			f.bobs(works, nil)
 			h := f.reviewingJob()
+			// Reviewers are read-only, so the spec reviewer reads the file it
+			// judges with the read tool.
+			f.gw.Script(
+				fakegw.Rule{Match: "ROLE: reviewer spec", Responses: []fakegw.Response{
+					{ToolCalls: []fakegw.ToolCall{{ID: "call_1", Name: "read_file", Arguments: `{"path":"work.txt"}`}}},
+					{Final: pass},
+				}},
+				fakegw.Rule{Match: "ROLE: reviewer concurrency", Responses: []fakegw.Response{{Final: pass}}},
+				fakegw.Rule{Match: "ROLE: reviewer security", Responses: []fakegw.Response{{Final: pass}}},
+			)
 			sh(t, f.path(1, "verify"), damage)
 			j := f.steps(h, job.Publishing)
 			log := readFile(t, f.path(1, "rounds/1/review-spec.jsonl"))
-			contains(t, log, `"output":"work\nwork.txt\n"`)
+			contains(t, log, `"kind":"tool-result"`, "work\\n")
 			if git(t, f.path(1, "verify"), "rev-parse", "HEAD") != j.ReviewedHead || exists(f.path(1, "verify.new")) || exists(f.path(1, "verify.old")) {
 				t.Error("the checkout was not replaced")
 			}
@@ -396,7 +454,7 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 	})
 	t.Run("CHANGES", func(t *testing.T) {
 		f := newFixture(t)
-		f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: changes}}})
+		f.bobs(works, map[string][]answer{"spec": {{Final: changes}}})
 		h := f.reviewingJob()
 		before := f.job(1)
 		f.steps(h, job.Building)
@@ -481,11 +539,11 @@ func TestReviewerGoneFromBaseRepeatsTheChecks(t *testing.T) {
 	f.upstream(".factory/reviewers/extra.md", "Look.\n")
 	f.upstream(".factory.yml", testConfig+"reviewers: [spec, extra]\n")
 	f.cfg = nil
-	fakebin.Script(t, []fakebin.Rule{
-		{Match: "ROLE: builder", Responses: works},
-		{Match: "ROLE: reviewer spec", Responses: []fakebin.Response{{Final: pass}}},
-		{Match: "ROLE: reviewer extra", Responses: []fakebin.Response{{Final: pass}}},
-	})
+	f.rules(
+		rule{Match: "ROLE: builder", Responses: works},
+		rule{Match: "ROLE: reviewer spec", Responses: []answer{{Final: pass}}},
+		rule{Match: "ROLE: reviewer extra", Responses: []answer{{Final: pass}}},
+	)
 	h := f.reviewingJob()
 	git(t, f.other, "rm", "--quiet", ".factory/reviewers/extra.md")
 	f.upstream(".factory.yml", testConfig+"reviewers: [spec]\n")

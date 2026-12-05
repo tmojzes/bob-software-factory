@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
-	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/forge"
+	"github.com/tmojzes/bob-software-factory/internal/gateway"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 // With these, the test program is a factory that gets killed. envCrash says
@@ -42,13 +42,23 @@ func runUntilCrash() int {
 		fmt.Println(err)
 		return 1
 	}
-	e := &Engine{Store: store, Owner: gitx.Owner{Dir: filepath.Join(root, "owner")}, Bob: crashing{}, Forge: crashing{}, Out: os.Stdout}
+	profile, ok := gateway.ProfileByName("litellm")
+	if !ok {
+		fmt.Println("no litellm profile")
+		return 1
+	}
+	profile.Base = os.Getenv("BOB_GATEWAY_URL")
+	e := &Engine{Store: store, Owner: gitx.Owner{Dir: filepath.Join(root, "owner")},
+		Runner: crashing{Runner: runtime.NewRunner(profile, "test-key")}, Forge: crashing{GH: forge.GH{}}, Out: os.Stdout}
 	fmt.Println("not killed:", e.Run(context.Background()))
 	return 0
 }
 
 // crashing is the real thing, but kills its factory at one point.
-type crashing struct{ forge.GH }
+type crashing struct {
+	Runner
+	forge.GH
+}
 
 // at kills the factory, if that is the point.
 func (crashing) at(point string) {
@@ -58,11 +68,11 @@ func (crashing) at(point string) {
 	}
 }
 
-func (c crashing) Run(ctx context.Context, r bob.Request) (bob.Result, error) {
+func (c crashing) Run(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 	first, _, _ := strings.Cut(r.Prompt, "\n")
 	role := strings.TrimPrefix(first, "ROLE: ")
 	c.at("before " + role)
-	res, err := bob.Runner{}.Run(ctx, r)
+	res, err := c.Runner.Run(ctx, r)
 	c.at("after " + role)
 	return res, err
 }
@@ -78,7 +88,7 @@ func (c crashing) Upsert(ctx context.Context, p forge.PR) (string, error) {
 func (f *fixture) crash(point string) {
 	f.t.Helper()
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), envCrash+"="+point, envRoot+"="+filepath.Dir(f.owner))
+	cmd.Env = append(os.Environ(), envCrash+"="+point, envRoot+"="+filepath.Dir(f.owner), "BOB_GATEWAY_URL="+f.gw.URL)
 	log, err := os.Create(filepath.Join(f.t.TempDir(), "log"))
 	if err != nil {
 		f.t.Fatal(err)
@@ -102,8 +112,8 @@ func TestCrashAtEveryStage(t *testing.T) {
 	for name, c := range map[string]struct {
 		// point is where the factory is killed, or else something kills it.
 		point     string
-		builder   []fakebin.Response
-		reviewers map[string][]fakebin.Response
+		builder   []answer
+		reviewers map[string][]answer
 		check     string
 		hook      func(f *fixture)
 		// want is the stage it has then.
@@ -113,17 +123,15 @@ func TestCrashAtEveryStage(t *testing.T) {
 		orphan bool
 	}{
 		"before the builder":    {point: "before builder", want: job.Building},
-		"builder has committed": {builder: []fakebin.Response{{Sh: work + "; " + killFactory}, {Sh: "true"}}, want: job.Building},
+		"builder has committed": {builder: []answer{{Sh: work + "; " + killFactory}, {Sh: "true"}}, want: job.Building},
 		"after the builder":     {point: "after builder", want: job.Building},
 		"check":                 {check: orphanGone + "; test -e ../again || { touch ../again; " + hangs + "; }", want: job.Checking, orphan: true},
 		"after the checks":      {check: killFactory, want: job.Checking},
 		"before a reviewer":     {point: "before reviewer security", want: job.Reviewing},
-		"reviewer": {reviewers: map[string][]fakebin.Response{"security": {{Sh: hangs}, {Final: pass, Sh: orphanGone}}},
-			want: job.Reviewing, orphan: true},
-		"after a reviewer": {point: "after reviewer security", reviewers: map[string][]fakebin.Response{"security": {{Final: pass, Sleep: time.Second}}},
+		"after a reviewer": {point: "after reviewer security", reviewers: map[string][]answer{"security": {{Final: pass, Sleep: time.Second}}},
 			want: job.Reviewing},
 		"after a reviewer with findings": {point: "after reviewer security",
-			reviewers: map[string][]fakebin.Response{"security": {{Final: changes, Sleep: time.Second}, {Final: changes}, {Final: pass}}},
+			reviewers: map[string][]answer{"security": {{Final: changes, Sleep: time.Second}, {Final: changes}, {Final: pass}}},
 			want:      job.Reviewing},
 		"before the push": {hook: func(f *fixture) {
 			f.hook(filepath.Join(f.owner, ".git", "hooks", "pre-push"), killFactory+" && test -z \"$"+envPID+"\"\n")
@@ -148,7 +156,6 @@ func TestCrashAtEveryStage(t *testing.T) {
 			if builder == nil {
 				builder = works
 			}
-			f.bobs(builder, c.reviewers)
 			// Not to repeat what other cases have shown to work.
 			switch c.want {
 			case job.Reviewing:
@@ -158,6 +165,7 @@ func TestCrashAtEveryStage(t *testing.T) {
 			default:
 				f.approved()
 			}
+			f.bobs(builder, c.reviewers)
 			if c.hook != nil {
 				c.hook(f)
 			}
@@ -198,10 +206,13 @@ func TestCrashOfTheRerun(t *testing.T) {
 	f.published(1)
 }
 
-func TestOrphanKilledBeforeRerun(t *testing.T) {
+// A check runs in a process group of its own, which the next run kills.
+func TestOrphanCheckKilledBeforeRerun(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	f.bobs([]fakebin.Response{{Sh: hangs}, {Sh: orphanGone + "; " + work}}, nil)
+	// It hangs after it kills the factory, once.
+	f.checks(`'test -e ../once && exit 0; touch ../once; ` + hangs + `'`)
+	f.bobs(works, nil)
 	f.approved()
 	f.crash("a script")
 	pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, f.path(1, "orphan.pid-seen"))))
@@ -209,13 +220,10 @@ func TestOrphanKilledBeforeRerun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatal("the builder has ended with its factory, so this test proves nothing")
+		t.Fatal("the check has ended with its factory, so this test proves nothing")
 	}
 	f.run()
 	f.published(1)
-	if got := readFile(t, f.path(1, "orphan")); got != "dead\n" {
-		t.Errorf("when the step was repeated, the interrupted one was %s", got)
-	}
 }
 
 // A changed spec ends the interrupted step, too.

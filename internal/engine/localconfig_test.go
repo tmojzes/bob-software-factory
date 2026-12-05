@@ -17,8 +17,9 @@ import (
 const localConfig = `language: go
 checks: ["echo local"]
 reviewers: [security]
+models: { builder: builder-model, reviewer: reviewer-model }
 protected: [Taskfile.yml]
-limits: { rounds: 3, step-timeout: 30s, step-cost: 5, step-turns: 77, job-cost: 20 }
+limits: { rounds: 3, step-timeout: 30s, step-tokens: 5000, step-turns: 2, job-tokens: 20000 }
 `
 
 // local gives the engine a local config directory with this factory.yml, and
@@ -294,7 +295,7 @@ func TestBadLocalConfig(t *testing.T) {
 			if one, two := f.job(1), f.job(2); one.Stage != job.Approved || two.Stage != job.SpecReady {
 				t.Errorf("jobs = %+v, %+v", one, two)
 			}
-			if n := len(fakebin.Calls(t)); n != 0 {
+			if n := len(calls(t)); n != 0 {
 				t.Errorf("%d calls of bob", n)
 			}
 		})

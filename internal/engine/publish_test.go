@@ -31,7 +31,7 @@ func TestPublish(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
 	f.checks(`"echo from the check; printf 'a\\033[1mb\\n'"`)
-	f.bobs([]fakebin.Response{{Sh: "echo 'version: 3' > Taskfile.yml && git add . && " + work, Cost: 0.5}}, nil)
+	f.bobs([]answer{{Sh: "echo 'version: 3' > Taskfile.yml && git add . && " + work, Cost: 0.5}}, nil)
 	specMD := strings.Replace(naming("Taskfile.yml"), "## Unproven cloud behaviour\n- none", "## Unproven cloud behaviour\n- what the cloud does", 1)
 	h := f.building(specMD)
 	f.steps(h, job.Checking, job.Reviewing, job.Publishing)
@@ -56,7 +56,7 @@ func TestPublish(t *testing.T) {
 	}
 	text := body(t)
 	contains(t, text, "Protected files changed", "+version: 3", "- what the cloud does", "# T", "| pass |", "from the check", "VERDICT: PASS",
-		"### concurrency", "### security", "### spec", "Rounds: 1", "Cost: $0.50")
+		"### concurrency", "### security", "### spec", "Rounds: 1", "Tokens: 500")
 	if strings.Contains(text, "+work") {
 		t.Error("the diff of other files is there")
 	}
@@ -349,7 +349,7 @@ func TestInterruptedPushIsBuiltOn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.forge()
-			f.bobs([]fakebin.Response{{Sh: work}, {Sh: "true"}}, nil)
+			f.bobs([]answer{{Sh: work}, {Sh: "true"}}, nil)
 			h := f.building(specText("T"))
 			f.steps(h, job.Checking)
 			f.upstream("theirs.txt", "x")

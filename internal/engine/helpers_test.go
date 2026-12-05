@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -9,18 +10,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
+	"github.com/tmojzes/bob-software-factory/internal/fakegw"
 	"github.com/tmojzes/bob-software-factory/internal/forge"
+	"github.com/tmojzes/bob-software-factory/internal/gateway"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
@@ -40,11 +44,24 @@ var template struct {
 	dir  string
 }
 
+// tokenScale turns the old Bobcoin figures that the tests speak in into the
+// tokens the runtime counts, so that a test that says a call cost 0.5 says it
+// used 500 tokens. withinLimits divides whole tokens, so the figures stay
+// exact for the shares the tests use.
+const tokenScale = 1000
+
+// tokens is n old cost units in tokens.
+func tokens(n float64) int64 { return int64(math.Round(n * tokenScale)) }
+
+// units is tokens as old cost units, for the tests that still speak in them.
+func units(n int64) string { return strconv.FormatFloat(float64(n)/tokenScale, 'f', -1, 64) }
+
 const testConfig = `language: go
 base: main
 checks: ["true"]
+models: { builder: builder-model, reviewer: reviewer-model }
 protected: [Taskfile.yml]
-limits: { rounds: 3, step-timeout: 30s, step-cost: 5, step-turns: 77, job-cost: 20 }
+limits: { rounds: 3, step-timeout: 30s, step-tokens: 5000, step-turns: 2, job-tokens: 20000 }
 `
 
 const (
@@ -54,15 +71,177 @@ const (
 	logPushes = "#!/bin/sh\ncat >> pushes\n"
 )
 
+// answer is one answer a step was scripted to get, in the shape the fake bob
+// used: Sh is a shell script that runs as a bash tool call in the step's
+// directory, and Cost is scaled to the tokens the answer reports.
+type answer struct {
+	Sh, Final string
+	// Cost is in old Bobcoin units; the fake gateway reports tokens(Cost).
+	Cost float64
+	// Sleep makes the answer hang before it goes on: with no Final it is a
+	// tool call that never returns, which a test interrupts.
+	Sleep      time.Duration
+	Stderr     string
+	Exit       int
+	ErrorEvent string
+	NoResult   bool
+	Status     string
+}
+
+// rule answers the steps whose prompt contains Match, with its answers in
+// order; the last one repeats.
+type rule struct {
+	Match     string
+	Responses []answer
+}
+
+// call is one step as the engine asked the runner to run it.
+type call = runtime.Request
+
+// noKey is what an answer says when the gateway rejects the key.
+const noKey = "key rejected"
+
+// fakegwRule converts a scripted rule into the fake gateway's answers. Each
+// answer is one model turn in the fake bob's terms; the gateway hands out one
+// response per request, so an answer with a tool call and something to say is
+// two responses, a bash call and then the final text.
+func fakegwRule(r rule) fakegw.Rule {
+	out := fakegw.Rule{Match: r.Match}
+	last := 0
+	for i, a := range r.Responses {
+		if i == len(r.Responses)-1 {
+			// The last answer repeats whole, as the fake bob's last response
+			// did.
+			last = len(out.Responses)
+		}
+		out.Responses = append(out.Responses, fakegwAnswers(a)...)
+	}
+	if len(r.Responses) > 0 {
+		out.RepeatFrom = &last
+	}
+	return out
+}
+
+func fakegwAnswers(a answer) []fakegw.Response {
+	tok := tokens(a.Cost)
+	failed := a.NoResult || a.Exit != 0 || a.Status == "failed" || a.Stderr != ""
+	if failed {
+		var out []fakegw.Response
+		switch {
+		case a.Sh != "" || a.Sleep > 0:
+			out = append(out, bashCall(sleepCommand(a.Sh, a.Sleep), tok))
+		case tok > 0:
+			// A run that failed after some work still spent what it used.
+			out = append(out, bashCall("true", tok))
+		}
+		return append(out, failureResponse(a.Stderr))
+	}
+	if a.ErrorEvent != "" {
+		// The step hits a limit at the top of the next turn. A cost that is
+		// the whole step budget is the token limit; a smaller one reaches the
+		// turn limit first, as the fake bob's answer did.
+		if tok >= tokens(5) {
+			return []fakegw.Response{bashCall("true", tok)}
+		}
+		return []fakegw.Response{bashCall("true", tok), bashCall("true", 0)}
+	}
+	cmd := sleepCommand(a.Sh, a.Sleep)
+	switch {
+	case a.Sleep > 0 && a.Final == "":
+		// It is meant to be interrupted before it says anything.
+		return []fakegw.Response{bashCall(cmd, 0)}
+	case cmd != "":
+		return []fakegw.Response{bashCall(cmd, 0), {Final: a.Final, PromptTokens: tok}}
+	default:
+		return []fakegw.Response{{Final: a.Final, PromptTokens: tok}}
+	}
+}
+
+// sleepCommand is sh, and then a sleep of d if there is one.
+func sleepCommand(sh string, d time.Duration) string {
+	if d <= 0 {
+		return sh
+	}
+	sleep := "sleep " + strconv.FormatFloat(d.Seconds(), 'f', -1, 64)
+	if sh == "" {
+		return sleep
+	}
+	return sh + "; " + sleep
+}
+
+// bashCall is a response that calls the bash tool.
+func bashCall(command string, tok int64) fakegw.Response {
+	args, _ := json.Marshal(map[string]string{"command": command})
+	return fakegw.Response{
+		ToolCalls:    []fakegw.ToolCall{{ID: "call_1", Name: "bash", Arguments: string(args)}},
+		PromptTokens: tok,
+	}
+}
+
+// failureResponse is a response that fails the step. A rejected key is
+// unavailable to every job; anything else is the job's own failure.
+func failureResponse(stderr string) fakegw.Response {
+	status := 400
+	if strings.Contains(stderr, "API key") || stderr == noKey {
+		status = 401
+	}
+	body, _ := json.Marshal(map[string]any{
+		"error": map[string]any{"message": "scripted failure", "type": "fakegw_error"},
+	})
+	return fakegw.Response{Status: status, Body: string(body)}
+}
+
+// recording is the runtime, remembering each step it was asked to run.
+type recording struct {
+	inner *runtime.Runner
+	mu    sync.Mutex
+	reqs  []runtime.Request
+}
+
+func (r *recording) Run(ctx context.Context, req runtime.Request) (runtime.Result, error) {
+	r.mu.Lock()
+	r.reqs = append(r.reqs, req)
+	r.mu.Unlock()
+	return r.inner.Run(ctx, req)
+}
+
+func (r *recording) Calls() []runtime.Request {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]runtime.Request(nil), r.reqs...)
+}
+
+// Reset forgets the steps recorded so far, as a new script of the fake did.
+func (r *recording) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reqs = nil
+}
+
+// current is the fixture of the test that is running. The tests of this
+// package do not run in parallel.
+var current *fixture
+
+// calls returns the steps the runner was asked to run in this test.
+func calls(t *testing.T) []runtime.Request {
+	t.Helper()
+	if current == nil || current.runner == nil {
+		t.Fatal("calls: no fixture in this test")
+	}
+	return current.runner.Calls()
+}
+
 // fixture is a bare origin, the owner's checkout of it, another developer's
-// checkout to change the origin with, a store, and an engine on top that uses
-// the fake bob and the fake gh. Both fakes refuse every call until the test
-// scripts them.
+// checkout to change the origin with, a store, and an engine on top that runs
+// against the fake gateway and the fake gh. Both fakes refuse every call until
+// the test scripts them.
 type fixture struct {
 	t                    *testing.T
 	origin, owner, other string
 	store                *job.Store
 	engine               *Engine
+	runner               *recording
+	gw                   *fakegw.Server
 	out                  *bytes.Buffer
 	// moved means that the base branch is not as it was in the template.
 	moved bool
@@ -75,7 +254,6 @@ func newFixture(t *testing.T) *fixture {
 	directGit(t)
 	// Before hermetic, so that the Go build cache is where it always is.
 	fakebin.Build(t)
-	fakebin.Script(t, nil)
 	fakebin.GHScript(t, nil)
 	hermetic(t)
 
@@ -107,13 +285,22 @@ func newFixture(t *testing.T) *fixture {
 		writeFile(t, config, strings.ReplaceAll(readFile(t, config), template.dir, root))
 	}
 
+	profile, ok := gateway.ProfileByName("litellm")
+	if !ok {
+		t.Fatal("no litellm profile")
+	}
+	f.gw = fakegw.New(t, profile)
+	profile.Base = f.gw.URL
+	f.runner = &recording{inner: runtime.NewRunner(profile, "test-key")}
+
 	store, err := job.Open(filepath.Join(root, "state"), "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.store = store
 	f.out = &bytes.Buffer{}
-	f.engine = &Engine{Store: store, Owner: gitx.Owner{Dir: f.owner}, Bob: bob.Runner{}, Forge: forge.GH{}, Out: f.out}
+	f.engine = &Engine{Store: store, Owner: gitx.Owner{Dir: f.owner}, Runner: f.runner, Forge: forge.GH{}, Out: f.out}
+	current = f
 	return f
 }
 
@@ -173,10 +360,21 @@ func (f *fixture) upstream(path, content string) {
 	git(f.t, f.other, "push", "--quiet", "origin", "HEAD:main")
 }
 
-// script makes the fake bob answer spec-writer calls in order.
-func (f *fixture) script(responses ...fakebin.Response) {
+// rules scripts the fake gateway. It starts a fresh record of its calls.
+func (f *fixture) rules(list ...rule) {
 	f.t.Helper()
-	fakebin.Script(f.t, []fakebin.Rule{{Match: "ROLE: spec-writer", Responses: responses}})
+	out := make([]fakegw.Rule, len(list))
+	for i, r := range list {
+		out[i] = fakegwRule(r)
+	}
+	f.gw.Script(out...)
+	f.runner.Reset()
+}
+
+// script makes the fake gateway answer spec-writer calls in order.
+func (f *fixture) script(responses ...answer) {
+	f.t.Helper()
+	f.rules(rule{Match: "ROLE: spec-writer", Responses: responses})
 }
 
 func (f *fixture) add(feature string) job.Job {
@@ -336,13 +534,27 @@ func exists(path string) bool {
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
-// arg is the value of a flag in a call of the fake bob, or "".
-func arg(c fakebin.Call, name string) string {
-	i := slices.Index(c.Args, name)
-	if i < 0 || i+1 >= len(c.Args) {
+// arg is a request field under the name of the fake bob's flag, so that a
+// test that asked for --max-cost 5 still reads so. "" is what the flag would
+// be absent for.
+func arg(c call, name string) string {
+	switch name {
+	case "--resume":
+		if c.Resume {
+			return "resume"
+		}
+		return ""
+	case "--max-turns":
+		return strconv.Itoa(c.MaxTurns)
+	case "--max-cost":
+		return units(c.MaxTokens)
+	case "--disable-tool-groups":
+		if c.ReadOnly {
+			return "read-only"
+		}
 		return ""
 	}
-	return c.Args[i+1]
+	return ""
 }
 
 // contains fails the test for each want that is not in text.
@@ -356,12 +568,15 @@ func contains(t *testing.T, text string, want ...string) {
 }
 
 // work is what a builder does in its clone: one commit of one file.
-const work = "echo work >> work.txt && git add work.txt && git commit --quiet -m work"
+// The branch in the body keeps two jobs' commits apart when they are made in
+// the same second, which an in-process builder can do; the subject stays
+// "work", which tests check.
+const work = "echo work >> work.txt && git add work.txt && git commit --quiet -m work -m \"$(git rev-parse --abbrev-ref HEAD)\""
 
-// builder makes the fake bob answer builder calls in order.
-func (f *fixture) builder(responses ...fakebin.Response) {
+// builder makes the fake gateway answer builder calls in order.
+func (f *fixture) builder(responses ...answer) {
 	f.t.Helper()
-	fakebin.Script(f.t, []fakebin.Rule{{Match: "ROLE: builder", Responses: responses}})
+	f.rules(rule{Match: "ROLE: builder", Responses: responses})
 }
 
 // checks replaces the checks of the base branch, and more of the config.
@@ -380,7 +595,7 @@ func (f *fixture) building(specMD string) *job.Handle {
 	cfg := f.config()
 	f.giveClone(j)
 	h.Job.Stage, h.Job.SpecHash = job.Building, spec.Hash([]byte(specMD))
-	h.Job.RoundsLeft, h.Job.CostBudget = cfg.Limits.Rounds, cfg.Limits.JobCost
+	h.Job.RoundsLeft, h.Job.CostBudget = cfg.Limits.Rounds, cfg.Limits.JobTokens
 	if err := h.Save(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -487,28 +702,28 @@ const (
 	changes = "VERDICT: CHANGES\n\nwork.txt:1: it does not work\n"
 )
 
-// bobs makes the fake bob answer calls of the builder and of reviewers. A
+// bobs makes the fake gateway answer calls of the builder and of reviewers. A
 // reviewer that is not named passes everything.
-func (f *fixture) bobs(builder []fakebin.Response, reviewers map[string][]fakebin.Response) {
+func (f *fixture) bobs(builder []answer, reviewers map[string][]answer) {
 	f.t.Helper()
-	rules := []fakebin.Rule{{Match: "ROLE: builder", Responses: builder}}
+	rules := []rule{{Match: "ROLE: builder", Responses: builder}}
 	for _, name := range []string{"spec", "concurrency", "security"} {
 		responses := reviewers[name]
 		if responses == nil {
-			responses = []fakebin.Response{{Final: pass}}
+			responses = []answer{{Final: pass}}
 		}
-		rules = append(rules, fakebin.Rule{Match: "ROLE: reviewer " + name, Responses: responses})
+		rules = append(rules, rule{Match: "ROLE: reviewer " + name, Responses: responses})
 	}
-	fakebin.Script(f.t, rules)
+	f.rules(rules...)
 }
 
 // works is a builder that does its work each time.
-var works = []fakebin.Response{{Sh: work, Cost: 0.5}}
+var works = []answer{{Sh: work, Cost: 0.5}}
 
-// callsTo are the calls of the fake bob in a role.
-func callsTo(t *testing.T, role string) []fakebin.Call {
+// callsTo are the steps of the runner in a role.
+func callsTo(t *testing.T, role string) []runtime.Request {
 	t.Helper()
-	return slices.DeleteFunc(fakebin.Calls(t), func(c fakebin.Call) bool { return !strings.HasPrefix(c.Prompt, "ROLE: "+role) })
+	return slices.DeleteFunc(calls(t), func(c runtime.Request) bool { return !strings.HasPrefix(c.Prompt, "ROLE: "+role) })
 }
 
 func prURL(id int) string { return fmt.Sprintf("https://git.example.com/team/repo/pull/%d", 100+id) }
@@ -569,7 +784,7 @@ func (f *fixture) publishingJob() *job.Handle {
 
 // jobThrough is a job that has been through these stages. Getting it there
 // takes many git commands, so if the base branch is as it was in the template,
-// it is copied. This test's fake bob gets no calls for it.
+// it is copied. This test's fake gateway gets no calls for it.
 func (f *fixture) jobThrough(stages ...job.Stage) *job.Handle {
 	f.t.Helper()
 	get := func() *job.Handle {
@@ -584,12 +799,9 @@ func (f *fixture) jobThrough(stages ...job.Stage) *job.Handle {
 	dir, results := f.store.Dir(1), "rounds/1/checks/checks.json"
 	kept := filepath.Join(template.dir, "job-"+string(stages[len(stages)-1]))
 	if !exists(kept) {
-		script, state := os.Getenv("FAKEBIN_SCRIPT"), os.Getenv("FAKEBIN_STATE")
 		f.bobs(works, nil)
 		h := get()
-		f.t.Setenv("FAKEBIN_SCRIPT", script)
-		f.t.Setenv("FAKEBIN_STATE", state)
-		f.set(h, func(j *job.Job) { j.BuilderTask, j.BuilderCost = "", 0 })
+		f.set(h, func(j *job.Job) { j.BuilderBegun = false })
 		h.Release()
 		if err := os.CopyFS(kept, os.DirFS(dir)); err != nil {
 			f.t.Fatal(err)

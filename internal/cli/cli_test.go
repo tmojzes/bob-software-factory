@@ -343,7 +343,7 @@ func TestStatusTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := func(round int, cost float64) func(*job.Job) {
-		return func(j *job.Job) { j.Round, j.Cost = round, cost }
+		return func(j *job.Job) { j.Round, j.Cost = round, tokens(cost) }
 	}
 	f.add("retry attach script download", job.PROpen, at(2, 4.1), func(j *job.Job) { j.PRURL = prURL(7) })
 	f.add("pagination for hosts", job.SpecReady, at(0, 0.3))
@@ -351,10 +351,10 @@ func TestStatusTable(t *testing.T) {
 	f.add("parallel VSI delete", job.Stuck, at(2, 6.2))
 	r := f.want(0, "status")
 	const want = `ID  FEATURE                       STAGE       ROUND  COST  NEEDS YOU
-7   retry attach script download  pr-open     2      4.10  review PR
-8   pagination for hosts          spec-ready  -      0.30  approve spec
-9   cluster name validation       reviewing   1      1.90
-10  parallel VSI delete           stuck       2      6.20  read stuck.md
+7   retry attach script download  pr-open     2      4100  review PR
+8   pagination for hosts          spec-ready  -      300   approve spec
+9   cluster name validation       reviewing   1      1900
+10  parallel VSI delete           stuck       2      6200  read stuck.md
 `
 	if r.stdout != want || r.stderr != "" {
 		t.Errorf("want\n%s\ngot %v", want, r)
@@ -377,7 +377,7 @@ func TestStatusFeatureIsOnePlainLine(t *testing.T) {
 		}
 	}
 	lines := strings.Split(got, "\n")
-	if len(lines) != 4 || lines[1] != "1   [31mred]0;title é end  approved  -      0.00" {
+	if len(lines) != 4 || lines[1] != "1   [31mred]0;title é end  approved  -      0" {
 		t.Errorf("got\n%s", got)
 	}
 	if strings.Index(lines[2], "approved") != strings.Index(strings.ReplaceAll(lines[1], "é", "e"), "approved") {
@@ -454,7 +454,7 @@ func TestWorksWhileARunIsActive(t *testing.T) {
 
 func TestShow(t *testing.T) {
 	f := newFixture(t)
-	f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Round, j.Cost, j.PRURL = 2, 1.5, prURL(1) })
+	f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Round, j.Cost, j.PRURL = 2, tokens(1.5), prURL(1) })
 	for name, content := range map[string]string{
 		"stuck.md":                          "why it is stuck",
 		"rounds/1/build.md":                 "built the first time",
@@ -480,7 +480,7 @@ func TestShow(t *testing.T) {
 		f.path(1, "rounds/2/checks/checks.json"), f.path(1, "rounds/2/checks/1.log"), "output of check 1", "output of check 2", "output of check 10",
 		f.path(1, "rounds/2/review-spec.md"), "review by spec",
 		f.path(1, "rounds/10/findings.md"), "findings of round 10",
-		"stuck", "round 2", "cost 1.50", prURL(1), f.path(1, ""),
+		"stuck", "round 2", "cost 1500 tokens", prURL(1), f.path(1, ""),
 	} {
 		i := strings.Index(got[at:], want)
 		if i < 0 {
@@ -568,7 +568,7 @@ func TestShowSkipsWhatIsNoFile(t *testing.T) {
 func TestWhatTheEngineSaysIsCleaned(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("BOB_API_KEY", testKey)
-	f.bobs(fakebin.Response{Final: "STUCK: no \x1b[31mway\x07"})
+	f.bobs(answer{Final: "STUCK: no \x1b[31mway\x07"})
 	f.want(0, "add", "re\x1b[31mtry")
 	f.want(0, "spec")
 	f.want(0, "approve", "1")
@@ -604,7 +604,7 @@ func TestMissingKey(t *testing.T) {
 					t.Errorf("%v", r)
 				}
 			}
-			if len(fakebin.Calls(t)) > 0 {
+			if len(f.bobCalls()) > 0 {
 				t.Error("Bob was started")
 			}
 			for i, j := range before {
@@ -636,7 +636,7 @@ func TestRunHaltExit(t *testing.T) {
 	f.want(0, "add", "retry downloads")
 	f.want(0, "spec")
 	f.want(0, "approve", "1")
-	f.bobs(fakebin.Response{Stderr: "first line\nError: Bob API key is required.\nlast line\n", Exit: 1, NoResult: true})
+	f.bobs(answer{Stderr: "first line\nError: Bob API key is required.\nlast line\n", Exit: 1, NoResult: true})
 	r := f.want(3, "run")
 	oneLineWith(t, r.stderr, "halted", "BOB_API_KEY", "`factory run`")
 	if j := f.job(1); j.Stage != job.Approved {
@@ -648,7 +648,7 @@ func TestSpecWhenBobIsUnavailable(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("BOB_API_KEY", testKey)
 	f.want(0, "add", "retry downloads")
-	fakebin.Script(t, []fakebin.Rule{{Responses: []fakebin.Response{{Stderr: "Error: Bob API key is required.\n", Exit: 1, NoResult: true}}}})
+	f.script(answer{Stderr: "Error: Bob API key is required.\n", Exit: 1, NoResult: true})
 	oneLineWith(t, f.want(1, "spec").stderr, "BOB_API_KEY", "`factory spec`")
 	if j := f.job(1); j.Stage != job.Queued {
 		t.Errorf("job = %+v", j)

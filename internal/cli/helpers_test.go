@@ -3,17 +3,22 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
+	"github.com/tmojzes/bob-software-factory/internal/fakegw"
+	"github.com/tmojzes/bob-software-factory/internal/gateway"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
@@ -25,13 +30,18 @@ const (
 	testConfig = `language: go
 base: main
 checks: ["true"]
+gateway: { profile: litellm }
+models: { builder: builder-model, reviewer: reviewer-model }
 limits: { rounds: 1, step-timeout: 60s }
 `
 	testKey = "test-key-0123456789"
 	// originURL is what the owner's checkout calls the origin.
 	originURL = "https://git.example.com/team/repo.git"
 	// work is what a builder does in its clone.
-	work = "echo work >> work.txt && git add work.txt && git commit --quiet -m work"
+	// The branch in the body keeps two jobs' commits apart when they are made
+	// in the same second, which an in-process builder can do; the subject
+	// stays "work".
+	work = "echo work >> work.txt && git add work.txt && git commit --quiet -m work -m \"$(git rev-parse --abbrev-ref HEAD)\""
 	pass = "VERDICT: PASS\n\nNothing to change.\n"
 )
 
@@ -41,20 +51,28 @@ limits: { rounds: 1, step-timeout: 60s }
 type fixture struct {
 	t                    *testing.T
 	origin, owner, state string
+	gw                   *fakegw.Server
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	// Before hermetic, so that the Go build cache is where it always is.
 	fakebin.Build(t)
-	fakebin.Script(t, nil)
 	fakebin.GHScript(t, nil)
 	hermetic(t)
+	profile, ok := gateway.ProfileByName("litellm")
+	if !ok {
+		t.Fatal("no litellm profile")
+	}
+	f := &fixture{t: t, gw: fakegw.New(t, profile)}
+	// The config names the litellm profile, which has no base of its own; the
+	// program reads that from the environment.
+	t.Setenv("BOB_GATEWAY_URL", f.gw.URL)
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, origin: filepath.Join(root, "origin.git"), owner: filepath.Join(root, "owner"), state: filepath.Join(root, "state")}
+	f.origin, f.owner, f.state = filepath.Join(root, "origin.git"), filepath.Join(root, "owner"), filepath.Join(root, "state")
 	t.Setenv("XDG_STATE_HOME", f.state)
 	git(t, root, "init", "--quiet", "--bare", f.origin)
 	git(t, root, "clone", "--quiet", f.origin, f.owner)
@@ -223,18 +241,135 @@ func (f *fixture) add(feature string, stage job.Stage, edit ...func(*job.Job)) j
 	return h.Job
 }
 
-// bobs makes the fake bob write specs, build and pass every review.
-func (f *fixture) bobs(builder ...fakebin.Response) {
+// tokenScale turns the old Bobcoin figures that the tests speak in into the
+// tokens the runtime counts.
+const tokenScale = 1000
+
+// tokens is n old cost units in tokens.
+func tokens(n float64) int64 { return int64(math.Round(n * tokenScale)) }
+
+// answer is one answer a step was scripted to get, in the shape the fake bob
+// used: Sh is a shell script that runs as a bash tool call, and Cost is
+// scaled to the tokens the answer reports.
+type answer struct {
+	Sh, Final string
+	Cost      float64
+	Sleep     time.Duration
+	Stderr    string
+	Exit      int
+	NoResult  bool
+	Status    string
+}
+
+// rule answers the steps whose prompt contains Match, with its answers in
+// order; the last one repeats.
+type rule struct {
+	Match     string
+	Responses []answer
+}
+
+// rules scripts the fake gateway. It starts a fresh record of its calls.
+func (f *fixture) rules(list ...rule) {
+	f.t.Helper()
+	out := make([]fakegw.Rule, len(list))
+	for i, r := range list {
+		out[i] = fakegwRule(r)
+	}
+	f.gw.Script(out...)
+}
+
+// script makes the fake gateway answer spec-writer calls in order.
+func (f *fixture) script(responses ...answer) {
+	f.t.Helper()
+	f.rules(rule{Match: "ROLE: spec-writer", Responses: responses})
+}
+
+func fakegwRule(r rule) fakegw.Rule {
+	out := fakegw.Rule{Match: r.Match}
+	last := 0
+	for i, a := range r.Responses {
+		if i == len(r.Responses)-1 {
+			last = len(out.Responses)
+		}
+		out.Responses = append(out.Responses, fakegwAnswers(a)...)
+	}
+	if len(r.Responses) > 0 {
+		out.RepeatFrom = &last
+	}
+	return out
+}
+
+// fakegwAnswers maps one scripted answer to the gateway requests it takes: a
+// step that calls a tool is one request, and its final text another.
+func fakegwAnswers(a answer) []fakegw.Response {
+	tok := tokens(a.Cost)
+	failed := a.NoResult || a.Exit != 0 || a.Status == "failed" || a.Stderr != ""
+	if failed {
+		var out []fakegw.Response
+		switch {
+		case a.Sh != "" || a.Sleep > 0:
+			out = append(out, bashCall(sleepCommand(a.Sh, a.Sleep), tok))
+		case tok > 0:
+			out = append(out, bashCall("true", tok))
+		}
+		return append(out, failureResponse(a.Stderr))
+	}
+	cmd := sleepCommand(a.Sh, a.Sleep)
+	switch {
+	case a.Sleep > 0 && a.Final == "":
+		return []fakegw.Response{bashCall(cmd, 0)}
+	case cmd != "":
+		return []fakegw.Response{bashCall(cmd, 0), {Final: a.Final, PromptTokens: tok}}
+	default:
+		return []fakegw.Response{{Final: a.Final, PromptTokens: tok}}
+	}
+}
+
+func sleepCommand(sh string, d time.Duration) string {
+	if d <= 0 {
+		return sh
+	}
+	sleep := "sleep " + strconv.FormatFloat(d.Seconds(), 'f', -1, 64)
+	if sh == "" {
+		return sleep
+	}
+	return sh + "; " + sleep
+}
+
+func bashCall(command string, tok int64) fakegw.Response {
+	args, _ := json.Marshal(map[string]string{"command": command})
+	return fakegw.Response{
+		ToolCalls:    []fakegw.ToolCall{{ID: "call_1", Name: "bash", Arguments: string(args)}},
+		PromptTokens: tok,
+	}
+}
+
+func failureResponse(stderr string) fakegw.Response {
+	status := 400
+	if strings.Contains(stderr, "API key") || stderr == "key rejected" {
+		status = 401
+	}
+	body, _ := json.Marshal(map[string]any{
+		"error": map[string]any{"message": "scripted failure", "type": "fakegw_error"},
+	})
+	return fakegw.Response{Status: status, Body: string(body)}
+}
+
+// bobs makes the fake gateway write specs, build and pass every review.
+func (f *fixture) bobs(builder ...answer) {
 	f.t.Helper()
 	if builder == nil {
-		builder = []fakebin.Response{{Sh: work, Cost: 0.5}}
+		builder = []answer{{Sh: work, Cost: 0.5}}
 	}
-	fakebin.Script(f.t, []fakebin.Rule{
-		{Match: "ROLE: spec-writer", Responses: []fakebin.Response{{Final: specText("retry downloads"), Cost: 0.25}}},
-		{Match: "ROLE: builder", Responses: builder},
-		{Match: "ROLE: reviewer", Responses: []fakebin.Response{{Final: pass}}},
-	})
+	f.rules(
+		rule{Match: "ROLE: spec-writer", Responses: []answer{{Final: specText("retry downloads"), Cost: 0.25}}},
+		rule{Match: "ROLE: builder", Responses: builder},
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
 }
+
+// bobCalls are the requests the fake gateway answered.
+func (f *fixture) bobCalls() []fakegw.Call { return f.gw.Calls() }
 
 func prURL(id int) string { return fmt.Sprintf("https://git.example.com/team/repo/pull/%d", 100+id) }
 

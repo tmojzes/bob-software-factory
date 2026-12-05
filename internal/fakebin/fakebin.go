@@ -1,13 +1,11 @@
-// Package fakebin builds the fake programs that tests put on PATH in place of
-// the real bob and gh, and scripts what they answer.
+// Package fakebin builds the fake program that tests put on PATH in place of
+// gh, and scripts what it answers.
 //
-// A test calls Build, then Script. Both use t.Setenv, so they cannot be used
+// A test calls Build, then GHScript. Build uses t.Setenv, so it cannot be used
 // in a test that calls t.Parallel, or in its subtests.
 package fakebin
 
 import (
-	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,63 +14,11 @@ import (
 	"runtime"
 	"sync"
 	"testing"
-	"time"
-)
-
-// These must match the constants in bob/main.go.
-const (
-	envScript = "FAKEBIN_SCRIPT"
-	envState  = "FAKEBIN_STATE"
 )
 
 // unmatchedFile is where a fake records, in its state directory, the calls
-// that no rule matched. It must match the constant in both main.go files.
+// that no rule matched. It must match the constant in gh/main.go.
 const unmatchedFile = "unmatched"
-
-// Rule answers the calls whose prompt contains Match. Its Responses are
-// handed out in order, one per call, and the last one repeats. The first rule
-// that matches wins, and a call that no rule matches fails with exit status
-// 99 and makes the test that scripted the fake fail. A rule without responses
-// answers with an empty success.
-type Rule struct {
-	Match     string
-	Responses []Response
-}
-
-// Response is one answer of the fake bob.
-type Response struct {
-	// Sh is a shell script that runs in the call's directory before the
-	// answer, as one of Bob's tool calls. Its output is the tool's output,
-	// and a script that fails makes the fake fail. A job it leaves running in
-	// the background stays in the fake's process group.
-	Sh string
-	// Final is the final text of the answer.
-	Final string
-	// Stderr is written to standard error after the events.
-	Stderr string
-	// Cost is the cost of this call. On --resume the result reports it added
-	// to the task's cost so far.
-	Cost float64
-	// Exit is the exit status.
-	Exit int
-	// Sleep is how long the fake waits after its tool call and before the
-	// final text.
-	Sleep time.Duration
-	// ErrorEvent is the message of an `error` event with severity error,
-	// emitted before the result.
-	ErrorEvent string
-	// NoResult leaves out the result event.
-	NoResult bool
-	// Status is the status of the result event. The default is "success".
-	Status string
-}
-
-// Call is what one run of the fake bob was given: its arguments (without the
-// program name), its working directory and its prompt.
-type Call struct {
-	Args        []string
-	Dir, Prompt string
-}
 
 var (
 	buildMu sync.Mutex
@@ -84,7 +30,7 @@ var (
 // Build compiles the fakes once per test process, puts their directory at the
 // front of PATH for t and returns it. It checks, on every call and for every
 // program in this package, that the program is there and that PATH finds it
-// first, so a test can never run the real bob or gh; whatever went missing is
+// first, so a test can never run the real gh; whatever went missing is
 // compiled again.
 //
 // The directory is removed by Run, so the TestMain of a package that uses
@@ -223,24 +169,6 @@ func verify(dir string, tools []string) error {
 	return nil
 }
 
-// Script makes the fake bob follow rules in t, and starts a fresh record of
-// its calls. Call Build first.
-func Script(t testing.TB, rules []Rule) {
-	t.Helper()
-	b, err := json.Marshal(rules)
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(t.TempDir(), "script.json")
-	if err := os.WriteFile(script, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	state := t.TempDir()
-	t.Setenv(envScript, script)
-	t.Setenv(envState, state)
-	reportUnmatched(t, "bob", state)
-}
-
 // reportUnmatched makes t fail at its end if the fake recorded a call that no
 // rule matched: to its caller that looks like any failure of the program, so
 // a test that expects one would pass by accident.
@@ -254,36 +182,4 @@ func reportUnmatched(t testing.TB, tool, state string) {
 			t.Errorf("fake %s: %v", tool, err)
 		}
 	})
-}
-
-// Calls returns the calls the fake bob has received in t, in the order it
-// recorded them. Call it after the fake has ended.
-func Calls(t testing.TB) []Call {
-	t.Helper()
-	state := os.Getenv(envState)
-	if state == "" {
-		t.Fatal("fakebin.Calls: no fakebin.Script in this test")
-	}
-	f, err := os.Open(filepath.Join(state, "calls.jsonl"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	var calls []Call
-	sc := bufio.NewScanner(f)
-	sc.Buffer(nil, 64<<20)
-	for sc.Scan() {
-		var c Call
-		if err := json.Unmarshal(sc.Bytes(), &c); err != nil {
-			t.Fatal(err)
-		}
-		calls = append(calls, c)
-	}
-	if err := sc.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return calls
 }

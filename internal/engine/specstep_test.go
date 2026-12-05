@@ -10,14 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
-	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
-
-const noKey = "Bob API key is required"
 
 // badSpec is a spec that spec.Parse refuses.
 func badSpec() string {
@@ -27,8 +24,8 @@ func badSpec() string {
 func TestWriteSpecs(t *testing.T) {
 	f := newFixture(t)
 	f.script(
-		fakebin.Response{Final: "Here is the spec:\n\n" + specText("First"), Cost: 0.25},
-		fakebin.Response{Final: withQuestion("Second"), Cost: 0.5},
+		answer{Final: "Here is the spec:\n\n" + specText("First"), Cost: 0.25},
+		answer{Final: withQuestion("Second"), Cost: 0.5},
 	)
 	f.add("first feature")
 	f.add("second feature")
@@ -41,7 +38,7 @@ func TestWriteSpecs(t *testing.T) {
 		cost float64
 	}{1: {specText("First"), 0.25}, 2: {withQuestion("Second"), 0.5}} {
 		j := f.job(id)
-		if j.Stage != job.SpecReady || !near(j.Cost, want.cost) || j.SpecHash != "" {
+		if j.Stage != job.SpecReady || j.Cost != tokens(want.cost) || j.SpecHash != "" {
 			t.Errorf("job %d = %+v", id, j)
 		}
 		path := f.path(id, "spec.md")
@@ -56,16 +53,19 @@ func TestWriteSpecs(t *testing.T) {
 		}
 	}
 
-	calls := fakebin.Calls(t)
+	calls := calls(t)
 	if len(calls) != 2 {
 		t.Fatalf("%d calls", len(calls))
 	}
 	for i, c := range calls {
-		if arg(c, "--disable-tool-groups") == "" {
-			t.Errorf("call %d was not read-only: %v", i, c.Args)
+		if c.Agent != runtime.SpecWriter || c.Model != "reviewer-model" {
+			t.Errorf("call %d runs %s as %s", i, c.Agent, c.Model)
 		}
-		if arg(c, "--max-turns") != "77" || arg(c, "--max-cost") != "5" {
-			t.Errorf("call %d limits: %v", i, c.Args)
+		if arg(c, "--disable-tool-groups") == "" {
+			t.Errorf("call %d was not read-only: %+v", i, c)
+		}
+		if arg(c, "--max-turns") != "2" || arg(c, "--max-cost") != "5" {
+			t.Errorf("call %d limits: %+v", i, c)
 		}
 		want, err := filepath.EvalSymlinks(f.path(i+1, "clone"))
 		if err != nil {
@@ -78,7 +78,7 @@ func TestWriteSpecs(t *testing.T) {
 	if want := prompt.Spec("first feature", spec.Template(), "", "", []string{"Taskfile.yml"}); calls[0].Prompt != want {
 		t.Errorf("prompt = %q", calls[0].Prompt)
 	}
-	if !strings.Contains(readFile(t, f.path(1, "spec-events.jsonl")), `"type":"result"`) {
+	if !strings.Contains(readFile(t, f.path(1, "spec-events.jsonl")), `"kind":"final"`) {
 		t.Error("the job directory has no event log")
 	}
 	contains(t, f.out.String(), "job 1", "job 2", "open questions: 1")
@@ -86,7 +86,7 @@ func TestWriteSpecs(t *testing.T) {
 
 func TestWriteSpecsClonesFreshBase(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Final: specText("T")})
+	f.script(answer{Final: specText("T")})
 	f.add("feature")
 	f.upstream("new.txt", "pushed after the owner's last fetch")
 	if err := f.engine.WriteSpecs(t.Context()); err != nil {
@@ -97,22 +97,22 @@ func TestWriteSpecsClonesFreshBase(t *testing.T) {
 	}
 }
 
-func TestWriteSpecsSavesStageBeforeBob(t *testing.T) {
+func TestWriteSpecsSavesStageBeforeTheAgent(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Sh: `grep '"Stage"' ../job.json > ../seen; ls .. >> ../seen`, Final: specText("T")})
+	f.script(answer{Final: specText("T")})
 	f.add("feature")
+	f.during("spec-writer", func() {
+		writeFile(t, f.path(1, "seen"), readFile(t, f.path(1, "job.json")))
+	})
 	if err := f.engine.WriteSpecs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, readFile(t, f.path(1, "seen")), `"Stage": "spec"`, "spec.pid")
-	if exists(f.path(1, "spec.pid")) {
-		t.Error("the PID file was left behind")
-	}
+	contains(t, readFile(t, f.path(1, "seen")), `"Stage": "spec"`)
 }
 
 func TestWriteSpecsSkipsBusyAndOtherStages(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Final: specText("T")})
+	f.script(answer{Final: specText("T")})
 	f.add("busy")
 	f.add("free")
 	f.add("stuck")
@@ -142,20 +142,20 @@ func TestSpecRetriedOnce(t *testing.T) {
 	if parseErr == nil {
 		t.Fatal("the bad spec is good")
 	}
-	failure := fakebin.Response{NoResult: true, Exit: 1}
-	bad := fakebin.Response{Final: badSpec(), Cost: 0.25}
-	good := fakebin.Response{Final: specText("T"), Cost: 0.5}
+	failure := answer{NoResult: true, Exit: 1}
+	bad := answer{Final: badSpec(), Cost: 0.25}
+	good := answer{Final: specText("T"), Cost: 0.5}
 	for _, c := range []struct {
 		name      string
-		responses []fakebin.Response
+		responses []answer
 		want      job.Stage
 		cost      float64
 	}{
-		{"invalid then valid", []fakebin.Response{bad, good}, job.SpecReady, 0.75},
-		{"failed then valid", []fakebin.Response{failure, good}, job.SpecReady, 0.5},
-		{"two invalid", []fakebin.Response{bad, bad, good}, job.Stuck, 0.5},
-		{"two failed", []fakebin.Response{failure, failure, good}, job.Stuck, 0},
-		{"failed then invalid", []fakebin.Response{failure, bad, good}, job.Stuck, 0.25},
+		{"invalid then valid", []answer{bad, good}, job.SpecReady, 0.75},
+		{"failed then valid", []answer{failure, good}, job.SpecReady, 0.5},
+		{"two invalid", []answer{bad, bad, good}, job.Stuck, 0.5},
+		{"two failed", []answer{failure, failure, good}, job.Stuck, 0},
+		{"failed then invalid", []answer{failure, bad, good}, job.Stuck, 0.25},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -165,10 +165,10 @@ func TestSpecRetriedOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			j := f.job(1)
-			if j.Stage != c.want || !near(j.Cost, c.cost) {
+			if j.Stage != c.want || j.Cost != tokens(c.cost) {
 				t.Errorf("job = %+v", j)
 			}
-			calls := fakebin.Calls(t)
+			calls := calls(t)
 			if len(calls) != 2 {
 				t.Fatalf("%d calls, want 2", len(calls))
 			}
@@ -192,21 +192,34 @@ func TestSpecRetriedOnce(t *testing.T) {
 
 func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 	for name, c := range map[string]struct {
-		response fakebin.Response
+		response answer
 		timeout  string
 		reason   string
 	}{
-		"cost":    {fakebin.Response{ErrorEvent: "limit", Cost: 5}, "29s", "cost limit"},
-		"turns":   {fakebin.Response{ErrorEvent: "limit", Cost: 1}, "29s", "turn limit"},
-		"timeout": {fakebin.Response{Sleep: time.Minute}, "500ms", "timed out"},
+		"cost":    {answer{ErrorEvent: "limit", Cost: 5}, "29s", "token limit"},
+		"turns":   {answer{ErrorEvent: "limit", Cost: 1}, "29s", "turn limit"},
+		"timeout": {answer{Sleep: time.Minute}, "500ms", "timed out"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.upstream(".factory.yml", strings.Replace(testConfig, "30s", c.timeout, 1))
-			f.script(c.response)
+			if name == "timeout" {
+				// A model call cannot be made to hang in the fake gateway, and
+				// the spec step has no tools, so the timeout comes from the
+				// runner as the runtime reports it.
+				f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+					select {
+					case <-ctx.Done():
+					case <-time.After(r.Timeout):
+					}
+					return runtime.Result{}, runtime.ErrTimeout
+				})
+			} else {
+				f.script(c.response)
+			}
 			f.add("feature")
 			f.add("the next job still gets its turn")
-			f.change(2, func(j *job.Job) { j.Stage = job.Specing; j.Cost = 99 })
+			f.change(2, func(j *job.Job) { j.Stage = job.Specing; j.Cost = 99000 })
 			if err := f.engine.WriteSpecs(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -214,22 +227,24 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 			if j.Stage != job.Stuck || j.Next != job.Queued || !strings.Contains(j.StuckReason, c.reason) {
 				t.Errorf("job = %+v", j)
 			}
-			if !near(j.Cost, c.response.Cost) {
-				t.Errorf("cost = %v, want %v", j.Cost, c.response.Cost)
+			if j.Cost != tokens(c.response.Cost) {
+				t.Errorf("cost = %v, want %v", j.Cost, tokens(c.response.Cost))
 			}
 			// Nothing left to spend makes a job stuck without a call.
 			if j := f.job(2); j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "budget") {
 				t.Errorf("job 2 = %+v", j)
 			}
-			if n := len(fakebin.Calls(t)); n != 1 {
-				t.Errorf("%d calls, want 1", n)
+			if name != "timeout" {
+				if n := len(calls(t)); n != 1 {
+					t.Errorf("%d calls, want 1", n)
+				}
 			}
 		})
 	}
 }
 
 func TestBobUnavailableRestoresStage(t *testing.T) {
-	unavailable := fakebin.Response{Stderr: noKey, NoResult: true, Exit: 1}
+	unavailable := answer{Stderr: noKey, NoResult: true, Exit: 1}
 	for _, before := range []job.Stage{job.Queued, job.Specing} {
 		t.Run(string(before), func(t *testing.T) {
 			f := newFixture(t)
@@ -238,25 +253,25 @@ func TestBobUnavailableRestoresStage(t *testing.T) {
 			f.add("second")
 			f.change(1, func(j *job.Job) { j.Stage = before })
 			err := f.engine.WriteSpecs(t.Context())
-			if !errors.Is(err, bob.ErrUnavailable) {
+			if !errors.Is(err, runtime.ErrUnavailable) {
 				t.Fatalf("err = %v", err)
 			}
 			if f.job(1).Stage != before || f.job(2).Stage != job.Queued {
 				t.Errorf("stages = %s, %s", f.job(1).Stage, f.job(2).Stage)
 			}
-			if n := len(fakebin.Calls(t)); n != 1 {
+			if n := len(calls(t)); n != 1 {
 				t.Errorf("%d calls, want 1", n)
 			}
 		})
 	}
 	t.Run("on the retry", func(t *testing.T) {
 		f := newFixture(t)
-		f.script(fakebin.Response{Final: "no", Cost: 0.5}, unavailable)
+		f.script(answer{Final: "no", Cost: 0.5}, unavailable)
 		f.add("first")
-		if err := f.engine.WriteSpecs(t.Context()); !errors.Is(err, bob.ErrUnavailable) {
+		if err := f.engine.WriteSpecs(t.Context()); !errors.Is(err, runtime.ErrUnavailable) {
 			t.Fatalf("err = %v", err)
 		}
-		if j := f.job(1); j.Stage != job.Queued || !near(j.Cost, 0.5) {
+		if j := f.job(1); j.Stage != job.Queued || j.Cost != tokens(0.5) {
 			t.Errorf("job = %+v", j)
 		}
 	})
@@ -267,45 +282,69 @@ func TestBobUnavailableRestoresStage(t *testing.T) {
 const breakSaving = "mv ../job.json ../job.saved && mkdir ../job.json"
 
 func TestFaultThatIsNotTheJobsHaltsOnRetry(t *testing.T) {
-	// The event log cannot be opened for the second call.
-	breakLog := "rm ../spec-events.jsonl && mkdir ../spec-events.jsonl"
-	for name, first := range map[string]fakebin.Response{
-		"after an invalid reply": {Sh: breakLog, Final: "no", Cost: 0.5},
-		"after a failure":        {Sh: breakLog, NoResult: true, Exit: 1},
+	for name, first := range map[string]answer{
+		"after an invalid reply": {Final: "no", Cost: 0.5},
+		"after a failure":        {NoResult: true, Exit: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.script(first, fakebin.Response{Final: specText("T")})
+			f.script(first, answer{Final: specText("T")})
 			f.add("first")
 			f.add("second")
+			// The event log cannot be opened for the second call.
+			real, attempts := f.engine.Runner, 0
+			f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+				if attempts++; attempts == 2 {
+					if err := os.Remove(f.path(1, "spec-events.jsonl")); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(f.path(1, "spec-events.jsonl"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					writeFile(t, f.path(1, "spec-events.jsonl/x"), "x")
+				}
+				return real.Run(ctx, r)
+			})
 			err := f.engine.WriteSpecs(t.Context())
 			if err == nil || isOwnFault(err) {
 				t.Fatalf("err = %v", err)
 			}
 			contains(t, err.Error(), "spec-events.jsonl")
-			if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Queued || !near(f.job(1).Cost, first.Cost) {
+			if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Queued || f.job(1).Cost != tokens(first.Cost) {
 				t.Errorf("jobs = %+v, %+v", f.job(1), f.job(2))
 			}
 			if exists(f.path(1, "stuck.md")) {
 				t.Error("there is a stuck.md")
 			}
-			if n := len(fakebin.Calls(t)); n != 1 {
-				t.Errorf("%d calls, want 1", n)
+			if attempts != 2 {
+				t.Errorf("%d attempts, want 2", attempts)
 			}
 		})
 	}
 }
 
+// breakJobSave makes every later Save of the job fail.
+func breakJobSave(f *fixture) {
+	f.t.Helper()
+	if err := os.Rename(f.path(1, "job.json"), f.path(1, "job.saved")); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Mkdir(f.path(1, "job.json"), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func TestSaveFailureHaltsBeforeAnotherCall(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Sh: breakSaving, Stderr: "what Bob said", NoResult: true, Exit: 1}, fakebin.Response{Final: specText("T")})
+	f.script(answer{NoResult: true, Exit: 1}, answer{Final: specText("T")})
 	f.add("first")
+	f.during("spec-writer", func() { breakJobSave(f) })
 	err := f.engine.WriteSpecs(t.Context())
 	if err == nil || isOwnFault(err) {
 		t.Fatalf("err = %v", err)
 	}
-	contains(t, err.Error(), "job.json", "what Bob said")
-	if n := len(fakebin.Calls(t)); n != 1 {
+	contains(t, err.Error(), "job.json")
+	if n := len(calls(t)); n != 1 {
 		t.Errorf("%d calls, want 1: the cost of the first is not recorded", n)
 	}
 	if exists(f.path(1, "stuck.md")) {
@@ -315,10 +354,11 @@ func TestSaveFailureHaltsBeforeAnotherCall(t *testing.T) {
 
 func TestSaveFailureKeepsBobsOutage(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Sh: breakSaving, Stderr: noKey, NoResult: true, Exit: 1})
+	f.script(answer{Stderr: noKey, NoResult: true, Exit: 1})
 	f.add("first")
+	f.during("spec-writer", func() { breakJobSave(f) })
 	err := f.engine.WriteSpecs(t.Context())
-	if !errors.Is(err, bob.ErrUnavailable) {
+	if !errors.Is(err, runtime.ErrUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
 	contains(t, err.Error(), "job.json")
@@ -326,7 +366,7 @@ func TestSaveFailureKeepsBobsOutage(t *testing.T) {
 
 func TestSpecReadyRemovesStuckFile(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Final: specText("T")})
+	f.script(answer{Final: specText("T")})
 	f.add("feature")
 	writeFile(t, f.path(1, "stuck.md"), "from before the rework")
 	h := f.acquire(1)
@@ -347,18 +387,21 @@ func TestSpecReadyRemovesStuckFile(t *testing.T) {
 
 func TestSpecCancelled(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Sh: "touch ../started", Sleep: time.Minute})
 	f.add("first")
 	f.add("second")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	started := f.path(1, "started")
-	go func() {
-		for !exists(started) && ctx.Err() == nil {
-			time.Sleep(5 * time.Millisecond)
+	started := make(chan struct{})
+	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+		select {
+		case <-started:
+		default:
+			close(started)
 		}
-		cancel()
-	}()
+		<-ctx.Done()
+		return runtime.Result{}, ctx.Err()
+	})
+	go func() { <-started; cancel() }()
 	if err := f.engine.WriteSpecs(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
@@ -375,7 +418,7 @@ func TestSpecCancelled(t *testing.T) {
 
 func TestInterruptedSpecRerun(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Final: specText("T")})
+	f.script(answer{Final: specText("T")})
 	f.add("feature")
 	f.change(1, func(j *job.Job) { j.Stage = job.Specing })
 	// What an attempt that was killed may leave behind.
@@ -415,38 +458,9 @@ func TestSpecCloneIsNeverRemovedThroughLink(t *testing.T) {
 	}
 }
 
-func TestCostUnreadable(t *testing.T) {
-	f := newFixture(t)
-	bob.SetFactsForTest(t, bob.Facts{ResumeWorks: true})
-	f.script(fakebin.Response{Final: specText("T"), Cost: 0.5})
-	f.add("feature")
-	f.change(1, func(j *job.Job) { j.Cost = 1000 })
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if j := f.job(1); j.Stage != job.SpecReady {
-		t.Errorf("job = %+v", j)
-	}
-	c := fakebin.Calls(t)[0]
-	if arg(c, "--max-cost") != "5" || arg(c, "--max-turns") != "77" {
-		t.Errorf("args = %v", c.Args)
-	}
-
-	// The time limit applies too.
-	f.upstream(".factory.yml", strings.Replace(testConfig, "30s", "500ms", 1))
-	f.script(fakebin.Response{Sleep: time.Minute})
-	f.add("slow")
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if j := f.job(2); j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "timed out") {
-		t.Errorf("job = %+v", j)
-	}
-}
-
 func TestBudget(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Final: "ok"})
+	f.script(answer{Final: "ok"})
 	f.add("feature")
 	cfg, err := f.engine.loadConfig(t.Context())
 	if err != nil {
@@ -462,9 +476,9 @@ func TestBudget(t *testing.T) {
 		share        int
 		want         string // "" means nothing left
 	}{
-		{"one call is capped by step-cost", job.Building, 1, 10, 1, "5"},
+		{"one call is capped by step-tokens", job.Building, 1, 10, 1, "5"},
 		{"shares of what is left", job.Reviewing, 1, 10, 3, "3"},
-		{"less than step-cost left", job.Building, 9.25, 10, 1, "0.75"},
+		{"less than step-tokens left", job.Building, 9.25, 10, 1, "0.75"},
 		{"nothing left", job.Building, 10, 10, 1, ""},
 		{"overspent", job.Building, 11, 10, 1, ""},
 		{"no budget", job.Building, 0, 0, 1, ""},
@@ -475,26 +489,29 @@ func TestBudget(t *testing.T) {
 		{"renewed before approval", job.Specing, 20, 40, 1, "5"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h.Job.Stage, h.Job.Cost, h.Job.CostBudget = c.stage, c.cost, c.budget
-			before := len(fakebin.Calls(t))
-			_, err := f.engine.runBob(t.Context(), h, bob.Request{Dir: t.TempDir(), Prompt: "ROLE: spec-writer"}, cfg, c.share)
-			calls := fakebin.Calls(t)[before:]
+			h.Job.Stage, h.Job.Cost, h.Job.CostBudget = c.stage, tokens(c.cost), tokens(c.budget)
+			before := len(calls(t))
+			_, err := f.engine.runStep(t.Context(), h, runtime.Request{
+				Dir: t.TempDir(), Prompt: "ROLE: spec-writer",
+				TranscriptPath: filepath.Join(t.TempDir(), "step.jsonl"),
+			}, cfg, c.share)
+			steps := calls(t)[before:]
 			if c.want == "" {
-				if !errors.Is(err, errBudget) || len(calls) != 0 {
-					t.Errorf("err = %v after %d calls", err, len(calls))
+				if !errors.Is(err, errBudget) || len(steps) != 0 {
+					t.Errorf("err = %v after %d calls", err, len(steps))
 				}
 				return
 			}
-			if err != nil || len(calls) != 1 || arg(calls[0], "--max-cost") != c.want || arg(calls[0], "--max-turns") != "77" {
-				t.Errorf("err = %v, calls = %+v, want --max-cost %s", err, calls, c.want)
+			if err != nil || len(steps) != 1 || arg(steps[0], "--max-cost") != c.want || arg(steps[0], "--max-turns") != "2" {
+				t.Errorf("err = %v, calls = %+v, want --max-cost %s", err, steps, c.want)
 			}
 		})
 	}
 }
 
-func TestRunBobRecordsCostOfFailedRun(t *testing.T) {
+func TestRunStepRecordsCostOfFailedStep(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{ErrorEvent: "limit", Cost: 0.75})
+	f.script(answer{ErrorEvent: "limit", Cost: 0.75})
 	f.add("feature")
 	cfg, err := f.engine.loadConfig(t.Context())
 	if err != nil {
@@ -502,13 +519,16 @@ func TestRunBobRecordsCostOfFailedRun(t *testing.T) {
 	}
 	h := f.acquire(1)
 	defer h.Release()
-	h.Job.Cost = 0.25
-	_, err = f.engine.runBob(t.Context(), h, bob.Request{Dir: t.TempDir(), Prompt: "ROLE: spec-writer"}, cfg, 1)
-	if !errors.Is(err, bob.ErrTurnLimit) {
+	h.Job.Cost = tokens(0.25)
+	_, err = f.engine.runStep(t.Context(), h, runtime.Request{
+		Dir: t.TempDir(), Prompt: "ROLE: spec-writer",
+		TranscriptPath: filepath.Join(t.TempDir(), "step.jsonl"),
+	}, cfg, 1)
+	if !errors.Is(err, runtime.ErrTurnLimit) {
 		t.Errorf("err = %v", err)
 	}
-	if got := f.job(1).Cost; !near(got, 1) {
-		t.Errorf("saved cost = %v, want 1", got)
+	if got := f.job(1).Cost; got != tokens(1) {
+		t.Errorf("saved cost = %v, want %v", got, tokens(1))
 	}
 }
 
@@ -517,9 +537,9 @@ func TestLoadConfigReadsOnlyBaseFromWorkingCopy(t *testing.T) {
 	local := filepath.Join(f.owner, ".factory.yml")
 	// Edits that are not pushed do not count, even when they are broken.
 	writeFile(t, local, "base: main\nchecks: []\nno-such-key: 1\n")
-	f.upstream(".factory.yml", strings.Replace(testConfig, "77", "78", 1))
+	f.upstream(".factory.yml", strings.Replace(testConfig, "step-turns: 2", "step-turns: 3", 1))
 	cfg, err := f.engine.loadConfig(t.Context())
-	if err != nil || cfg.Limits.StepTurns != 78 {
+	if err != nil || cfg.Limits.StepTurns != 3 {
 		t.Errorf("cfg = %+v, %v", cfg, err)
 	}
 

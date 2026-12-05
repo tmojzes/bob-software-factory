@@ -594,10 +594,10 @@ func TestRows(t *testing.T) {
 	f.add("retry downloads\n\nAll of them.")
 	f.add("second")
 	f.add("third")
-	f.change(1, func(j *job.Job) { j.Stage, j.Round, j.Cost, j.PRURL = job.Building, 2, 1.5, prURL(1) })
+	f.change(1, func(j *job.Job) { j.Stage, j.Round, j.Cost, j.PRURL = job.Building, 2, tokens(1.5), prURL(1) })
 	f.change(3, func(j *job.Job) { j.Stage = job.Dropped })
 	f.acquire(1) // as a run does
-	want := []Row{{ID: 1, Feature: "retry downloads", Stage: "building", Round: 2, Cost: 1.5}, {ID: 2, Feature: "second", Stage: "queued"},
+	want := []Row{{ID: 1, Feature: "retry downloads", Stage: "building", Round: 2, Cost: tokens(1.5)}, {ID: 2, Feature: "second", Stage: "queued"},
 		{ID: 3, Feature: "third", Stage: "dropped"}}
 	if got := f.rows(); !reflect.DeepEqual(got, want) {
 		t.Errorf("rows = %+v", got)

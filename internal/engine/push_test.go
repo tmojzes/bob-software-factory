@@ -252,7 +252,7 @@ func TestRefusedCommitIsNotBuiltOn(t *testing.T) {
 	if j := f.job(1); j.Stage != job.Stuck || j.PushingHead != a || j.PushedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
-	f.bobs([]fakebin.Response{{Sh: "git reset --quiet --hard refs/factory/base && echo other > other.txt && git add . && git commit --quiet -m other"}}, nil)
+	f.bobs([]answer{{Sh: "git reset --quiet --hard refs/factory/base && echo other > other.txt && git add . && git commit --quiet -m other"}}, nil)
 	f.rework(job.Building)
 	f.run()
 	f.published(1)
@@ -340,7 +340,7 @@ func TestForeignCommitChangesProtectedPath(t *testing.T) {
 	contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), "git merge refs/factory/origin", "git checkout refs/factory/base -- <path>")
 	// The builder undoes it as it is told.
 	f.told(2, "Taskfile.yml")
-	f.bobs([]fakebin.Response{{Sh: "git commit --quiet -m undo"}}, nil)
+	f.bobs([]answer{{Sh: "git commit --quiet -m undo"}}, nil)
 	f.rework(job.Building)
 	f.run()
 	f.published(1)
@@ -352,7 +352,7 @@ func TestForeignCommitThatConflicts(t *testing.T) {
 	f.publishedJob()
 	foreign := f.theirs("echo theirs > work.txt && git commit --quiet -am theirs")
 	fetch := toFetch(f.path(1, "verify"), "refs/factory/origin")
-	f.bobs([]fakebin.Response{{Sh: work}, {Sh: fetch + " && { git merge --quiet refs/factory/origin || { echo both > work.txt && git commit --quiet -am merged; }; }"}}, nil)
+	f.bobs([]answer{{Sh: work}, {Sh: fetch + " && { git merge --quiet refs/factory/origin || { echo both > work.txt && git commit --quiet -am merged; }; }"}}, nil)
 	f.rework(job.Building)
 	f.run()
 	contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), foreign, fetch, "git merge refs/factory/origin", "work.txt")

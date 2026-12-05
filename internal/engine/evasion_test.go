@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
 
@@ -65,7 +64,7 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 			}
 			f := newFixture(t)
 			f.checks(c.checks)
-			f.builder(fakebin.Response{Sh: c.sh})
+			f.builder(answer{Sh: c.sh})
 			h := f.building(specText("T"))
 			f.steps(h, job.Checking)
 			check := exec.Command("sh", "-c", strings.Trim(c.checks, `"`))
@@ -103,7 +102,7 @@ func TestBaseIsReallyMerged(t *testing.T) {
 			if c.sh != "" {
 				sh += " && " + c.sh
 			}
-			f.builder(fakebin.Response{Sh: sh})
+			f.builder(answer{Sh: sh})
 			h := f.building(specText("T"))
 			f.steps(h, job.Checking)
 			f.upstream("both.txt", "theirs\n")
@@ -156,7 +155,7 @@ func TestObjectsOfTheCloneAreNotBelieved(t *testing.T) {
 			f := newFixture(t)
 			f.upstream("Taskfile.yml", "strong\n")
 			f.checks(`"touch ../checks-ran"`)
-			f.builder(fakebin.Response{Sh: sh})
+			f.builder(answer{Sh: sh})
 			h := f.building(specText("T"))
 			if err := f.step(h); err != nil {
 				t.Fatal(err)
@@ -204,7 +203,7 @@ func TestInheritedLinks(t *testing.T) {
 			}
 			git(t, f.other, "add", "result.txt")
 			f.upstream("dir/keep", "kept\n")
-			f.builder(fakebin.Response{Sh: c.sh})
+			f.builder(answer{Sh: c.sh})
 			h := f.building(specText("T"))
 			j := f.steps(h, job.Checking, c.want)
 			if c.want == job.Building {
@@ -225,7 +224,7 @@ func TestLinkThroughInheritedOne(t *testing.T) {
 	}
 	git(t, f.other, "add", "up")
 	f.upstream("x.txt", "x")
-	f.builder(fakebin.Response{Sh: "echo yes > .git/hidden && ln -s up/clone/.git/hidden result.txt && git add . && git commit --quiet -m link"})
+	f.builder(answer{Sh: "echo yes > .git/hidden && ln -s up/clone/.git/hidden result.txt && git add . && git commit --quiet -m link"})
 	h := f.building(specText("T"))
 	f.steps(h, job.Checking, job.Building)
 	contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "result.txt -> up/clone/.git/hidden")
@@ -288,7 +287,7 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 			git(t, victim, "checkout", "--quiet", "-b", "factory/1-retry-downloads")
 			// So that git would refresh the index if it looked.
 			os.Chtimes(filepath.Join(victim, "a.txt"), time.Unix(1e9, 0), time.Unix(1e9, 0))
-			f.builder(fakebin.Response{Sh: work + ` && victim='` + victim + `' && ` + c.sh})
+			f.builder(answer{Sh: work + ` && victim='` + victim + `' && ` + c.sh})
 			h := f.building(specText("T"))
 			before := contentOf(t, victim)
 			unchanged := func(step string) {
@@ -331,7 +330,7 @@ func TestOwnersBranchIsNotChanged(t *testing.T) {
 			f := newFixture(t)
 			git(t, f.owner, "commit", "--quiet", "--allow-empty", "-m", "not pushed")
 			mine := git(t, f.owner, "rev-parse", "refs/heads/main")
-			f.builder(fakebin.Response{Sh: work + ` && owner='` + f.owner + `' && git fetch --quiet "$owner" main && ` + redirect})
+			f.builder(answer{Sh: work + ` && owner='` + f.owner + `' && git fetch --quiet "$owner" main && ` + redirect})
 			h := f.building(specText("T"))
 			for range 2 {
 				if f.job(1).Stage == job.Stuck {
@@ -368,7 +367,7 @@ func TestNothingIsFetchedLazily(t *testing.T) {
 			f := newFixture(t)
 			victim := filepath.Join(f.owner, "mine.txt")
 			writeFile(t, victim, "the owner's notes\n")
-			f.builder(fakebin.Response{Sh: "victim='" + victim + "' && " + sh})
+			f.builder(answer{Sh: "victim='" + victim + "' && " + sh})
 			h := f.building(specText("T"))
 			if err := f.step(h); err != nil {
 				t.Fatal(err)

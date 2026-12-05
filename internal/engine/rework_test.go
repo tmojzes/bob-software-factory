@@ -13,6 +13,7 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 // pulls is a forge that knows of PRs what the test says.
@@ -74,7 +75,7 @@ func (f *fixture) stuckJob(next job.Stage) job.Job {
 		j.Stage, j.Next, j.StuckReason, j.SpecHash = job.Stuck, next, "why", hashOf(specText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
 		j.BuiltHead = git(f.t, f.path(j.ID, "clone"), "rev-parse", "HEAD")
-		j.Cost, j.CostBudget, j.BaseReturns = 19, 20, 2
+		j.Cost, j.CostBudget, j.BaseReturns = tokens(19), tokens(20), 2
 	})
 	writeFile(f.t, f.path(j.ID, "stuck.md"), "stuck")
 	return f.job(j.ID)
@@ -87,7 +88,7 @@ func (f *fixture) openJob() job.Job {
 	f.change(j.ID, func(j *job.Job) {
 		j.Stage, j.PRURL, j.SpecHash = job.PROpen, prURL(j.ID), hashOf(specText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
-		j.Cost, j.CostBudget = 19, 20
+		j.Cost, j.CostBudget = tokens(19), tokens(20)
 	})
 	return f.job(j.ID)
 }
@@ -130,14 +131,14 @@ func TestReworkOnlyQueues(t *testing.T) {
 		if j.Stage != job.Rework || j.Next != job.Building || j.StuckReason != "" {
 			t.Errorf("job = %+v", j)
 		}
-		if j.RoundsLeft != 3 || !near(j.CostBudget, 39) || !near(j.Cost, 19) || j.BaseReturns != 0 {
+		if j.RoundsLeft != 3 || j.CostBudget != tokens(39) || j.Cost != tokens(19) || j.BaseReturns != 0 {
 			t.Errorf("rounds %d, budget %v, cost %v, returns %d", j.RoundsLeft, j.CostBudget, j.Cost, j.BaseReturns)
 		}
 		if j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {
 			t.Errorf("earlier results still count: %+v", j)
 		}
 	}
-	if len(fakebin.Calls(t)) != 0 || exists(f.path(1, "stuck.md")) {
+	if len(calls(t)) != 0 || exists(f.path(1, "stuck.md")) {
 		t.Error("Bob was called, or stuck.md is still there")
 	}
 	// Only a job with an open PR has feedback.
@@ -155,7 +156,7 @@ func TestApproveRenews(t *testing.T) {
 	if err := f.engine.Approve(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	if j := f.job(1); j.RoundsLeft != 3 || !near(j.CostBudget, 39) || j.BaseReturns != 0 || !j.PROutdated {
+	if j := f.job(1); j.RoundsLeft != 3 || j.CostBudget != tokens(39) || j.BaseReturns != 0 || !j.PROutdated {
 		t.Errorf("job = %+v", j)
 	}
 	f.specReady(specText("T"))
@@ -197,18 +198,18 @@ func TestReworkPR(t *testing.T) {
 
 // Where a job that got stuck goes on. A failed spec has a test of its own.
 func TestReworkReentry(t *testing.T) {
-	limit := []fakebin.Response{{ErrorEvent: "limit", Cost: 1}}
+	limit := []answer{{ErrorEvent: "limit", Cost: 1}}
 	for name, c := range map[string]struct {
-		builder   []fakebin.Response
-		reviewers map[string][]fakebin.Response
+		builder   []answer
+		reviewers map[string][]answer
 		setup     func(f *fixture)
 		want      job.Stage
 	}{
 		"rounds":       {setup: func(f *fixture) { f.checks(`"false"`) }, want: job.Building},
-		"builder":      {builder: []fakebin.Response{{Final: "STUCK: no"}}, want: job.Building},
+		"builder":      {builder: []answer{{Final: "STUCK: no"}}, want: job.Building},
 		"build limit":  {builder: limit, want: job.Building},
-		"verdict":      {reviewers: map[string][]fakebin.Response{"security": {{Final: "ok"}}}, want: job.Reviewing},
-		"review limit": {reviewers: map[string][]fakebin.Response{"security": limit}, want: job.Reviewing},
+		"verdict":      {reviewers: map[string][]answer{"security": {{Final: "ok"}}}, want: job.Reviewing},
+		"review limit": {reviewers: map[string][]answer{"security": limit}, want: job.Reviewing},
 		"publish": {setup: func(f *fixture) {
 			f.hook(filepath.Join(f.origin, "hooks", "pre-receive"), "echo not today >&2; exit 1\n")
 		}, want: job.Publishing},
@@ -219,7 +220,6 @@ func TestReworkReentry(t *testing.T) {
 			if c.setup != nil {
 				c.setup(f)
 			}
-			f.bobs(slices.Concat(c.builder, works), c.reviewers)
 			switch c.want {
 			case job.Reviewing:
 				f.reviewingJob().Release()
@@ -229,6 +229,7 @@ func TestReworkReentry(t *testing.T) {
 				f.approved()
 				f.change(1, func(j *job.Job) { j.RoundsLeft = 0 })
 			}
+			f.bobs(slices.Concat(c.builder, works), c.reviewers)
 			f.run()
 			before := f.job(1)
 			if before.Stage != job.Stuck {
@@ -236,7 +237,7 @@ func TestReworkReentry(t *testing.T) {
 			}
 
 			j := f.mustRework(1, "")
-			if j.Stage != job.Rework || j.Next != c.want || j.RoundsLeft != 3 || !near(j.CostBudget, j.Cost+20) {
+			if j.Stage != job.Rework || j.Next != c.want || j.RoundsLeft != 3 || j.CostBudget != j.Cost+tokens(20) {
 				t.Errorf("job = %+v", j)
 			}
 			if c.want == job.Building {
@@ -254,7 +255,7 @@ func TestReworkReentry(t *testing.T) {
 			f.run()
 			f.published(1)
 			want := map[job.Stage]int{job.Reviewing: 1, job.Publishing: 0}[c.want]
-			if got := len(fakebin.Calls(t)); got != want || f.job(1).CheckedHead != before.CheckedHead {
+			if got := len(calls(t)); got != want || f.job(1).CheckedHead != before.CheckedHead {
 				t.Errorf("%d calls, want %d, job = %+v", got, want, f.job(1))
 			}
 		})
@@ -264,7 +265,7 @@ func TestReworkReentry(t *testing.T) {
 func TestReworkOfASpec(t *testing.T) {
 	for _, note := range []string{"", "smaller"} {
 		f := newFixture(t)
-		f.script(fakebin.Response{Final: "no"}, fakebin.Response{Final: "no"}, fakebin.Response{Final: specText("T")})
+		f.script(answer{Final: "no"}, answer{Final: "no"}, answer{Final: specText("T")})
 		f.add("feature")
 		write := func() {
 			t.Helper()
@@ -274,21 +275,21 @@ func TestReworkOfASpec(t *testing.T) {
 		}
 		write()
 		contains(t, readFile(t, f.path(1, "stuck.md")), "`factory rework 1`, then `factory spec`", "`factory rework 1 \"<note>\"`, then `factory spec`")
-		f.change(1, func(j *job.Job) { j.Cost, j.CostBudget, j.RejectReason = 25, 20, "earlier" })
+		f.change(1, func(j *job.Job) { j.Cost, j.CostBudget, j.RejectReason = tokens(25), tokens(20), "earlier" })
 		j := f.mustRework(1, note)
 		want := "earlier"
 		if note != "" {
 			want = "earlier\n\n" + note
 		}
-		if j.Stage != job.Queued || j.Next != "" || j.StuckReason != "" || j.RejectReason != want || len(j.Notes) != 0 || !near(j.CostBudget, 45) {
+		if j.Stage != job.Queued || j.Next != "" || j.StuckReason != "" || j.RejectReason != want || len(j.Notes) != 0 || j.CostBudget != tokens(45) {
 			t.Errorf("job = %+v", j)
 		}
-		if len(fakebin.Calls(t)) != 2 || exists(f.path(1, "stuck.md")) {
+		if len(calls(t)) != 2 || exists(f.path(1, "stuck.md")) {
 			t.Error("Bob was called, or stuck.md is still there")
 		}
 		contains(t, f.out.String(), "factory spec")
 		write()
-		calls := fakebin.Calls(t)
+		calls := calls(t)
 		if len(calls) != 3 {
 			t.Fatalf("calls = %+v", calls)
 		}
@@ -302,8 +303,8 @@ func TestReworkOfASpec(t *testing.T) {
 // What the owner says about a spec adds up until there is one.
 func TestReworkNoteAddsToTheReason(t *testing.T) {
 	f := newFixture(t)
-	no := fakebin.Response{Final: "no"}
-	f.script(no, no, no, no, no, no, fakebin.Response{Final: specText("T")})
+	no := answer{Final: "no"}
+	f.script(no, no, no, no, no, no, answer{Final: specText("T")})
 	f.specReady(specText("T"))
 	if err := f.engine.Reject(t.Context(), 1, "use X"); err != nil {
 		t.Fatal(err)
@@ -326,7 +327,7 @@ func TestReworkNoteAddsToTheReason(t *testing.T) {
 	if j := f.mustRework(1, "only this"); j.RejectReason != "only this" {
 		t.Errorf("job = %+v", j)
 	}
-	calls := fakebin.Calls(t)
+	calls := calls(t)
 	contains(t, calls[2].Prompt, "use X\n\nand keep it small")
 }
 
@@ -334,12 +335,12 @@ func TestReworkNoteAddsToTheReason(t *testing.T) {
 // there.
 func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 	const leak = "VERDICT: CHANGES\n\nFIX-THE-LEAK\n"
-	ok := fakebin.Response{Final: "ok"}
-	stuck := func(t *testing.T, security ...fakebin.Response) *fixture {
+	ok := answer{Final: "ok"}
+	stuck := func(t *testing.T, security ...answer) *fixture {
 		f := newFixture(t)
 		f.forge()
-		f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: leak}, {Final: pass}}, "security": append([]fakebin.Response{ok, ok}, security...)})
 		f.reviewingJob().Release()
+		f.bobs(works, map[string][]answer{"spec": {{Final: leak}, {Final: pass}}, "security": append([]answer{ok, ok}, security...)})
 		f.run()
 		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Reviewing {
 			t.Fatalf("job = %+v", j)
@@ -360,12 +361,12 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		}
 	}
 	t.Run("note", func(t *testing.T) {
-		f := stuck(t, fakebin.Response{Final: pass})
+		f := stuck(t, answer{Final: pass})
 		f.mustRework(1, "the note")
 		built(f, "the note")
 	})
 	t.Run("another spec", func(t *testing.T) {
-		f := stuck(t, fakebin.Response{Final: pass})
+		f := stuck(t, answer{Final: pass})
 		writeFile(t, f.path(1, "spec.md"), specText("Other"))
 		if err := f.engine.Approve(t.Context(), 1); err != nil {
 			t.Fatal(err)
@@ -373,7 +374,7 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		built(f, "# Other")
 	})
 	t.Run("no note", func(t *testing.T) {
-		f := stuck(t, fakebin.Response{Final: pass})
+		f := stuck(t, answer{Final: pass})
 		f.mustRework(1, "")
 		built(f)
 		// In the second round it is asked again.
@@ -382,7 +383,18 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		}
 	})
 	t.Run("no note, and then a note", func(t *testing.T) {
-		f := stuck(t, fakebin.Response{Final: pass, Sh: "touch junk"}, fakebin.Response{Final: pass})
+		f := stuck(t, answer{Final: pass}, answer{Final: pass})
+		// From here every reviewer passes; the test only makes the checkout
+		// change under them.
+		f.bobs(works, nil)
+		real, touched := f.engine.Runner, false
+		f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+			if strings.HasPrefix(r.Prompt, "ROLE: reviewer security") && !touched {
+				touched = true
+				writeFile(t, f.path(1, "verify/junk"), "junk")
+			}
+			return real.Run(ctx, r)
+		})
 		f.mustRework(1, "")
 		f.run()
 		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Reviewing || !strings.Contains(j.StuckReason, "junk") {
@@ -393,8 +405,8 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 	})
 	t.Run("nothing found", func(t *testing.T) {
 		f := newFixture(t)
-		f.bobs(works, map[string][]fakebin.Response{"security": {ok}})
 		h := f.reviewingJob()
+		f.bobs(works, map[string][]answer{"security": {ok}})
 		// Left by an attempt that was interrupted.
 		writeFile(t, f.path(1, "rounds/1/findings.md"), "stale")
 		f.steps(h, job.Stuck)

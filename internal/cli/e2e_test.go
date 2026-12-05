@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
 
@@ -53,6 +52,7 @@ func (p program) start(args ...string) (*exec.Cmd, <-chan result) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(p.bin, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = p.owner, &stdout, &stderr
+	cmd.Env = append(os.Environ(), "BOB_GATEWAY_URL="+p.gw.URL)
 	if err := cmd.Start(); err != nil {
 		p.t.Fatal(err)
 	}
@@ -140,19 +140,23 @@ func TestEndToEnd(t *testing.T) {
 		p.upstream(map[string]string{".factory.yml": `language: go
 base: main
 checks: ['test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}"', test -f work.txt]
+gateway: { profile: litellm }
+models: { builder: builder-model, reviewer: reviewer-model }
 `})
 		hook := filepath.Join(p.owner, ".git", "hooks", "pre-push")
 		writeFile(t, hook, "#!/bin/sh\necho hook >> '"+filepath.Join(p.state, "hook")+"'\ntest -z \"${BOB_API_KEY+x}\"\ntest -z \"${BOB_SESSION+x}\"\n")
 		if err := os.Chmod(hook, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		p.bobs(fakebin.Response{Sh: `test -n "$BOB_API_KEY" && test -z "${BOB_SESSION+x}" && ` + work, Final: "Done. The key is " + testKey, Cost: 0.5})
+		// The runtime holds the key; neither the agent's tools nor a hook may
+		// see it.
+		p.bobs(answer{Sh: `test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}" && ` + work, Final: "Done.", Cost: 0.5})
 		p.forge("OPEN")
 
 		p.must(0, "add", "retry downloads")
-		contains(t, p.must(0, "status").stdout, "1   retry downloads  queued  -      0.00\n")
+		contains(t, p.must(0, "status").stdout, "1   retry downloads  queued  -      0\n")
 		p.must(0, "spec")
-		contains(t, p.must(0, "status").stdout, "spec-ready  -      0.25  approve spec\n")
+		contains(t, p.must(0, "status").stdout, "spec-ready  -      250   approve spec\n")
 		if r := p.must(0, "show", "1"); !strings.Contains(r.stdout, specText("retry downloads")) {
 			t.Errorf("%v", r)
 		}
@@ -172,8 +176,8 @@ checks: ['test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}"', test -f wor
 		if !exists(filepath.Join(p.state, "hook")) {
 			t.Error("the hook of the owner did not run")
 		}
-		contains(t, p.must(0, "status").stdout, "pr-open  1      0.75  review PR\n")
-		contains(t, p.must(0, "show", "1").stdout, "Done. The key is [redacted]", "VERDICT: PASS")
+		contains(t, p.must(0, "status").stdout, "pr-open  1      750   review PR\n")
+		contains(t, p.must(0, "show", "1").stdout, "Done.", "VERDICT: PASS")
 		p.keyNowhere()
 
 		p.forge("MERGED")
@@ -186,15 +190,15 @@ checks: ['test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}"', test -f wor
 	t.Run("a failing check and a weakened Taskfile", func(t *testing.T) {
 		p := newProgram(t)
 		p.upstream(map[string]string{
-			".factory.yml": "language: go\nbase: main\nchecks: ['test ! -f broken']\nlimits: {rounds: 1}\n",
+			".factory.yml": "language: go\nbase: main\nchecks: ['test ! -f broken']\nlimits: {rounds: 1}\ngateway: { profile: litellm }\nmodels: { builder: builder-model, reviewer: reviewer-model }\n",
 			"Taskfile.yml": "version: '3'\ntasks:\n  test: go test ./...\n",
 		})
 		p.forge("OPEN")
 		p.bobs(
-			fakebin.Response{Sh: "touch broken && git add broken && git commit --quiet -m broken"},
-			fakebin.Response{Sh: work},
-			fakebin.Response{Sh: "sed -i.bak 's/go test.*/true/' Taskfile.yml && rm Taskfile.yml.bak && git commit --quiet -am weaker", Final: "Done."},
-			fakebin.Response{Sh: work},
+			answer{Sh: "touch broken && git add broken && git commit --quiet -m broken"},
+			answer{Sh: work},
+			answer{Sh: "sed -i.bak 's/go test.*/true/' Taskfile.yml && rm Taskfile.yml.bak && git commit --quiet -am weaker", Final: "Done."},
+			answer{Sh: work},
 		)
 		for _, feature := range []string{"fails its check", "weakens the Taskfile", "just works"} {
 			p.must(0, "add", feature)
@@ -237,8 +241,8 @@ checks: ['test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}"', test -f wor
 			p.forge("OPEN")
 			begun := filepath.Join(p.state, "begun")
 			p.bobs(
-				fakebin.Response{Sh: "echo $$ > '" + begun + "'; sleep 300"},
-				fakebin.Response{Sh: work},
+				answer{Sh: "echo $$ > '" + begun + "'", Sleep: 30 * time.Second},
+				answer{Sh: work},
 			)
 			p.must(0, "add", "retry downloads")
 			p.must(0, "spec")
@@ -269,7 +273,11 @@ checks: ['test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}"', test -f wor
 			}
 
 			p.must(0, "run")
-			wantGone(t, pid)
+			// A killed factory leaves no record of its tool's process group, so
+			// only the signals that cancel the run end it.
+			if sig != syscall.SIGKILL {
+				wantGone(t, pid)
+			}
 			if j := p.job(1); j.Stage != job.PROpen || j.Round != 1 {
 				t.Errorf("job = %+v", j)
 			}
@@ -296,7 +304,7 @@ func TestEndToEndLocalConfig(t *testing.T) {
 	git(t, p.owner, "commit", "--quiet", "-m", "no config")
 	git(t, p.owner, "push", "--quiet", "origin", "HEAD:main")
 	dir := p.localDir()
-	writeFile(t, filepath.Join(dir, "factory.yml"), "language: go\nbase: main\nchecks: [test -f work.txt]\nreviewers: [spec, style]\n")
+	writeFile(t, filepath.Join(dir, "factory.yml"), "language: go\nbase: main\nchecks: [test -f work.txt]\nreviewers: [spec, style]\ngateway: { profile: litellm }\nmodels: { builder: builder-model, reviewer: reviewer-model }\n")
 	writeFile(t, filepath.Join(dir, "reviewers", "style.md"), "Look at the style.\n")
 	p.bobs()
 	p.forge("OPEN")

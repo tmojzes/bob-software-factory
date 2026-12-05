@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 // run is a run that must succeed.
@@ -26,11 +26,11 @@ func (f *fixture) run() {
 	}
 }
 
-// during runs do when Bob is called for the first time in a role.
+// during runs do when an agent is called for the first time in a role.
 func (f *fixture) during(role string, do func()) {
-	real := f.engine.Bob
+	real := f.engine.Runner
 	var once sync.Once
-	f.engine.Bob = bobFunc(func(ctx context.Context, r bob.Request) (bob.Result, error) {
+	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 		if strings.HasPrefix(r.Prompt, "ROLE: "+role) {
 			once.Do(do)
 		}
@@ -45,28 +45,28 @@ func (f *fixture) elsewhere() *Engine {
 	return &e
 }
 
-var failure = fakebin.Response{NoResult: true, Exit: 1}
+var failure = answer{NoResult: true, Exit: 1}
 
 func TestHappyPath(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	f.bobs(works, map[string][]fakebin.Response{"spec": {{Final: pass, Cost: 0.25}}})
+	f.bobs(works, map[string][]answer{"spec": {{Final: pass, Cost: 0.25}}})
 	f.approved()
 	f.run()
 	f.published(1)
 	if len(callsTo(t, "builder")) != 1 || len(callsTo(t, "reviewer")) != 3 || created(t) != 1 {
-		t.Errorf("calls = %+v", fakebin.Calls(t))
+		t.Errorf("calls = %+v", calls(t))
 	}
-	if j := f.job(1); !near(j.Cost, 0.75) || j.Round != 1 || j.RoundsLeft != 3 {
+	if j := f.job(1); j.Cost != tokens(0.75) || j.Round != 1 || j.RoundsLeft != 3 {
 		t.Errorf("job = %+v", j)
 	}
-	contains(t, body(t), "## Spec", "## Checks", "## Review verdicts", "Rounds: 1", "Cost: $0.75")
+	contains(t, body(t), "## Spec", "## Checks", "## Review verdicts", "Rounds: 1", "Tokens: 750")
 	for _, line := range []string{
-		"job 1 (retry downloads): building, round 0, cost 0.00\n",
-		"job 1 (retry downloads): checking, round 1, cost 0.50\n",
-		"job 1 (retry downloads): reviewing, round 1, cost 0.50\n",
-		"job 1 (retry downloads): publishing, round 1, cost 0.75\n",
-		"job 1 (retry downloads): pr-open, round 1, cost 0.75\n",
+		"job 1 (retry downloads): building, round 0, cost 0\n",
+		"job 1 (retry downloads): checking, round 1, cost 500\n",
+		"job 1 (retry downloads): reviewing, round 1, cost 500\n",
+		"job 1 (retry downloads): publishing, round 1, cost 750\n",
+		"job 1 (retry downloads): pr-open, round 1, cost 750\n",
 	} {
 		if strings.Count(f.out.String(), line) != 1 {
 			t.Errorf("no %q in:\n%s", line, f.out)
@@ -78,8 +78,8 @@ func TestRoundsUntilThePR(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
 	f.checks(`"test -f second.txt"`)
-	f.bobs([]fakebin.Response{{Sh: work}, {Sh: "touch second.txt && git add . && git commit --quiet -m second"}, {Sh: work}},
-		map[string][]fakebin.Response{"security": {{Final: changes}, {Final: pass}}})
+	f.bobs([]answer{{Sh: work}, {Sh: "touch second.txt && git add . && git commit --quiet -m second"}, {Sh: work}},
+		map[string][]answer{"security": {{Final: changes}, {Final: pass}}})
 	f.approved()
 	f.run()
 	f.published(1)
@@ -115,7 +115,21 @@ func TestSpecEditedMidRun(t *testing.T) {
 			if c.check != "" {
 				f.checks(`"` + c.check + `"`)
 			}
-			f.bobs([]fakebin.Response{{Sh: work + ";" + c.builder}}, map[string][]fakebin.Response{"spec": {{Final: pass, Sh: c.reviewer}}})
+			if c.reviewer != "" {
+				// A reviewer is read-only, so the test edits the spec itself
+				// at the same point.
+				f.bobs([]answer{{Sh: work + ";" + c.builder}}, nil)
+				real := f.engine.Runner
+				f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+					if strings.HasPrefix(r.Prompt, "ROLE: reviewer spec") {
+						path := f.path(1, "spec.md")
+						writeFile(t, path, readFile(t, path)+"\n")
+					}
+					return real.Run(ctx, r)
+				})
+			} else {
+				f.bobs([]answer{{Sh: work + ";" + c.builder}}, nil)
+			}
 			f.approved()
 			if c.pr {
 				f.change(1, func(j *job.Job) { j.PRURL = prURL(1) })
@@ -165,7 +179,7 @@ func TestHaltLeavesJobs(t *testing.T) {
 	for _, stage := range []job.Stage{job.Approved, job.Rework, job.Building} {
 		t.Run(string(stage), func(t *testing.T) {
 			f := newFixture(t)
-			f.bobs([]fakebin.Response{{Stderr: noKey, NoResult: true, Exit: 1}}, nil)
+			f.bobs([]answer{{Stderr: noKey, NoResult: true, Exit: 1}}, nil)
 			f.approved()
 			f.approved()
 			f.change(1, func(j *job.Job) {
@@ -175,12 +189,12 @@ func TestHaltLeavesJobs(t *testing.T) {
 				}
 			})
 			err := f.engine.Run(t.Context())
-			if !errors.Is(err, ErrHalted) || !errors.Is(err, bob.ErrUnavailable) {
+			if !errors.Is(err, ErrHalted) || !errors.Is(err, runtime.ErrUnavailable) {
 				t.Fatalf("err = %v", err)
 			}
 			contains(t, err.Error(), "job 1", noKey, "BOB_API_KEY", "factory run")
 			one, two := f.job(1), f.job(2)
-			if one.Stage != stage || two.Stage != job.Approved || len(fakebin.Calls(t)) != 1 {
+			if one.Stage != stage || two.Stage != job.Approved || len(calls(t)) != 1 {
 				t.Errorf("jobs = %+v, %+v", one, two)
 			}
 			if stage == job.Rework && (one.Next != job.Building || one.StuckReason != "why") {
@@ -211,14 +225,14 @@ func TestRunHaltsWithoutOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.upstream(".factory.yml", strings.Replace(testConfig, `["true"]`, "[]", 1))
-	if err := f.engine.Run(t.Context()); !errors.Is(err, ErrHalted) || f.job(1).Stage != job.Approved || len(fakebin.Calls(t)) != 0 {
+	if err := f.engine.Run(t.Context()); !errors.Is(err, ErrHalted) || f.job(1).Stage != job.Approved || len(calls(t)) != 0 {
 		t.Errorf("err = %v", err)
 	}
 }
 
 func TestRunHaltsWhenAJobCannotBeSaved(t *testing.T) {
 	f := newFixture(t)
-	f.bobs([]fakebin.Response{{Sh: work + " && " + breakSaving}}, nil)
+	f.bobs([]answer{{Sh: work + " && " + breakSaving}}, nil)
 	f.approved()
 	f.approved()
 	err := f.engine.Run(t.Context())
@@ -233,7 +247,7 @@ func TestRunHaltsWhenAJobCannotBeSaved(t *testing.T) {
 
 func TestBreaker(t *testing.T) {
 	f := newFixture(t)
-	f.bobs([]fakebin.Response{failure}, nil)
+	f.bobs([]answer{failure}, nil)
 	for range 3 {
 		f.approved()
 	}
@@ -247,13 +261,13 @@ func TestBreaker(t *testing.T) {
 			t.Errorf("job = %+v", j)
 		}
 	}
-	if n := len(fakebin.Calls(t)); n != 4 {
+	if n := len(calls(t)); n != 4 {
 		t.Errorf("%d calls", n)
 	}
 }
 
 func TestBreakerCountsOnlyInARow(t *testing.T) {
-	for name, between := range map[string]fakebin.Response{
+	for name, between := range map[string]answer{
 		"works":               {Sh: work},
 		"stuck for itself":    {Final: "STUCK: no"},
 		"stuck at its limits": {ErrorEvent: "limit", Cost: 1},
@@ -261,7 +275,7 @@ func TestBreakerCountsOnlyInARow(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.forge()
-			f.bobs([]fakebin.Response{failure, failure, between, failure, failure}, nil)
+			f.bobs([]answer{failure, failure, between, failure, failure}, nil)
 			for range 3 {
 				f.approved()
 			}
@@ -276,7 +290,7 @@ func TestBreakerCountsOnlyInARow(t *testing.T) {
 func TestStuckDoesNotBlock(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	f.bobs([]fakebin.Response{{Final: "STUCK: no"}, {Sh: work}}, nil)
+	f.bobs([]answer{{Final: "STUCK: no"}, {Sh: work}}, nil)
 	f.approved()
 	f.approved()
 	f.run()
@@ -381,7 +395,7 @@ func TestRunLocked(t *testing.T) {
 func TestRunCancelled(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	f.bobs([]fakebin.Response{{Sh: "touch ../started", Sleep: time.Minute}, {Sh: work}}, nil)
+	f.bobs([]answer{{Sh: "touch ../started", Sleep: time.Minute}, {Sh: work}}, nil)
 	f.approved()
 	f.approved()
 	if err := f.engine.Run(cancelWhen(t, f.path(1, "started"))); err != context.Canceled {
@@ -417,13 +431,13 @@ func TestReworkGoesToItsStage(t *testing.T) {
 	}
 	t.Run("publishing", func(t *testing.T) {
 		f, before := setup(t, job.Publishing)
-		if len(fakebin.Calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
+		if len(calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})
 	t.Run("reviewing", func(t *testing.T) {
 		f, before := setup(t, job.Reviewing)
-		if len(fakebin.Calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
+		if len(calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})

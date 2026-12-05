@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
 
@@ -45,7 +44,7 @@ func TestConfigWithoutLanguage(t *testing.T) {
 			if one, two := f.job(1), f.job(2); one.Stage != job.Approved || two.Stage != job.SpecReady {
 				t.Errorf("jobs = %+v, %+v", one, two)
 			}
-			if n := len(fakebin.Calls(t)); n != 0 {
+			if n := len(calls(t)); n != 0 {
 				t.Errorf("%d calls of bob", n)
 			}
 		})

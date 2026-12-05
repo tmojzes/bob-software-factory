@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
@@ -30,7 +29,7 @@ func TestApproveUsesFileOnDisk(t *testing.T) {
 	j := f.specReady(withQuestion("T"))
 	edited := strings.Replace(withQuestion("T"), "  A:", "  A: three times", 1)
 	writeFile(t, f.path(j.ID, "spec.md"), edited)
-	f.change(j.ID, func(j *job.Job) { j.Cost = 1.5 })
+	f.change(j.ID, func(j *job.Job) { j.Cost = tokens(1.5) })
 	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +37,7 @@ func TestApproveUsesFileOnDisk(t *testing.T) {
 	if got.Stage != job.Approved || got.SpecHash != spec.Hash([]byte(edited)) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != 3 || !near(got.CostBudget, 21.5) || !near(got.Cost, 1.5) {
+	if got.RoundsLeft != 3 || got.CostBudget != tokens(21.5) || got.Cost != tokens(1.5) {
 		t.Errorf("rounds %d, budget %v, cost %v", got.RoundsLeft, got.CostBudget, got.Cost)
 	}
 }
@@ -98,8 +97,8 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 			j := f.specReady(specText("T"))
 			f.change(j.ID, func(j *job.Job) {
 				j.Stage, j.SpecHash = stage, spec.Hash([]byte(specText("T")))
-				j.BuilderTask, j.Head, j.CheckedHead, j.ReviewedHead = "task", "head", "head", "head"
-				j.Cost, j.CostBudget = 20, 20
+				j.Head, j.CheckedHead, j.ReviewedHead = "head", "head", "head"
+				j.Cost, j.CostBudget = tokens(20), tokens(20)
 				if stage == job.Stuck {
 					j.StuckReason, j.Next = "rounds exhausted", job.Building
 				}
@@ -130,13 +129,13 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 			if got.Stage != job.Approved || got.SpecHash != spec.Hash([]byte(changed)) {
 				t.Errorf("job = %+v", got)
 			}
-			if got.Branch != before.Branch || got.BuilderTask != "task" || got.Head != "head" {
+			if got.Branch != before.Branch || got.Head != "head" {
 				t.Errorf("the work was forgotten: %+v", got)
 			}
 			if got.CheckedHead != "" || got.ReviewedHead != "" || got.StuckReason != "" || got.Next != "" {
 				t.Errorf("earlier results still count: %+v", got)
 			}
-			if got.RoundsLeft != 3 || !near(got.CostBudget, 40) {
+			if got.RoundsLeft != 3 || got.CostBudget != tokens(40) {
 				t.Errorf("rounds %d, budget %v", got.RoundsLeft, got.CostBudget)
 			}
 			if exists(f.path(j.ID, "stuck.md")) {
@@ -150,7 +149,7 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 func TestApproveEditedSpecOfApprovedJob(t *testing.T) {
 	f := newFixture(t)
 	j := f.approved()
-	f.change(j.ID, func(j *job.Job) { j.Cost, j.RoundsLeft, j.CostBudget = 1.5, 1, 2 })
+	f.change(j.ID, func(j *job.Job) { j.Cost, j.RoundsLeft, j.CostBudget = tokens(1.5), 1, tokens(2) })
 
 	err := f.engine.Approve(t.Context(), j.ID)
 	if err == nil {
@@ -175,7 +174,7 @@ func TestApproveEditedSpecOfApprovedJob(t *testing.T) {
 	if got.Stage != job.Approved || got.SpecHash != hashOf(changed) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != 3 || !near(got.CostBudget, 21.5) || !near(got.Cost, 1.5) {
+	if got.RoundsLeft != 3 || got.CostBudget != tokens(21.5) || got.Cost != tokens(1.5) {
 		t.Errorf("rounds %d, budget %v, cost %v", got.RoundsLeft, got.CostBudget, got.Cost)
 	}
 	contains(t, f.out.String(), "job 1: approved")
@@ -215,9 +214,9 @@ func TestApproveStuckThatWasNeverApproved(t *testing.T) {
 func TestRejectReasonReachesNextSpec(t *testing.T) {
 	f := newFixture(t)
 	f.script(
-		fakebin.Response{Final: specText("First")},
-		fakebin.Response{Final: specText("Second")},
-		fakebin.Response{Final: specText("Third")},
+		answer{Final: specText("First")},
+		answer{Final: specText("Second")},
+		answer{Final: specText("Third")},
 	)
 	f.add("feature")
 	write := func() {
@@ -238,10 +237,10 @@ func TestRejectReasonReachesNextSpec(t *testing.T) {
 	write()
 	reject("covers the wrong client")
 	write()
-	contains(t, fakebin.Calls(t)[1].Prompt, "rejected the previous spec", "covers the wrong client")
+	contains(t, calls(t)[1].Prompt, "rejected the previous spec", "covers the wrong client")
 	reject("still too wide")
 	write()
-	contains(t, fakebin.Calls(t)[2].Prompt, "still too wide")
+	contains(t, calls(t)[2].Prompt, "still too wide")
 
 	for name, title := range map[string]string{"spec.md": "Third", "spec.rejected-1.md": "First", "spec.rejected-2.md": "Second"} {
 		if got := readFile(t, f.path(1, name)); got != specText(title) {
@@ -263,7 +262,6 @@ func TestRejectRefused(t *testing.T) {
 	// for a job whose clone holds work.
 	for name, edit := range map[string]func(*job.Job){
 		"commits": func(j *job.Job) { j.Head = "abc" },
-		"task":    func(j *job.Job) { j.BuilderTask = "abc" },
 		"PR":      func(j *job.Job) { j.PRURL = "abc" },
 		"a round": func(j *job.Job) { j.Round = 1 },
 	} {
@@ -271,7 +269,7 @@ func TestRejectRefused(t *testing.T) {
 		if err := f.engine.Reject(t.Context(), j.ID, "why"); err == nil || !strings.Contains(err.Error(), "factory approve 1") {
 			t.Errorf("job with %s: err = %v", name, err)
 		}
-		f.change(j.ID, func(j *job.Job) { j.Head, j.BuilderTask, j.PRURL, j.Round = "", "", "", 0 })
+		f.change(j.ID, func(j *job.Job) { j.Head, j.PRURL, j.Round = "", "", 0 })
 	}
 	f.change(j.ID, func(j *job.Job) { j.Stage = job.Building })
 	if err := f.engine.Reject(t.Context(), j.ID, "why"); err == nil || !strings.Contains(err.Error(), "building") {
@@ -297,7 +295,7 @@ func TestRejectForgetsEarlierApproval(t *testing.T) {
 
 func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 	f := newFixture(t)
-	f.script(fakebin.Response{Final: specText("T")})
+	f.script(answer{Final: specText("T")})
 	f.add("feature")
 	if err := f.engine.WriteSpecs(t.Context()); err != nil {
 		t.Fatal(err)
