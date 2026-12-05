@@ -42,47 +42,78 @@ type memoryModel struct {
 	selected int
 	err      error
 	result   string
+	// loading means the files are being read off the update loop.
+	loading bool
 }
 
-// newMemory reads the factory's memory files under root.
+// memoryState is what reading the memory files gives, off the update loop.
+type memoryState struct {
+	repo, learned string
+	text          string
+	items         []memory.LearnedItem
+	err           error
+}
+
+// memoryLoadedMsg is the files a memoryCmd read.
+type memoryLoadedMsg struct{ state memoryState }
+
+// newMemory reads the factory's memory files under root. It runs before the
+// program starts, so the read is no one's update loop.
 func newMemory(root string) memoryModel {
 	m := memoryModel{root: root}
-	m.reload()
+	m.apply(loadMemory(root))
 	return m
 }
 
-// reload reads repo.md into the editor and the pending suggestions again.
-func (m *memoryModel) reload() {
+// loadMemory reads repo.md and the pending suggestions.
+func loadMemory(root string) memoryState {
+	s := memoryState{repo: memory.RepoPath(root), learned: memory.LearnedPath(root)}
+	data, err := os.ReadFile(s.repo)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.err = err
+		return s
+	}
+	s.text = string(data)
+	s.items, s.err = pendingItems(s.learned)
+	return s
+}
+
+// memoryCmd reads the memory files off the update loop, so a slow disk does
+// not freeze the view.
+func memoryCmd(root string) tea.Cmd {
+	return func() tea.Msg { return memoryLoadedMsg{state: loadMemory(root)} }
+}
+
+// begin shows the memory screen while its files are read.
+func (m *memoryModel) begin() {
 	m.repo = memory.RepoPath(m.root)
-	m.learned = memory.LearnedPath(m.root)
+	m.loading = true
+	m.err = nil
 	m.result = ""
+}
+
+// apply takes what loadMemory read and makes the editor hold repo.md.
+func (m *memoryModel) apply(s memoryState) {
+	m.repo, m.learned = s.repo, s.learned
 	m.editor = textarea.New()
 	m.editor.Focus()
 	m.editor.SetWidth(memoryWidth)
 	m.editor.SetHeight(memoryHeight)
 	m.editor.CharLimit = 0
-	data, err := os.ReadFile(m.repo)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		// The editor is still usable, so the view can say what is wrong.
-		m.err = err
-		m.items = nil
-		return
-	}
-	m.err = nil
-	m.editor.SetValue(string(data))
-	m.reloadItems()
+	m.editor.SetValue(s.text)
+	m.items = s.items
+	m.err = s.err
+	m.loading = false
+	m.clampSelected()
 }
 
-// reloadItems reads learned.jsonl again and keeps the items that no promotion
-// line names. Every line is read: a promotion is another line, never a
-// rewrite, so the file is the record of both what was learned and what was
-// promoted.
-func (m *memoryModel) reloadItems() {
-	items, err := memory.Learned(m.learned)
+// pendingItems reads learned.jsonl and keeps the items that no promotion line
+// names. Every line is read: a promotion is another line, never a rewrite, so
+// the file is the record of both what was learned and what was promoted.
+func pendingItems(learnedPath string) ([]memory.LearnedItem, error) {
+	items, err := memory.Learned(learnedPath)
 	if err != nil {
-		m.err = err
-		m.items = nil
-		return
+		return nil, err
 	}
 	promoted := make(map[string]bool)
 	for _, item := range items {
@@ -97,7 +128,18 @@ func (m *memoryModel) reloadItems() {
 		}
 		pending = append(pending, item)
 	}
-	m.items = pending
+	return pending, nil
+}
+
+// reloadItems reads learned.jsonl again after a promotion.
+func (m *memoryModel) reloadItems() {
+	items, err := pendingItems(m.learned)
+	if err != nil {
+		m.err = err
+		m.items = nil
+		return
+	}
+	m.items = items
 	m.clampSelected()
 }
 
@@ -117,6 +159,12 @@ func (m memoryModel) key(msg tea.KeyMsg) (memoryModel, bool) {
 	switch msg.Type {
 	case tea.KeyCtrlC, tea.KeyEsc:
 		return m, false
+	}
+	if m.loading {
+		// The editor is not there yet.
+		return m, true
+	}
+	switch msg.Type {
 	case tea.KeyCtrlS:
 		m.save()
 		return m, true
@@ -193,6 +241,10 @@ func (m *memoryModel) writeRepo(edited, add string) error {
 func (m memoryModel) View() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "memory: %s\n\n", m.repo)
+	if m.loading {
+		b.WriteString("reading the memory files...\n")
+		return b.String()
+	}
 	b.WriteString(m.editor.View())
 	b.WriteString("\n\nlearned suggestions:\n")
 	if len(m.items) == 0 {

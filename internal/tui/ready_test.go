@@ -86,41 +86,184 @@ func TestReadyView(t *testing.T) {
 		}
 	}
 
-	// p asks before it publishes.
-	m, _ = m.key(keyRune('p'))
+	// p asks before it publishes, and the engine call runs in the command,
+	// not in the update loop.
+	var cmd tea.Cmd
+	m, cmd, _ = m.key(keyRune('p'))
+	if cmd != nil {
+		t.Fatal("p returned a command before the confirmation")
+	}
 	if published {
 		t.Fatal("publish ran without confirmation")
 	}
 	if !strings.Contains(m.View(), "publish") {
 		t.Errorf("the view does not ask whether to publish:\n%s", m.View())
 	}
-	m, _ = m.key(keyRune('y'))
+	m, cmd, _ = m.key(keyRune('y'))
+	if cmd == nil {
+		t.Fatal("confirming publish returned no command")
+	}
+	if published {
+		t.Fatal("publish ran in Update, not in its command")
+	}
+	if !strings.Contains(m.View(), "publishing") {
+		t.Errorf("the view does not say the publish is in progress:\n%s", m.View())
+	}
+	raw := cmd()
+	done, ok := raw.(readyDoneMsg)
+	if !ok {
+		t.Fatalf("the publish command returned %T, not readyDoneMsg", raw)
+	}
 	if !published || gotID != j.ID {
 		t.Fatalf("publish = %v for job %d, want true for %d", published, gotID, j.ID)
 	}
+	m.done(done)
 
 	// r takes a note, and asks before it reworks.
-	m, _ = m.key(keyRune('r'))
-	for _, r := range "make it faster" {
-		m, _ = m.key(keyRune(r))
+	m, cmd, _ = m.key(keyRune('r'))
+	if cmd != nil {
+		t.Fatal("r returned a command before the note")
 	}
-	m, _ = m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, r := range "make it faster" {
+		m, cmd, _ = m.key(keyRune(r))
+		if cmd != nil {
+			t.Fatal("typing the note returned a command")
+		}
+	}
+	m, cmd, _ = m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil {
+		t.Fatal("enter on the note returned a command")
+	}
 	if reworkNote != "" {
 		t.Fatal("rework ran without confirmation")
 	}
-	m, _ = m.key(keyRune('y'))
+	m, cmd, _ = m.key(keyRune('y'))
+	if cmd == nil {
+		t.Fatal("confirming rework returned no command")
+	}
+	if reworkNote != "" {
+		t.Fatal("rework ran in Update, not in its command")
+	}
+	raw = cmd()
+	done, ok = raw.(readyDoneMsg)
+	if !ok {
+		t.Fatalf("the rework command returned %T, not readyDoneMsg", raw)
+	}
 	if reworkNote != "make it faster" || gotID != j.ID {
 		t.Fatalf("Rework got job %d note %q, want %d and %q", gotID, reworkNote, j.ID, "make it faster")
 	}
+	m.done(done)
 
 	// d asks before it drops.
-	m, _ = m.key(keyRune('d'))
+	m, cmd, _ = m.key(keyRune('d'))
+	if cmd != nil {
+		t.Fatal("d returned a command before the confirmation")
+	}
 	if dropped {
 		t.Fatal("drop ran without confirmation")
 	}
-	m, _ = m.key(keyRune('y'))
+	m, cmd, _ = m.key(keyRune('y'))
+	if cmd == nil {
+		t.Fatal("confirming drop returned no command")
+	}
+	if dropped {
+		t.Fatal("drop ran in Update, not in its command")
+	}
+	raw = cmd()
+	done, ok = raw.(readyDoneMsg)
+	if !ok {
+		t.Fatalf("the drop command returned %T, not readyDoneMsg", raw)
+	}
 	if !dropped {
 		t.Fatal("drop did not run after confirmation")
+	}
+	m.done(done)
+}
+
+// TestReadyActionRunsInACommand pins the gate's lifecycle: confirming an
+// action sets an in-progress line and returns a command, and the engine call
+// happens only when that command runs. A publish pushes and opens a PR, so
+// running it in Update would freeze the poll, the view and the quit key.
+func TestReadyActionRunsInACommand(t *testing.T) {
+	var called bool
+	var gotID int
+	m := readyModel{}
+	m.job, m.title = 7, "a ready job"
+	m.publish = func(id int) error { called, gotID = true, id; return nil }
+
+	// The confirmation itself runs nothing and returns no command.
+	m, cmd, handled := m.key(keyRune('p'))
+	if !handled || cmd != nil {
+		t.Fatalf("p: handled %v, command %v; want handled with no command", handled, cmd)
+	}
+	m, cmd, handled = m.key(keyRune('y'))
+	if !handled {
+		t.Fatal("y was not handled")
+	}
+	if called {
+		t.Fatal("publish ran in Update instead of its command")
+	}
+	if cmd == nil {
+		t.Fatal("confirming publish returned no command")
+	}
+	if !strings.Contains(m.View(), "publishing") {
+		t.Errorf("the view does not say the action is in progress:\n%s", m.View())
+	}
+	msg, ok := cmd().(readyDoneMsg)
+	if !ok {
+		t.Fatalf("the command returned %T, not readyDoneMsg", msg)
+	}
+	if !called || gotID != 7 {
+		t.Fatalf("publish = %v for job %d, want true for 7", called, gotID)
+	}
+	m.done(msg)
+	if m.pending {
+		t.Error("the action is still pending after its result")
+	}
+	if !strings.Contains(m.View(), "published") {
+		t.Errorf("the view does not say the job was published:\n%s", m.View())
+	}
+}
+
+// TestReadyProofLoadsInACommand pins that the diff and the proof files are
+// read in a command, not in the update loop.
+func TestReadyProofLoadsInACommand(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.Add("load a proof")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var diffed bool
+	cmd := proofCmd(store, j, func(job.Job) (string, error) {
+		diffed = true
+		return "diff --git a/x b/x\n", nil
+	})
+	if diffed {
+		t.Fatal("the proof was read in Update, not in its command")
+	}
+	msg, ok := cmd().(readyProofMsg)
+	if !ok {
+		t.Fatalf("the command returned %T, not readyProofMsg", msg)
+	}
+	if !diffed {
+		t.Fatal("the command did not read the diff")
+	}
+
+	m := readyModel{}
+	m.begin(j)
+	if !strings.Contains(m.View(), "loading") {
+		t.Errorf("the view does not say the proof is loading:\n%s", m.View())
+	}
+	m.apply(msg.proof)
+	if m.loading {
+		t.Error("still loading after the proof arrived")
+	}
+	if !strings.Contains(m.View(), "diff --git a/x b/x") {
+		t.Errorf("the view does not show the loaded proof:\n%s", m.View())
 	}
 }
 

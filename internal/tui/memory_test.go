@@ -88,3 +88,36 @@ func TestMemoryView(t *testing.T) {
 		t.Errorf("repo.md was not saved with the edit:\n%s", data)
 	}
 }
+
+// TestMemoryLoadsInACommand pins that opening the memory view reads its files
+// in a command and shows that it is reading, rather than blocking Update.
+func TestMemoryLoadsInACommand(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "memory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memory.RepoPath(root), []byte("# Repo memory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	msg, ok := memoryCmd(root)().(memoryLoadedMsg)
+	if !ok {
+		t.Fatalf("the command returned %T, not memoryLoadedMsg", msg)
+	}
+	if !strings.Contains(msg.state.text, "Repo memory") {
+		t.Fatalf("the command read %q, want repo.md", msg.state.text)
+	}
+
+	m := memoryModel{root: root}
+	m.begin()
+	if !strings.Contains(m.View(), "reading") {
+		t.Errorf("the view does not say the files are being read:\n%s", m.View())
+	}
+	m.apply(msg.state)
+	if m.loading {
+		t.Error("still loading after the files arrived")
+	}
+	if !strings.Contains(m.View(), "Repo memory") {
+		t.Errorf("the view does not show repo.md:\n%s", m.View())
+	}
+}

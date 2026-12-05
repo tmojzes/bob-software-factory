@@ -43,6 +43,11 @@ func Run(ctx context.Context, e *engine.Engine, cfg config.Config) error {
 	// context fires, so leaving earlier could orphan a build, check or agent.
 	run.stop()
 	run.wait()
+	// A ready-gate action may still be in flight: a publish can be mid-push.
+	// Cancel it, so its git or gh sees the context and stops.
+	if m.actionCancel != nil {
+		m.actionCancel()
+	}
 	// No step is left to send an event; closing the feed ends the command
 	// that waits on it.
 	e.SetBus(nil)
@@ -86,6 +91,9 @@ type model struct {
 	// running means an engine run is going, and run stops and waits for it.
 	running bool
 	run     *runner
+	// actionCancel ends a ready-gate action still in flight. Quitting cancels
+	// it, so a publish's push or gh does not outlive the owner's answer.
+	actionCancel context.CancelFunc
 	// events is the engine's steps' live events, drained one command at a
 	// time.
 	events <-chan engine.StepEvent
@@ -106,9 +114,11 @@ func newModel(ctx context.Context, e *engine.Engine, cfg config.Config, run *run
 	// Steering goes through this same engine instance: its channels are per
 	// instance, and this one is what Run executes the steps on.
 	m.agent.steer = e.Steer
-	// The gate's three transitions go through the same instance too, and the
-	// memory lives under the store's root, which is where the engine reads it.
-	m.ready.wire(ctx, e)
+	// The gate's three transitions go through the same instance too, but on a
+	// context of their own: quitting cancels a publish still on its way.
+	actionCtx, actionCancel := context.WithCancel(ctx)
+	m.actionCancel = actionCancel
+	m.ready.wire(actionCtx, e)
 	m.memory = newMemory(e.FactoryRoot())
 	return m
 }
@@ -136,9 +146,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		case readyScreen:
-			if ready, handled := m.ready.key(msg); handled {
+			if ready, cmd, handled := m.ready.key(msg); handled {
 				m.ready = ready
-				return m, nil
+				// The engine call runs in cmd, not here: a publish pushes
+				// and opens the PR, and the loop must keep running.
+				return m, cmd
 			}
 		case memoryScreen:
 			if mem, handled := m.memory.key(msg); handled {
@@ -147,6 +159,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m.key(msg)
+	case readyProofMsg:
+		// The proof was read off the loop; stale loads of another job are
+		// ignored by apply.
+		m.ready.apply(msg.proof)
+		return m, nil
+	case readyDoneMsg:
+		m.ready.done(msg)
+		m.jobs.reload()
+		return m, nil
+	case memoryLoadedMsg:
+		m.memory.apply(msg.state)
+		return m, nil
 	case stepEventMsg:
 		m.agent.feed(engine.StepEvent(msg))
 		return m, waitForEvent(m.events)
@@ -173,8 +197,12 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.quit):
 		// Run cancels and waits for the run after the program returns; doing
-		// it here too lets the engine start unwinding at once.
+		// it here too lets the engine start unwinding at once. An action still
+		// in flight is cancelled the same way.
 		m.run.stop()
+		if m.actionCancel != nil {
+			m.actionCancel()
+		}
 		return m, tea.Quit
 	case key.Matches(msg, m.keys.run):
 		return m.start()
@@ -201,12 +229,14 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// The ready gate is of the selected job, from either view that shows
 		// it; there is nothing to gate on the memory screen.
 		if m.screen == jobsScreen || m.screen == jobScreen {
-			m.openReady()
+			cmd := m.openReady()
+			return m, cmd
 		}
 		return m, nil
 	case key.Matches(msg, m.keys.memory):
 		if m.screen == jobsScreen {
-			m.openMemory()
+			cmd := m.openMemory()
+			return m, cmd
 		}
 		return m, nil
 	case key.Matches(msg, m.keys.back):
@@ -241,34 +271,37 @@ func (m *model) openJob() {
 	m.agent.attach(m.engine.Store, j, m.engine.Stepping(j.ID))
 }
 
-// openReady attaches the gate to the selected job, if it is the stage where
-// the owner opens the PR. The proof comes from the files the engine wrote.
-func (m *model) openReady() {
+// openReady shows the gate for the selected job, if it is the stage where the
+// owner opens the PR, and returns the command that reads its proof: the diff
+// is git work, so it does not run in the update loop.
+func (m *model) openReady() tea.Cmd {
 	if len(m.jobs.rows) == 0 {
 		m.note = "there is no job to open"
-		return
+		return nil
 	}
 	id := m.jobs.rows[m.jobs.selected].ID
 	j, err := m.engine.Store.Get(id)
 	if err != nil {
 		m.note = "job: " + oneLine(err)
-		return
+		return nil
 	}
 	if j.Stage != job.Ready {
 		m.note = fmt.Sprintf("job %d is in stage %s: only a job that is ready has this gate", j.ID, j.Stage)
-		return
+		return nil
 	}
-	m.ready.attach(m.engine.Store, j)
-	m.note = "the gate shows the proof; p publishes, r reworks, d drops"
+	m.ready.begin(j)
+	m.note = "loading the proof..."
 	m.screen = readyScreen
+	return proofCmd(m.engine.Store, j, m.ready.diffFn)
 }
 
-// openMemory reads the memory files again, so that a suggestion another run
-// filed is there, and shows the memory view.
-func (m *model) openMemory() {
-	m.memory.reload()
+// openMemory shows the memory view and returns the command that reads its
+// files off the update loop.
+func (m *model) openMemory() tea.Cmd {
+	m.memory.begin()
 	m.note = ""
 	m.screen = memoryScreen
+	return memoryCmd(m.memory.root)
 }
 
 // refreshAgent keeps the steer line honest: it shows exactly while a step of
@@ -378,9 +411,18 @@ func (m model) View() string {
 	case jobScreen:
 		b.WriteString("\nenter: steer  g: ready gate  esc: back  ctrl+c: quit\n")
 	case readyScreen:
-		b.WriteString("\np: publish  r: rework  d: drop  esc: back  ctrl+c: quit\n")
+		if m.ready.loading || m.ready.pending {
+			// The gate ignores every key but these two while it works.
+			b.WriteString("\nesc: back  ctrl+c: quit\n")
+		} else {
+			b.WriteString("\np: publish  r: rework  d: drop  esc: back  ctrl+c: quit\n")
+		}
 	case memoryScreen:
-		b.WriteString("\nctrl+s: save  tab: next suggestion  ctrl+p: promote  esc: back  ctrl+c: quit\n")
+		if m.memory.loading {
+			b.WriteString("\nesc: back  ctrl+c: quit\n")
+		} else {
+			b.WriteString("\nctrl+s: save  tab: next suggestion  ctrl+p: promote  esc: back  ctrl+c: quit\n")
+		}
 	default:
 		b.WriteString("\nr: run  s: stop  up/down: choose  enter: open  g: ready gate  m: memory  q: quit\n")
 	}
