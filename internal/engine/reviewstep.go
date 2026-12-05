@@ -398,6 +398,7 @@ func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo
 		requests[i].Model = cfg.Models.Reviewer
 		requests[i].Prompt = prompts[i]
 		requests[i].TranscriptPath = e.reviewPath(h.Job, r.Name, ".jsonl")
+		requests[i].Bus = e.stepBus(h.Job.ID, requests[i].Agent)
 		requests[i] = e.primed(h.Job, requests[i])
 	}
 

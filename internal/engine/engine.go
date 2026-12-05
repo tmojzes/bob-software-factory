@@ -94,6 +94,67 @@ type Engine struct {
 	// steerers holds the live steering channel of each job whose step is
 	// running, so that Steer can give the step the owner's note.
 	steerers map[int]chan string
+
+	// busMu guards bus, which reviewers call at once: a step's events reach
+	// the viewer from the step's own goroutine, and a reviewer group has
+	// several.
+	busMu sync.Mutex
+	// bus is the sink SetBus set, or nil when no one is watching. It is told
+	// every event of every step as it happens; the events are still written to
+	// the step's transcript either way.
+	bus func(StepEvent)
+}
+
+// StepEvent is one thing that happened in a running step, and where: the job
+// it belongs to and the agent that did it. The engine gives its sink every
+// event as the runtime emits it, in order within a step.
+type StepEvent struct {
+	Job   int
+	Agent runtime.Agent
+	Event runtime.Event
+}
+
+// SetBus sets the sink of the events of every step the engine runs. Wiring it
+// is observation only: the runtime still writes each event to the step's
+// transcript. The sink is called from the step's own goroutine, so it should
+// not block. A nil sink discards the events. SetBus is safe to call from any
+// goroutine, and so must the sink be: the reviewers of a round call it at
+// once.
+func (e *Engine) SetBus(sink func(StepEvent)) {
+	e.busMu.Lock()
+	e.bus = sink
+	e.busMu.Unlock()
+}
+
+// stepBus is the runtime bus of one step of job id, or nil when no sink is
+// set. Every call site gets it from the engine, so none needs to know about
+// the viewer.
+func (e *Engine) stepBus(id int, agent runtime.Agent) runtime.Bus {
+	e.busMu.Lock()
+	defer e.busMu.Unlock()
+	if e.bus == nil {
+		return nil
+	}
+	return &fanout{engine: e, id: id, agent: agent}
+}
+
+// fanout is one step's runtime.Bus: it adds the job and agent to each event
+// and gives it to the engine's sink.
+type fanout struct {
+	engine *Engine
+	id     int
+	agent  runtime.Agent
+}
+
+func (f *fanout) Event(ev runtime.Event) {
+	// The sink is read under the lock, but called outside it: a sink that
+	// called SetBus, or one that is slow, must not hold up the engine.
+	f.engine.busMu.Lock()
+	sink := f.engine.bus
+	f.engine.busMu.Unlock()
+	if sink != nil {
+		sink(StepEvent{Job: f.id, Agent: f.agent, Event: ev})
+	}
 }
 
 // The files and directories of a job, in its directory.
@@ -463,6 +524,15 @@ func (e *Engine) Steer(id int, note string) bool {
 	}
 }
 
+// Stepping reports whether a step of job id is running: the builder, the
+// tester or a reviewer. It is safe to call from any goroutine.
+func (e *Engine) Stepping(id int) bool {
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	_, ok := e.steerers[id]
+	return ok
+}
+
 // steering registers the channel of a job's running step and returns it,
 // with the function that ends it. The step hands the channel to every request
 // it runs, and calls done once they are all finished: it closes the channel,
@@ -502,7 +572,7 @@ func (e *Engine) runStep(ctx context.Context, h *job.Handle, r runtime.Request, 
 		return runtime.Result{}, err
 	}
 	steer, done := e.steering(h.Job.ID)
-	r.Steer = steer
+	r.Steer, r.Bus = steer, e.stepBus(h.Job.ID, r.Agent)
 	res, err := e.callStep(ctx, r)
 	done()
 	saveErr := errors.Join(addCost(h, res.Usage.Total()), e.logStep(h.Job, r.Agent, res, err))

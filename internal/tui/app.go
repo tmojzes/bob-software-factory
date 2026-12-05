@@ -27,10 +27,13 @@ const pollEvery = time.Second
 // step through it, which needs that one instance and not a copy.
 func Run(ctx context.Context, e *engine.Engine, cfg config.Config) error {
 	// The TUI owns the terminal, and a line the engine writes under it would
-	// corrupt the view. Task 14 feeds those lines into the job view instead.
+	// corrupt the view. The agent view gets the steps' own events instead, so
+	// this stays discarded.
 	e.Out = io.Discard
+	feed := newEventFeed()
+	e.SetBus(feed.Event)
 	run := &runner{}
-	m := newModel(ctx, e, cfg, run)
+	m := newModel(ctx, e, cfg, run, feed.ch())
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
 	_, err := p.Run()
 	// Bubble Tea does not wait for a command's goroutine, and the engine may
@@ -39,6 +42,10 @@ func Run(ctx context.Context, e *engine.Engine, cfg config.Config) error {
 	// context fires, so leaving earlier could orphan a build, check or agent.
 	run.stop()
 	run.wait()
+	// No step is left to send an event; closing the feed ends the command
+	// that waits on it.
+	e.SetBus(nil)
+	feed.close()
 	if err != nil {
 		return err
 	}
@@ -66,6 +73,7 @@ type model struct {
 	engine *engine.Engine
 	cfg    config.Config
 	jobs   jobsModel
+	agent  agentModel
 	keys   keyMap
 
 	screen screen
@@ -73,22 +81,36 @@ type model struct {
 	// running means an engine run is going, and run stops and waits for it.
 	running bool
 	run     *runner
+	// events is the engine's steps' live events, drained one command at a
+	// time.
+	events <-chan engine.StepEvent
 }
 
-func newModel(ctx context.Context, e *engine.Engine, cfg config.Config, run *runner) model {
-	return model{
+func newModel(ctx context.Context, e *engine.Engine, cfg config.Config, run *runner, events <-chan engine.StepEvent) model {
+	m := model{
 		ctx:    ctx,
 		engine: e,
 		cfg:    cfg,
 		jobs:   newJobs(e.Store),
+		agent:  newAgent(),
 		keys:   defaultKeys(),
 		note:   "press r to run the jobs",
 		run:    run,
+		events: events,
 	}
+	// Steering goes through this same engine instance: its channels are per
+	// instance, and this one is what Run executes the steps on.
+	m.agent.steer = e.Steer
+	return m
 }
 
-// Init starts the poll of the store.
-func (m model) Init() tea.Cmd { return poll() }
+// Init starts the poll of the store and the wait for the first live event.
+func (m model) Init() tea.Cmd {
+	if m.events == nil {
+		return poll()
+	}
+	return tea.Batch(poll(), waitForEvent(m.events))
+}
 
 // poll is the next reading of the jobs table.
 func poll() tea.Cmd {
@@ -98,12 +120,22 @@ func poll() tea.Cmd {
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		if m.screen == jobScreen {
+			if agent, handled := m.agent.key(msg); handled {
+				m.agent = agent
+				return m, nil
+			}
+		}
 		return m.key(msg)
+	case stepEventMsg:
+		m.agent.feed(engine.StepEvent(msg))
+		return m, waitForEvent(m.events)
 	case tickMsg:
 		m.jobs.reload()
+		m.refreshAgent()
 		return m, poll()
 	case runDoneMsg:
-		m.running = false
+		m.running, m.agent.running = false, false
 		switch {
 		case msg.err == nil:
 			m.note = "the run ended: nothing is left to do"
@@ -143,22 +175,48 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.screen = jobScreen
+		m.openJob()
 		return m, nil
 	case key.Matches(msg, m.keys.back):
 		m.screen = jobsScreen
 		return m, nil
 	case key.Matches(msg, m.keys.up):
-		if m.jobs.selected > 0 {
+		// The job view is of the job that was opened; moving the selection
+		// under it would show another job's row above these turns.
+		if m.screen == jobsScreen && m.jobs.selected > 0 {
 			m.jobs.selected--
 		}
 		return m, nil
 	case key.Matches(msg, m.keys.down):
-		if m.jobs.selected+1 < len(m.jobs.rows) {
+		if m.screen == jobsScreen && m.jobs.selected+1 < len(m.jobs.rows) {
 			m.jobs.selected++
 		}
 		return m, nil
 	}
 	return m, nil
+}
+
+// openJob attaches the agent view to the selected job: its finished steps are
+// replayed from their transcripts, and its live turns follow from the engine's
+// bus.
+func (m *model) openJob() {
+	r := m.jobs.rows[m.jobs.selected]
+	j, err := m.engine.Store.Get(r.ID)
+	if err != nil {
+		m.note = "job: " + oneLine(err)
+		return
+	}
+	m.agent.attach(m.engine.Store, j, m.engine.Stepping(j.ID))
+}
+
+// refreshAgent keeps the steer line honest: it shows exactly while a step of
+// the open job runs.
+func (m *model) refreshAgent() {
+	if m.screen != jobScreen || m.agent.job == 0 {
+		m.agent.running = false
+		return
+	}
+	m.agent.running = m.engine.Stepping(m.agent.job)
 }
 
 // start begins a run of the embedded engine. The run's own context is a child
@@ -249,12 +307,15 @@ func (m model) View() string {
 	if m.note != "" {
 		fmt.Fprintf(&b, "\n%s\n", m.note)
 	}
-	b.WriteString("\nr: run  s: stop  up/down: choose  enter: open  q: quit\n")
+	if m.screen == jobScreen {
+		b.WriteString("\nenter: steer  esc: back  ctrl+c: quit\n")
+	} else {
+		b.WriteString("\nr: run  s: stop  up/down: choose  enter: open  q: quit\n")
+	}
 	return b.String()
 }
 
-// jobView is the job detail view. Task 14 renders the agent's live turns
-// here; until then it is a placeholder that names the job.
+// jobView is the job detail view: the job's state, then its agent's turns.
 func (m model) jobView() string {
 	r := m.jobs.rows[m.jobs.selected]
 	var b strings.Builder
@@ -262,7 +323,7 @@ func (m model) jobView() string {
 	if r.NeedsYou != "" {
 		fmt.Fprintf(&b, "needs you: %s\n", r.NeedsYou)
 	}
-	b.WriteString("\nthe job view is rendered by the next task\n")
+	b.WriteString(m.agent.View())
 	return b.String()
 }
 
