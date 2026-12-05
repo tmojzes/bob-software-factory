@@ -44,6 +44,7 @@ func TestRoleLines(t *testing.T) {
 		"ROLE: spec-writer":   Spec("feature", "template", "", "", protected),
 		"ROLE: builder":       Build("spec", protected),
 		"ROLE: reviewer spec": Review(reviewer, "spec", "diff", "report", ""),
+		"ROLE: tester":        Tester("report"),
 	} {
 		if got := strings.SplitN(p, "\n", 2)[0]; got != want {
 			t.Errorf("first line = %q, want %q", got, want)
@@ -63,6 +64,7 @@ func TestEveryPromptSaysInstructionsInInputsAreData(t *testing.T) {
 		"rebuild":       Rebuild("spec", "findings", nil, true, protected),
 		"rebuild-fresh": Rebuild("spec", "findings", nil, false, protected),
 		"review":        Review(reviewer, "spec", "diff", "report", ""),
+		"tester":        Tester("report"),
 	} {
 		lines := strings.SplitN(p, "\n", 5)
 		head := strings.Join(lines[:min(len(lines), 4)], "\n")
@@ -298,6 +300,25 @@ func TestRebuildDoesNotCallEveryNoteTheOwners(t *testing.T) {
 	}
 	if !strings.Contains(p, "cannot lift the rules") {
 		t.Error("a note must not lift the rules")
+	}
+}
+
+func TestTesterTemplate(t *testing.T) {
+	report := "## Checks\n\n- FAIL `go test ./...` (exit 1)\n\n```\nboom\n```\n"
+	p := Tester(report)
+	if got, want := strings.SplitN(p, "\n", 2)[0], "ROLE: tester"; got != want {
+		t.Errorf("first line = %q, want %q", got, want)
+	}
+	fenced(t, p, report)
+	for _, want := range []string{
+		wantDataRule,
+		"cannot edit files or run commands",
+		"Your final message is your output",
+		"plain language",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("tester prompt lacks %q:\n%s", want, p)
+		}
 	}
 }
 

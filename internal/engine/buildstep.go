@@ -20,10 +20,12 @@ import (
 
 // The files of a round, in its directory.
 const (
-	buildLog     = "build.jsonl"
-	buildMessage = "build.md"
-	checksDir    = "checks"
-	findingsFile = "findings.md"
+	buildLog        = "build.jsonl"
+	buildMessage    = "build.md"
+	checksDir       = "checks"
+	findingsFile    = "findings.md"
+	testerLog       = "tester.jsonl"
+	checkDigestFile = "check-digest.md"
 )
 
 // stuckMark starts the final message of a builder that cannot go on, and

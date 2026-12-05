@@ -100,6 +100,12 @@ func Review(r review.Reviewer, specMD, diff, checkReport, problem string) string
 	}{r.Name, r.Instructions, specMD, checkReport, kept, problem, len(diff) - len(kept)})
 }
 
+// Tester asks the tester to explain the output of failed checks to the
+// builder, in plain language.
+func Tester(report string) string {
+	return render("tester.tmpl", struct{ Report string }{report})
+}
+
 // cutDiff keeps at most maxDiff bytes of diff, ending at a line boundary. A
 // first line longer than that is cut at a character boundary instead.
 func cutDiff(diff string) string {

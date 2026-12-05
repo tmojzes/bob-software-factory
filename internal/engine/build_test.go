@@ -68,7 +68,8 @@ func TestSecondRoundResumes(t *testing.T) {
 		t.Errorf("job = %+v", j)
 	}
 	j = f.steps(h, job.Checking, job.Reviewing)
-	c := calls(t)[1]
+	builders := callsTo(t, "builder")
+	c := builders[1]
 	// The next round is a new transcript in its own round directory, so it
 	// starts afresh and is told that earlier work may exist.
 	if c.Resume || arg(c, "--max-cost") != "5" {
@@ -233,7 +234,8 @@ func TestInterruptedAttemptIsResumed(t *testing.T) {
 			}
 			f.set(h, func(j *job.Job) { j.Stage = job.Building })
 			j = f.steps(h, job.Checking)
-			c := calls(t)[2]
+			builders := callsTo(t, "builder")
+			c := builders[2]
 			if !c.Resume || arg(c, "--max-cost") != "5" {
 				t.Errorf("request = %+v", c)
 			}

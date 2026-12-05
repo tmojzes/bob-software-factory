@@ -14,6 +14,8 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/prompt"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
@@ -93,6 +95,9 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if err := removeFile(e.findingsPath(*j)); err != nil {
 		return verdict{}, err
 	}
+	if err := removeFile(e.digestPath(*j)); err != nil {
+		return verdict{}, err
+	}
 
 	branch, err := clone.Branch()
 	if err != nil {
@@ -141,7 +146,7 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if j.Head, err = repo.Head(ctx); err != nil {
 		return verdict{}, err
 	}
-	return e.inspect(ctx, j, repo, into, base, cfg.Base, approved)
+	return e.inspect(ctx, h, repo, into, base, cfg.Base, approved)
 }
 
 // atOrigin asks origin what is on the job's branch. pushed is the last commit
@@ -263,7 +268,8 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, into []source
 
 // inspect looks for what the job may not change, then runs the checks. The
 // checkout is at j.Head.
-func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, into []source, base, branch string, approved spec.Spec) (verdict, error) {
+func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout, into []source, base, branch string, approved spec.Spec) (verdict, error) {
+	j := &h.Job
 	pinned, err := e.pinned(ctx, base, branch)
 	if err != nil {
 		return verdict{}, err
@@ -314,6 +320,13 @@ func (e *Engine) inspect(ctx context.Context, j *job.Job, repo *gitx.Checkout, i
 	}
 	findings, err := afterChecks(ctx, *j, repo, into, outcomes)
 	if err != nil || findings != "" {
+		if err == nil && slices.ContainsFunc(outcomes, func(o check.Outcome) bool { return !o.Passed() }) {
+			digest, dErr := e.digest(ctx, h, cfg, repo, outcomes)
+			if dErr != nil {
+				return verdict{}, dErr
+			}
+			findings = withDigest(findings, digest)
+		}
 		return verdict{findings: findings}, err
 	}
 	j.CheckedHead, j.CheckedBase, j.ConfigHash = j.Head, base, pinned.hash
@@ -401,6 +414,51 @@ func (e *Engine) failRound(h *job.Handle, findings string) error {
 
 func (e *Engine) findingsPath(j job.Job) string {
 	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), findingsFile)
+}
+
+// digestPath is the tester's account of the round's failed checks.
+func (e *Engine) digestPath(j job.Job) string {
+	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), checkDigestFile)
+}
+
+// digest asks the tester to explain the failed checks to the builder in plain
+// language, and returns what it said. A digest is only an aid: a tester that
+// fails or says nothing leaves the findings to speak for themselves, and the
+// failed step is in the tester's log. An error means that the digest could not
+// be saved, or that the step was cancelled.
+func (e *Engine) digest(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, outcomes []check.Outcome) (string, error) {
+	j := &h.Job
+	dir := e.Store.RoundDir(j.ID, j.Round)
+	res, err := e.runStep(ctx, h, e.primed(*j, runtime.Request{
+		Agent:          runtime.Tester,
+		Model:          cfg.Models.Tester,
+		Dir:            repo.Dir,
+		ReadOnly:       true,
+		Prompt:         prompt.Tester(check.Report(outcomes)),
+		TranscriptPath: filepath.Join(dir, testerLog),
+	}), cfg, 1)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil || res.Final == "" {
+		return "", nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := writeAtomic(e.digestPath(*j), res.Final); err != nil {
+		return "", err
+	}
+	return res.Final, nil
+}
+
+// withDigest adds the tester's account to the findings, so that the builder
+// reads both.
+func withDigest(findings, digest string) string {
+	if digest == "" {
+		return findings
+	}
+	return strings.TrimRight(findings, "\n") + "\n\nThe tester's digest of the failed check output:\n\n" + digest
 }
 
 func (e *Engine) writeFindings(j job.Job, findings string) error {

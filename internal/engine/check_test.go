@@ -212,7 +212,7 @@ func TestRoundsExhausted(t *testing.T) {
 	f.builder(answer{Sh: work})
 	h := f.building(specText("T"))
 	j := f.steps(h, job.Checking, job.Building, job.Checking, job.Building, job.Checking, job.Stuck)
-	if n := len(calls(t)); n != 3 {
+	if n := len(callsTo(t, "builder")); n != 3 {
 		t.Errorf("%d builder calls, want 3", n)
 	}
 	if j.Next != job.Building || j.Round != 3 || j.RoundsLeft != 0 {
@@ -229,8 +229,9 @@ func TestRoundsExhausted(t *testing.T) {
 	}
 	j = f.steps(h, job.Checking)
 	findings := readFile(t, f.path(1, "rounds/3/findings.md"))
-	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); calls(t)[3].Prompt != want {
-		t.Errorf("prompt = %q", calls(t)[3].Prompt)
+	builders := callsTo(t, "builder")
+	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); builders[3].Prompt != want {
+		t.Errorf("prompt = %q", builders[3].Prompt)
 	}
 	if j.Round != 4 || j.RoundsLeft != 2 || len(j.Notes) != 0 {
 		t.Errorf("job = %+v", j)
