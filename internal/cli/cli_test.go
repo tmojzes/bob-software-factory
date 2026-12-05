@@ -141,6 +141,44 @@ func TestCommands(t *testing.T) {
 		}
 		oneLineWith(t, f.want(1, "drop", "9").stderr, "job 9", "`factory status`")
 	})
+	t.Run("legacy job file", func(t *testing.T) {
+		f := newFixture(t)
+		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+		// The bob-CLI factory wrote a fractional Bobcoin figure, and its own
+		// BuilderCost and BuilderTask, which this harness does not have.
+		writeFile(t, f.path(1, "job.json"), `{
+  "ID": 1,
+  "Slug": "retry-downloads",
+  "Feature": "retry downloads",
+  "Stage": "stuck",
+  "Next": "building",
+  "Cost": 4.1,
+  "CostBudget": 20,
+  "BuilderTask": "",
+  "BuilderCost": 4.1,
+  "Branch": "factory/1-retry-downloads",
+  "Created": "2025-01-01T00:00:00Z"
+}
+`)
+		// It reads, and the Bobcoins are zeroed: they are not tokens.
+		j := f.job(1)
+		if j.Cost != 0 || j.CostBudget != 0 {
+			t.Errorf("legacy job cost = %d/%d, want 0/0", j.Cost, j.CostBudget)
+		}
+		// It lists, so status does not fail on the old file.
+		contains(t, f.want(0, "status").stdout, "retry downloads")
+		// Drop reads and saves it too, so it works on an old job.
+		contains(t, f.want(0, "drop", "1").stdout, "job 1: dropped")
+		if j := f.job(1); j.Stage != job.Dropped || j.Cost != 0 {
+			t.Errorf("dropped legacy job = %+v", j)
+		}
+		// The next save is in the new format: integer tokens, and none of the
+		// bob-CLI fields.
+		data := readFile(t, f.path(1, "job.json"))
+		if strings.Contains(data, "BuilderCost") || strings.Contains(data, "BuilderTask") {
+			t.Errorf("the job was not saved in the new format:\n%s", data)
+		}
+	})
 }
 
 func TestWrongArguments(t *testing.T) {

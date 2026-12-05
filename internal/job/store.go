@@ -233,6 +233,18 @@ func lockFile(path string, wait bool) (*os.File, error) {
 	return f, nil
 }
 
+// storedJob is job.json as it is read. Cost and CostBudget come through
+// json.Number so that a file the bob-CLI factory wrote, whose costs are
+// fractional Bobcoins, still decodes. BuilderCost and BuilderTask existed only
+// in that older shape, so their presence marks the file as one.
+type storedJob struct {
+	Job
+	Cost              json.Number     `json:"Cost"`
+	CostBudget        json.Number     `json:"CostBudget"`
+	LegacyBuilderCost json.RawMessage `json:"BuilderCost"`
+	LegacyBuilderTask json.RawMessage `json:"BuilderTask"`
+}
+
 func readJob(dir string) (Job, error) {
 	path := filepath.Join(dir, jobFile)
 	data, err := os.ReadFile(path)
@@ -242,11 +254,42 @@ func readJob(dir string) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	var j Job
-	if err := json.Unmarshal(data, &j); err != nil {
+	j, err := decodeJob(data)
+	if err != nil {
 		return Job{}, fmt.Errorf("corrupt job file %s: %w", path, err)
 	}
 	return j, nil
+}
+
+// decodeJob reads a job.json of either shape. The bob-CLI factory counted
+// Bobcoins, and this harness counts tokens, so an old job's costs cannot be
+// carried over: they are zeroed, and the next Save writes the new shape.
+func decodeJob(data []byte) (Job, error) {
+	var f storedJob
+	if err := json.Unmarshal(data, &f); err != nil {
+		return Job{}, err
+	}
+	j := f.Job
+	cost, costOK := tokenCount(f.Cost)
+	budget, budgetOK := tokenCount(f.CostBudget)
+	legacy := f.LegacyBuilderCost != nil || f.LegacyBuilderTask != nil
+	if legacy || !costOK || !budgetOK {
+		j.Cost, j.CostBudget = 0, 0
+	} else {
+		j.Cost, j.CostBudget = cost, budget
+	}
+	return j, nil
+}
+
+// tokenCount reads one stored token figure. An absent figure is zero; a
+// fractional or otherwise non-integer one is not a token count at all, which
+// is how an old Bobcoin cost shows itself.
+func tokenCount(n json.Number) (int64, bool) {
+	if n == "" {
+		return 0, true
+	}
+	v, err := strconv.ParseInt(n.String(), 10, 64)
+	return v, err == nil
 }
 
 // writeJob replaces job.json via temp file, fsync and rename, so readers
