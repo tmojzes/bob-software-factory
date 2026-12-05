@@ -61,11 +61,21 @@ type ToolCall struct {
 	ID, Name, Arguments string
 }
 
-// Call is what one chat completion request asked: its model and its last user
-// message, which is what the rules match against.
+// Call is what one chat completion request asked: its model, its last user
+// message, which is what the rules match against, and every message it sent,
+// so a test can see the history a resumed step replayed.
 type Call struct {
-	Model string
-	User  string
+	Model    string
+	User     string
+	Messages []Message
+}
+
+// Message is one message a request carried, as the caller sent it.
+type Message struct {
+	Role       string
+	Content    string
+	ToolCallID string
+	ToolCalls  []ToolCall
 }
 
 // Server is a fake gateway. URL is the base the runtime points its profile at:
@@ -114,6 +124,7 @@ func (s *Server) Calls() []Call {
 type chatRequest struct {
 	model        string
 	lastUser     string
+	messages     []Message
 	stream       bool
 	includeUsage bool
 	doc          map[string]any
@@ -173,11 +184,32 @@ func decodeRequest(body []byte) (*chatRequest, error) {
 	}
 	for _, m := range jsonList(d["messages"]) {
 		msg := object(m)
-		if role, _ := msg["role"].(string); role == "user" {
-			req.lastUser = contentText(msg["content"])
+		sent := Message{
+			Role:       stringField(msg, "role"),
+			Content:    contentText(msg["content"]),
+			ToolCallID: stringField(msg, "tool_call_id"),
 		}
+		if sent.Role == "user" {
+			req.lastUser = sent.Content
+		}
+		for _, tc := range jsonList(msg["tool_calls"]) {
+			call := object(tc)
+			fn := object(call["function"])
+			sent.ToolCalls = append(sent.ToolCalls, ToolCall{
+				ID:        stringField(call, "id"),
+				Name:      stringField(fn, "name"),
+				Arguments: stringField(fn, "arguments"),
+			})
+		}
+		req.messages = append(req.messages, sent)
 	}
 	return req, nil
+}
+
+// stringField is m[name] as a string, or "" when it is absent or not one.
+func stringField(m map[string]any, name string) string {
+	s, _ := m[name].(string)
+	return s
 }
 
 // contentText is a message content as text: a string, or the text parts of a
@@ -231,7 +263,11 @@ func (s *Server) profileProblem(d map[string]any) string {
 func (s *Server) record(req *chatRequest) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.calls = append(s.calls, Call{Model: req.model, User: req.lastUser})
+	s.calls = append(s.calls, Call{
+		Model:    req.model,
+		User:     req.lastUser,
+		Messages: append([]Message(nil), req.messages...),
+	})
 }
 
 // nextResponse is the response of the first rule that matches user, or a 500

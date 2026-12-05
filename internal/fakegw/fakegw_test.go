@@ -149,6 +149,22 @@ func TestScriptedConversation(t *testing.T) {
 			t.Errorf("call %d user %q", i, c.User)
 		}
 	}
+
+	// The second call carried the whole conversation, tool call and result
+	// included, which is what a resume replays.
+	sent := calls[1].Messages
+	if len(sent) != 3 {
+		t.Fatalf("second call carried %d messages, want 3: %+v", len(sent), sent)
+	}
+	if sent[0].Role != "user" || sent[0].Content != "please write the file" {
+		t.Errorf("first message = %+v", sent[0])
+	}
+	if sent[1].Role != "assistant" || len(sent[1].ToolCalls) != 1 || sent[1].ToolCalls[0].Name != "bash" {
+		t.Errorf("second message = %+v, want the assistant's tool call", sent[1])
+	}
+	if sent[2].Role != "tool" || sent[2].ToolCallID != "call_1" || sent[2].Content != "created" {
+		t.Errorf("third message = %+v, want the tool result", sent[2])
+	}
 }
 
 func TestProfileValidation(t *testing.T) {
