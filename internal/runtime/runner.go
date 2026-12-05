@@ -446,13 +446,26 @@ func stepContextError(err error) error {
 // leave at the tail.
 func openStepTranscript(path string, resume bool) (*Transcript, error) {
 	if !resume {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("transcript %s: %w", path, err)
-		}
-		return OpenTranscript(path)
+		return freshTranscript(path)
 	}
 	if err := dropUnfinishedTurn(path); err != nil {
 		return nil, err
+	}
+	tr, err := OpenTranscript(path)
+	if err != nil {
+		// A transcript that cannot be read is not a reason to halt the whole
+		// run: the spec says such a step starts over, primed with memory and
+		// told that earlier work may exist. The caller's resume request keeps
+		// that telling; only this file is discarded.
+		return freshTranscript(path)
+	}
+	return tr, nil
+}
+
+// freshTranscript discards the file at path and opens a new, empty one.
+func freshTranscript(path string) (*Transcript, error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("transcript %s: %w", path, err)
 	}
 	return OpenTranscript(path)
 }

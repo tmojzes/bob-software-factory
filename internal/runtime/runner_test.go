@@ -490,6 +490,46 @@ func TestRunResumeAfterKillDuringTool(t *testing.T) {
 	}
 }
 
+// An unusable transcript does not halt the run: the step starts over, primed
+// with the memory and told that earlier work may exist.
+func TestRunResumeUnusableTranscriptStartsOver(t *testing.T) {
+	runner, s := newTestRunner(t)
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "step.jsonl")
+	if err := os.WriteFile(path, []byte("{not a record}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{{Final: "fresh"}}})
+	req := stepRequest(t, dir, path)
+	req.Resume = true
+	res, err := runner.Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("resumed Run on an unusable transcript: %v", err)
+	}
+	if res.Final != "fresh" {
+		t.Errorf("Final = %q, want fresh", res.Final)
+	}
+
+	calls := s.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("%d calls after the resume, want 1", len(calls))
+	}
+	sent := calls[0].Messages
+	if len(sent) != 2 || sent[0].Content != "prime text" || sent[1].Content != "do the work" {
+		t.Errorf("messages = %+v, want the prime and the prompt fresh", sent)
+	}
+	// The unusable file was replaced by a readable transcript of the new step.
+	tr, err := OpenTranscript(path)
+	if err != nil {
+		t.Fatalf("OpenTranscript after starting over: %v", err)
+	}
+	got := tr.Messages()
+	if len(got) < 2 || got[0].Content != "prime text" || got[1].Content != "do the work" {
+		t.Errorf("the new transcript messages = %+v, want the prime and the prompt", got)
+	}
+}
+
 func TestRunSteerAfterEnd(t *testing.T) {
 	runner, s := newTestRunner(t)
 	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{{Final: "done"}}})
