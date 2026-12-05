@@ -52,6 +52,16 @@ gateway; see [.factory.yml](#factoryyml) and [api-probe.md](./api-probe.md).
 You can also drive the factory from inside a Bob session; see
 [Inside Bob](#inside-bob).
 
+## Upgrading from the bob-CLI factory
+
+The jobs in the state directory survive the move from `bob run`, but their
+cost figures do not: the old factory counted Bobcoins and this one counts
+tokens, so a job's recorded spend and budget are reset to zero when its
+`job.json` is read. The job itself, its stage, spec and files are kept, and the
+next save rewrites `job.json` in the new shape. An existing `.factory.yml` with
+`step-cost` or `job-cost` is refused: replace those with `limits.step-tokens`
+and `limits.job-tokens`.
+
 ## The daily loop
 
 Start `factory` in the repo to work on. Any directory or linked worktree of it
@@ -160,11 +170,12 @@ job, `enter` opens it, `g` opens the ready gate, `m` the memory, and `q` quits.
 The job view replays earlier steps from their JSONL transcripts
 (`rounds/<n>/build.jsonl`, `tester.jsonl` and `review-<name>.jsonl`, and
 `spec-events.jsonl` at the job's top), and shows a running step's model calls,
-tool calls and tool results as they happen. While a step of that job runs,
-`enter` opens a steer line: the note goes to the agent at its next turn. A step
-takes one note at a time, and a note that arrives after its last turn is
-dropped with a line that says so. Steering works only for a step that runs in
-that `tui`; a headless `factory run` cannot be steered.
+tool calls and tool results as they happen. While a step of that job runs, the
+steer line is open: type a note and press `enter`, and it is queued for the
+agent's next turn. A step takes one note at a time, and a note that arrives
+after its last turn is not delivered: the view shows a line that says so.
+Steering works only for a step that runs in that `tui`; a headless
+`factory run` cannot be steered.
 
 The ready gate (`g` on a job at `ready`) shows the diff from the checked base
 commit, the checks of the round with the end of their output, and every review
@@ -178,8 +189,10 @@ the state root: `memory/repo.md` in an editor, and the pending suggestions in
 `memory/learned.jsonl`. `ctrl+s` saves the editor, `tab` chooses a suggestion,
 and `ctrl+p` appends the chosen one to `repo.md` and records that it was
 promoted. Every agent of every job is primed from `repo.md` and its own
-`agents/<name>/memory.md` and log; agents never write `repo.md` or
-`learned.jsonl` themselves. See [Where files are](#where-files-are).
+`agents/<name>/memory.md` and log. The agents' tools do not write `repo.md` or
+`learned.jsonl`; the harness does. An agent's `bash` tool can still append to
+them through a command, as it can do anything else with your rights: see
+[Limits and risks](#limits-and-risks). See [Where files are](#where-files-are).
 
 Quitting the `tui` stops the run it started and leaves every job where it is.
 
