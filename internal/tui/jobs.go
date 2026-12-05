@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tmojzes/bob-software-factory/internal/clean"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
@@ -95,7 +96,7 @@ func (m jobsModel) View() string {
 		cells = append(cells, []string{
 			mark,
 			strconv.Itoa(r.ID),
-			r.Feature,
+			clean.String(r.Feature),
 			r.Stage,
 			strconv.FormatInt(r.Cost, 10),
 			r.NeedsYou,

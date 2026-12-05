@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/tmojzes/bob-software-factory/internal/clean"
 	"github.com/tmojzes/bob-software-factory/internal/memory"
 )
 
@@ -73,7 +74,9 @@ func loadMemory(root string) memoryState {
 		s.err = err
 		return s
 	}
-	s.text = string(data)
+	// The editor shows repo.md, and a repository or an agent may have written
+	// anything into it; control characters are never meaningful in memory.
+	s.text = clean.String(string(data))
 	s.items, s.err = pendingItems(s.learned)
 	return s
 }
@@ -214,7 +217,7 @@ func (m *memoryModel) promote() {
 	}
 	m.err = nil
 	if data, err := os.ReadFile(m.repo); err == nil {
-		m.editor.SetValue(string(data))
+		m.editor.SetValue(clean.String(string(data)))
 	}
 	m.result = "promoted into repo.md: " + squash(item.Text)
 	m.reloadItems()
@@ -255,13 +258,14 @@ func (m memoryModel) View() string {
 		if i == m.selected {
 			mark = ">"
 		}
-		fmt.Fprintf(&b, "  %s %s (%s)\n", mark, clipText(squash(item.Text), maxSuggestionShown), item.Source)
+		fmt.Fprintf(&b, "  %s %s (%s)\n", mark,
+			clean.String(clipText(squash(item.Text), maxSuggestionShown)), clean.String(item.Source))
 	}
 	if m.err != nil {
-		fmt.Fprintf(&b, "\nmemory: %s\n", oneLine(m.err))
+		fmt.Fprintf(&b, "\nmemory: %s\n", clean.String(oneLine(m.err)))
 	}
 	if m.result != "" {
-		fmt.Fprintf(&b, "\n%s\n", m.result)
+		fmt.Fprintf(&b, "\n%s\n", clean.String(m.result))
 	}
 	return b.String()
 }

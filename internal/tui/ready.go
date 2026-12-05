@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/clean"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
@@ -526,7 +527,7 @@ func (m readyModel) View() string {
 		return "no job is at the ready gate\n"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "ready: job %d, %s\n\n", m.job, m.title)
+	fmt.Fprintf(&b, "ready: job %d, %s\n\n", m.job, clean.String(m.title))
 	if m.loading {
 		b.WriteString("loading the proof...\n")
 		return b.String()
@@ -535,7 +536,7 @@ func (m readyModel) View() string {
 	b.WriteString("diff:\n")
 	switch {
 	case m.diffErr != nil:
-		fmt.Fprintf(&b, "  cannot read the diff: %s\n", oneLine(m.diffErr))
+		fmt.Fprintf(&b, "  cannot read the diff: %s\n", clean.String(oneLine(m.diffErr)))
 	case strings.TrimSpace(m.diff) == "":
 		b.WriteString("  (the diff is empty)\n")
 	default:
@@ -545,12 +546,12 @@ func (m readyModel) View() string {
 	b.WriteString("\nchecks:\n")
 	switch {
 	case m.checksErr != nil:
-		fmt.Fprintf(&b, "  cannot read the checks: %s\n", oneLine(m.checksErr))
+		fmt.Fprintf(&b, "  cannot read the checks: %s\n", clean.String(oneLine(m.checksErr)))
 	case len(m.checks) == 0:
 		b.WriteString("  (no checks are recorded)\n")
 	}
 	for _, c := range m.checks {
-		fmt.Fprintf(&b, "  %s %s (%s)\n", c.status, c.command, c.how)
+		fmt.Fprintf(&b, "  %s %s (%s)\n", clean.String(c.status), clean.String(c.command), clean.String(c.how))
 		if c.tail != "" {
 			writeIndented(&b, c.tail, "    ")
 		}
@@ -565,7 +566,7 @@ func (m readyModel) View() string {
 		if verdict == "" {
 			verdict = "no verdict"
 		}
-		fmt.Fprintf(&b, "  round %d, %s: %s\n", r.round, r.name, verdict)
+		fmt.Fprintf(&b, "  round %d, %s: %s\n", r.round, clean.String(r.name), clean.String(verdict))
 		writeIndented(&b, clipText(r.text, maxReviewShown), "    ")
 	}
 
@@ -579,14 +580,16 @@ func (m readyModel) View() string {
 		fmt.Fprintf(&b, "\nrework note> %s\n", string(m.note))
 	}
 	if m.result != "" {
-		fmt.Fprintf(&b, "\n%s\n", m.result)
+		fmt.Fprintf(&b, "\n%s\n", clean.String(m.result))
 	}
 	return b.String()
 }
 
-// writeIndented writes text line by line, each after indent.
+// writeIndented writes text line by line, each after indent. The text is
+// cleaned first, because a diff, a check's output and a review are all text
+// that a repository or an agent wrote.
 func writeIndented(b *strings.Builder, text, indent string) {
-	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimRight(clean.String(text), "\n"), "\n") {
 		fmt.Fprintf(b, "%s%s\n", indent, line)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
@@ -108,8 +109,8 @@ func TestAgentSteer(t *testing.T) {
 	if gotJob != 7 || gotNote != "try the other way" {
 		t.Errorf("Steer called with (%d, %q), want (7, %q)", gotJob, gotNote, "try the other way")
 	}
-	if !strings.Contains(m.View(), "sent") {
-		t.Errorf("the view does not say the note was accepted:\n%s", m.View())
+	if !strings.Contains(m.View(), "queued for the next turn") {
+		t.Errorf("the view does not say the note was queued:\n%s", m.View())
 	}
 	if string(m.input) != "" {
 		t.Errorf("the input was not cleared after steering: %q", string(m.input))
@@ -120,5 +121,21 @@ func TestAgentSteer(t *testing.T) {
 	m, _ = m.key(tea.KeyMsg{Type: tea.KeyEnter})
 	if !strings.Contains(m.View(), "dropped") {
 		t.Errorf("the view does not say the note was dropped:\n%s", m.View())
+	}
+}
+
+// A steer note the engine could not deliver before the last turn reaches the
+// view as an engine notice, because the TUI discards the engine's Out.
+func TestAgentNotice(t *testing.T) {
+	m := newAgent()
+	m.job, m.running = 3, true
+	m.feed(engine.StepEvent{Job: 3, Notice: `the note "too late" arrived after the step's last turn, so it was not delivered`})
+	if view := m.View(); !strings.Contains(view, "not delivered") || !strings.Contains(view, "too late") {
+		t.Errorf("the view does not show the engine's notice:\n%s", view)
+	}
+	// A notice for another job does not leak into this view.
+	m.feed(engine.StepEvent{Job: 4, Notice: "another job's note"})
+	if view := m.View(); strings.Contains(view, "another job's note") {
+		t.Errorf("another job's notice reached the view:\n%s", view)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/tmojzes/bob-software-factory/internal/clean"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
@@ -62,6 +63,9 @@ const (
 	lineCall
 	lineResult
 	lineFinal
+	// lineNotice is the engine's own word about the step, such as a steer
+	// note that arrived after its last turn.
+	lineNotice
 )
 
 // agentLine is one line of the view, in the order it happened.
@@ -168,6 +172,11 @@ func (m *agentModel) feed(se engine.StepEvent) {
 	if m.job == 0 || se.Job != m.job {
 		return
 	}
+	if se.Notice != "" {
+		// The engine's own word about the step, not a turn of the agent.
+		m.lines = append(m.lines, agentLine{lineNotice, clip(se.Notice)})
+		return
+	}
 	prefix := ""
 	if se.Agent != "" {
 		prefix = string(se.Agent) + ": "
@@ -239,7 +248,7 @@ func (m agentModel) key(msg tea.KeyMsg) (agentModel, bool) {
 		case m.steer == nil:
 			m.result = "the note was dropped: there is no engine to steer"
 		case m.steer(m.job, note):
-			m.result = "the note was sent: the agent reads it at its next turn"
+			m.result = "the note was queued for the next turn"
 		default:
 			m.result = "the note was dropped: no step of this job is running"
 		}
@@ -271,13 +280,18 @@ func (m agentModel) View() string {
 		b.WriteString("no turns recorded yet\n")
 	}
 	for _, l := range m.lines {
+		// Text of a model, a tool result or a transcript may hold anything a
+		// repository or an agent wrote; it must not drive the terminal.
+		text := clean.String(l.text)
 		switch l.kind {
 		case lineHeader:
-			fmt.Fprintf(&b, "\n== %s ==\n", l.text)
+			fmt.Fprintf(&b, "\n== %s ==\n", text)
 		case lineCall, lineResult, lineFinal:
-			fmt.Fprintf(&b, "  %s\n", l.text)
+			fmt.Fprintf(&b, "  %s\n", text)
+		case lineNotice:
+			fmt.Fprintf(&b, "  note: %s\n", text)
 		default:
-			fmt.Fprintf(&b, "%s\n", l.text)
+			fmt.Fprintf(&b, "%s\n", text)
 		}
 	}
 	if m.result != "" {

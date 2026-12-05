@@ -112,6 +112,10 @@ type StepEvent struct {
 	Job   int
 	Agent runtime.Agent
 	Event runtime.Event
+	// Notice is the engine's own word about the step, not an event of the
+	// runtime: for example a steer note that arrived after the step's last
+	// turn. Event is zero when Notice is set.
+	Notice string
 }
 
 // SetBus sets the sink of the events of every step the engine runs. Wiring it
@@ -124,6 +128,19 @@ func (e *Engine) SetBus(sink func(StepEvent)) {
 	e.busMu.Lock()
 	e.bus = sink
 	e.busMu.Unlock()
+}
+
+// notice tells the bus the engine's own word about a step, such as a steer
+// note that could not be delivered. It is observation only, like an event:
+// with no sink it is discarded, and Out still gets the same words. It is safe
+// to call from any goroutine.
+func (e *Engine) notice(id int, text string) {
+	e.busMu.Lock()
+	sink := e.bus
+	e.busMu.Unlock()
+	if sink != nil {
+		sink(StepEvent{Job: id, Notice: text})
+	}
 }
 
 // stepBus is the runtime bus of one step of job id, or nil when no sink is
@@ -560,6 +577,9 @@ func (e *Engine) steering(id int) (steer chan string, done func()) {
 		e.steerMu.Unlock()
 		for note := range steer {
 			e.say("job %d: the note %q arrived after the step's last turn, so it was not delivered", id, note)
+			// Out is discarded under a viewer such as the TUI; the bus is how
+			// the same word reaches it.
+			e.notice(id, fmt.Sprintf("the note %q arrived after the step's last turn, so it was not delivered", note))
 		}
 	}
 }

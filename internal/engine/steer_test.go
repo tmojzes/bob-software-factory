@@ -92,6 +92,12 @@ func noteInMessages(messages []fakegw.Message, note string) bool {
 // next turn: it is reported, never dropped in silence.
 func TestSteerLateNoteIsReported(t *testing.T) {
 	f := newFixture(t)
+	var notices []StepEvent
+	f.engine.SetBus(func(se StepEvent) {
+		if se.Notice != "" {
+			notices = append(notices, se)
+		}
+	})
 	_, done := f.engine.steering(1)
 	if !f.engine.Steer(1, "too late") {
 		t.Fatal("Steer did not queue the note")
@@ -99,6 +105,10 @@ func TestSteerLateNoteIsReported(t *testing.T) {
 	done()
 	if !strings.Contains(f.out.String(), "arrived after the step's last turn") || !strings.Contains(f.out.String(), "too late") {
 		t.Errorf("the undelivered note was not reported: %q", f.out.String())
+	}
+	// The same word reaches a viewer that discards Out, such as the TUI.
+	if len(notices) != 1 || notices[0].Job != 1 || !strings.Contains(notices[0].Notice, "too late") || !strings.Contains(notices[0].Notice, "not delivered") {
+		t.Errorf("the undelivered note did not reach the bus: %+v", notices)
 	}
 	if f.engine.Steer(1, "later still") {
 		t.Error("Steer after the step ended returned true")

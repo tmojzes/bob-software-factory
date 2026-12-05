@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"unicode"
+
+	cleanpkg "github.com/tmojzes/bob-software-factory/internal/clean"
 )
 
 // cleaner writes text without what could change what the terminal shows, since
@@ -32,20 +34,10 @@ func (c *cleaner) printf(format string, args ...any) { _, _ = fmt.Fprintf(c, for
 
 // clean replaces control characters other than newline and tab, so also the
 // start of every escape sequence, and what is not UTF-8.
-func clean(s string) string {
-	s = strings.ReplaceAll(strings.ToValidUTF8(s, string(unicode.ReplacementChar)), "\r\n", "\n")
-	return strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && isControl(r) {
-			return unicode.ReplacementChar
-		}
-		return r
-	}, s)
-}
+func clean(s string) string { return cleanpkg.String(s) }
 
 // isControl also finds what changes the order that text is shown in.
-func isControl(r rune) bool {
-	return unicode.IsControl(r) || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
-}
+func isControl(r rune) bool { return cleanpkg.IsControl(r) }
 
 // oneLine puts text on one line.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
