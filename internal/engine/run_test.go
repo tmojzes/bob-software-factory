@@ -38,11 +38,13 @@ func (f *fixture) during(role string, do func()) {
 	})
 }
 
-// elsewhere is another factory process.
+// elsewhere is another factory process: the same store, owner, runner and
+// forge, but state of its own, as the engine holds its live steering channels.
 func (f *fixture) elsewhere() *Engine {
-	e := *f.engine
-	e.Out = &bytes.Buffer{}
-	return &e
+	return &Engine{
+		Store: f.engine.Store, Owner: f.engine.Owner, Runner: f.engine.Runner,
+		Forge: f.engine.Forge, LocalConfig: f.engine.LocalConfig, Out: &bytes.Buffer{},
+	}
 }
 
 var failure = answer{NoResult: true, Exit: 1}

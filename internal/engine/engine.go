@@ -43,6 +43,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 
@@ -86,6 +87,13 @@ type Engine struct {
 	// usedLocal means that a local config was read, and toldLocal that Out
 	// has been told so.
 	usedLocal, toldLocal bool
+
+	// steerMu guards steerers, and the sends and closes of the channels in
+	// it, so that none is closed under a sender.
+	steerMu sync.Mutex
+	// steerers holds the live steering channel of each job whose step is
+	// running, so that Steer can give the step the owner's note.
+	steerers map[int]chan string
 }
 
 // The files and directories of a job, in its directory.
@@ -432,6 +440,53 @@ func (e *Engine) learn(id int, source, text string) error {
 	return memory.Learn(memory.LearnedPath(e.factoryRoot(id)), source, text)
 }
 
+// Steer queues the owner's note for the step of job id that is running, to
+// be delivered at that step's next turn. It reports whether the note was
+// queued: false if no step of the job is running, the note is empty, or one
+// note is already waiting, since a step holds one note at a time. It is safe
+// to call from any goroutine.
+func (e *Engine) Steer(id int, note string) bool {
+	if note == "" {
+		return false
+	}
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	steer, ok := e.steerers[id]
+	if !ok {
+		return false
+	}
+	select {
+	case steer <- note:
+		return true
+	default:
+		return false
+	}
+}
+
+// steering registers the channel of a job's running step and returns it,
+// with the function that ends it. The step hands the channel to every request
+// it runs, and calls done once they are all finished: it closes the channel,
+// forgets it, and reports a note that was still waiting, which arrived after
+// the step's last turn. Concurrent steps of one job share the one channel.
+func (e *Engine) steering(id int) (steer chan string, done func()) {
+	steer = make(chan string, 1)
+	e.steerMu.Lock()
+	if e.steerers == nil {
+		e.steerers = map[int]chan string{}
+	}
+	e.steerers[id] = steer
+	e.steerMu.Unlock()
+	return steer, func() {
+		e.steerMu.Lock()
+		delete(e.steerers, id)
+		close(steer)
+		e.steerMu.Unlock()
+		for note := range steer {
+			e.say("job %d: the note %q arrived after the step's last turn, so it was not delivered", id, note)
+		}
+	}
+}
+
 // runStep runs one agent step within the limits and adds what it used to the
 // job, also when it failed. A job with nothing left to spend is errBudget, and
 // the step is not run.
@@ -446,7 +501,10 @@ func (e *Engine) runStep(ctx context.Context, h *job.Handle, r runtime.Request, 
 	if err != nil {
 		return runtime.Result{}, err
 	}
+	steer, done := e.steering(h.Job.ID)
+	r.Steer = steer
 	res, err := e.callStep(ctx, r)
+	done()
 	saveErr := errors.Join(addCost(h, res.Usage.Total()), e.logStep(h.Job, r.Agent, res, err))
 	return res, withSaveError(err, saveErr)
 }

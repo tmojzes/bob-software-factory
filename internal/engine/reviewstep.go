@@ -378,6 +378,11 @@ func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo
 		}
 		return nil
 	}
+	// The reviewers run at once, so they share the job's one channel: a note
+	// steered to the job reaches one of them at its next turn.
+	steer, done := e.steering(h.Job.ID)
+	defer done()
+	common.Steer = steer
 	requests := make([]runtime.Request, len(asked))
 	for i, r := range asked {
 		if r.err == nil {
