@@ -235,6 +235,8 @@ func needsYou(j job.Job) string {
 		return "approve spec (PR outdated)"
 	case j.Stage == job.SpecReady:
 		return "approve spec"
+	case j.Stage == job.Ready:
+		return "open the PR (yours)"
 	case j.Stage == job.PROpen:
 		return "review PR"
 	case j.Stage == job.Stuck:

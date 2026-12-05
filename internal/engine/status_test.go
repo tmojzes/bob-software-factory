@@ -575,8 +575,8 @@ func TestNeedsYou(t *testing.T) {
 	f.openJob()
 	for _, outdated := range []bool{false, true} {
 		for _, stage := range []job.Stage{job.Queued, job.Specing, job.SpecReady, job.Approved, job.Rework, job.Building, job.Checking,
-			job.Reviewing, job.Publishing, job.PROpen, job.Stuck, job.Done, job.Closed, job.Dropped} {
-			want := map[job.Stage]string{job.SpecReady: "approve spec", job.PROpen: "review PR", job.Stuck: "read stuck.md"}[stage]
+			job.Reviewing, job.Publishing, job.Ready, job.PROpen, job.Stuck, job.Done, job.Closed, job.Dropped} {
+			want := map[job.Stage]string{job.SpecReady: "approve spec", job.Ready: "open the PR (yours)", job.PROpen: "review PR", job.Stuck: "read stuck.md"}[stage]
 			writeFile(t, f.path(1, "spec.md"), specText("T"))
 			if outdated && (stage == job.SpecReady || stage == job.PROpen) {
 				want = "approve spec (PR outdated)"

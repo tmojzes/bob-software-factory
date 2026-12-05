@@ -7,7 +7,9 @@ import (
 	"time"
 )
 
-// Stage is where a job is in its life.
+// Stage is where a job is in its life. Ready is the gate before publishing:
+// the checks and reviewers have passed, and the owner opens the PR with
+// `factory publish`.
 type Stage string
 
 const (
@@ -20,6 +22,7 @@ const (
 	Checking   Stage = "checking"
 	Reviewing  Stage = "reviewing"
 	Publishing Stage = "publishing"
+	Ready      Stage = "ready"
 	PROpen     Stage = "pr-open"
 	Stuck      Stage = "stuck"
 	Done       Stage = "done"

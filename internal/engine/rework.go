@@ -17,11 +17,11 @@ const (
 	prClosed = "CLOSED"
 )
 
-// Rework queues a job that is stuck, or that has an open PR, for another pass,
-// and renews its rounds and cost budget. A run does the work. A stuck job goes
-// on from the step that failed. One with an open PR goes back to the builder,
-// who is told what people said about it. If nothing was queued, nothing has
-// changed.
+// Rework queues a job that is stuck, ready, or has an open PR, for another
+// pass, and renews its rounds and cost budget. A run does the work. A stuck
+// job goes on from the step that failed. A ready job, and one with an open PR,
+// go back to the builder, who is told what the owner said about it. If nothing
+// was queued, nothing has changed.
 func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 	h, err := e.acquire(id)
 	if err != nil {
@@ -39,8 +39,10 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 		notes, err = e.prNotes(ctx, h, note)
 		// The PR is for the current spec, or there is an error.
 		j.PROutdated, j.OutdatedComment = false, false
+	case job.Ready:
+		// The owner sends it back to the builder, with anything they said.
 	default:
-		return fmt.Errorf("job %d is in stage %s: only a job that is stuck or has an open PR can be reworked", id, j.Stage)
+		return fmt.Errorf("job %d is in stage %s: only a job that is stuck, ready or has an open PR can be reworked", id, j.Stage)
 	}
 	if err != nil {
 		return fmt.Errorf("job %d: %w", id, err)

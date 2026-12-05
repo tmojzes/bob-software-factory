@@ -129,11 +129,11 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	if err := e.askAll(ctx, h, cfg, repo, specMD, reviewers); err != nil {
 		return halt(ctx, h, err)
 	}
-	return e.concludeReview(ctx, h, repo, reviewers)
+	return e.concludeReview(ctx, h, repo, reviewers, cfg.AutoPublish)
 }
 
 // concludeReview moves the job on to where the reviews send it.
-func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.Checkout, reviewers []*reviewing) error {
+func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.Checkout, reviewers []*reviewing, autoPublish bool) error {
 	changed, err := changedSince(ctx, repo, h.Job.CheckedHead)
 	if err != nil {
 		return halt(ctx, h, errors.Join(notTheirs(reviewers), err))
@@ -181,7 +181,11 @@ func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.C
 	if err := e.keepFindings(h.Job, nil); err != nil {
 		return halt(ctx, h, err)
 	}
-	h.Job.ReviewedHead, h.Job.Stage = h.Job.CheckedHead, job.Publishing
+	next := job.Ready
+	if autoPublish {
+		next = job.Publishing
+	}
+	h.Job.ReviewedHead, h.Job.Stage = h.Job.CheckedHead, next
 	if err := h.Save(); err != nil {
 		return halt(ctx, h, err)
 	}

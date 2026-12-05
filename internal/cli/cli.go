@@ -72,7 +72,8 @@ var commands = []command{
 	{name: "approve", args: "<id>...", help: "approve specs", takes: [2]int{1, -1}, run: (*app).approve},
 	{name: "reject", args: `<id> "<why>"`, help: "back to queued; next `spec` run uses the reason", takes: [2]int{2, 2}, run: (*app).reject},
 	{name: "run", help: "work through approved jobs, oldest first", run: (*app).run},
-	{name: "rework", args: `<id> ["note"]`, help: "queue a pr-open or stuck job for another pass", takes: [2]int{1, 2}, run: (*app).rework},
+	{name: "publish", args: "<id>...", help: "open the PRs of ready jobs", takes: [2]int{1, -1}, run: (*app).publish},
+	{name: "rework", args: `<id> ["note"]`, help: "queue a ready, pr-open or stuck job for another pass", takes: [2]int{1, 2}, run: (*app).rework},
 	{name: "status", help: "table of jobs; also settles merged/closed PRs", run: (*app).status},
 	{name: "drop", args: "<id>", help: "abandon a job and delete its checkout", takes: [2]int{1, 1}, run: (*app).drop},
 }
@@ -419,7 +420,8 @@ func (a *app) drop(ctx context.Context, args []string) error {
 var usableIn = map[string][]job.Stage{
 	"approve": {job.SpecReady, job.Approved, job.Stuck, job.PROpen},
 	"reject":  {job.SpecReady},
-	"rework":  {job.Stuck, job.PROpen},
+	"rework":  {job.Stuck, job.Ready, job.PROpen},
+	"publish": {job.Ready},
 }
 
 // withNext adds to the error of a command about a job which command can be
@@ -451,6 +453,8 @@ func nextFor(j job.Job) string {
 		return "`factory spec` writes its spec"
 	case job.SpecReady:
 		return fmt.Sprintf("`factory approve %d` is next", j.ID)
+	case job.Ready:
+		return fmt.Sprintf("`factory publish %d` opens its PR", j.ID)
 	case job.Stuck, job.PROpen:
 		return fmt.Sprintf("`factory rework %d` is next", j.ID)
 	case job.Done, job.Closed, job.Dropped:

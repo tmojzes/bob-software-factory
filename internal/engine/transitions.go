@@ -76,6 +76,34 @@ func renew(j *job.Job, limits config.Limits) {
 	j.RoundsLeft, j.CostBudget, j.BaseReturns = limits.Rounds, j.Cost+limits.JobTokens, 0
 }
 
+// Publish opens the PR of a job that is ready. It runs the same step that
+// publishing does in a run, which reads the job as one in Publishing: the job
+// takes that stage for the step and is ready again if the step got nowhere.
+func (e *Engine) Publish(ctx context.Context, id int) error {
+	h, err := e.acquire(id)
+	if err != nil {
+		return err
+	}
+	defer h.Release()
+
+	j := &h.Job
+	if j.Stage != job.Ready {
+		return fmt.Errorf("job %d is in stage %s: only a job that is ready can be published", id, j.Stage)
+	}
+	cfg, err := e.loadConfig(ctx)
+	if err != nil {
+		return err
+	}
+	j.Stage = job.Publishing
+	err = e.publishStep(ctx, h, cfg)
+	if err != nil && j.Stage == job.Publishing {
+		// The step changed nothing, so try again from where it was.
+		j.Stage = job.Ready
+		return errors.Join(err, h.Save())
+	}
+	return err
+}
+
 // Reject sends a spec back to be written again, with the reason why.
 func (e *Engine) Reject(ctx context.Context, id int, why string) error {
 	if strings.TrimSpace(why) == "" {

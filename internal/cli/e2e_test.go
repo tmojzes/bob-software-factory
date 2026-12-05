@@ -142,6 +142,7 @@ base: main
 checks: ['test -z "${BOB_API_KEY+x}" && test -z "${BOB_SESSION+x}"', test -f work.txt]
 gateway: { profile: litellm }
 models: { builder: builder-model, reviewer: reviewer-model }
+auto-publish: true
 `})
 		hook := filepath.Join(p.owner, ".git", "hooks", "pre-push")
 		writeFile(t, hook, "#!/bin/sh\necho hook >> '"+filepath.Join(p.state, "hook")+"'\ntest -z \"${BOB_API_KEY+x}\"\ntest -z \"${BOB_SESSION+x}\"\n")
@@ -190,7 +191,7 @@ models: { builder: builder-model, reviewer: reviewer-model }
 	t.Run("a failing check and a weakened Taskfile", func(t *testing.T) {
 		p := newProgram(t)
 		p.upstream(map[string]string{
-			".factory.yml": "language: go\nbase: main\nchecks: ['test ! -f broken']\nlimits: {rounds: 1}\ngateway: { profile: litellm }\nmodels: { builder: builder-model, reviewer: reviewer-model }\n",
+			".factory.yml": "language: go\nbase: main\nchecks: ['test ! -f broken']\nlimits: {rounds: 1}\ngateway: { profile: litellm }\nmodels: { builder: builder-model, reviewer: reviewer-model }\nauto-publish: true\n",
 			"Taskfile.yml": "version: '3'\ntasks:\n  test: go test ./...\n",
 		})
 		p.forge("OPEN")
@@ -302,7 +303,7 @@ func TestEndToEndLocalConfig(t *testing.T) {
 	git(t, p.owner, "commit", "--quiet", "-m", "no config")
 	git(t, p.owner, "push", "--quiet", "origin", "HEAD:main")
 	dir := p.localDir()
-	writeFile(t, filepath.Join(dir, "factory.yml"), "language: go\nbase: main\nchecks: [test -f work.txt]\nreviewers: [spec, style]\ngateway: { profile: litellm }\nmodels: { builder: builder-model, reviewer: reviewer-model }\n")
+	writeFile(t, filepath.Join(dir, "factory.yml"), "language: go\nbase: main\nchecks: [test -f work.txt]\nreviewers: [spec, style]\ngateway: { profile: litellm }\nmodels: { builder: builder-model, reviewer: reviewer-model }\nauto-publish: true\n")
 	writeFile(t, filepath.Join(dir, "reviewers", "style.md"), "Look at the style.\n")
 	p.bobs()
 	p.forge("OPEN")

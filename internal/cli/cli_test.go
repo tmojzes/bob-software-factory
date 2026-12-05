@@ -156,6 +156,7 @@ func TestWrongArguments(t *testing.T) {
 		{"show"}, {"show", "0"}, {"show", "-1"}, {"show", "x"}, {"show", "01"}, {"show", "+1"}, {"show", "1", "2"},
 		{"show", "99999999999999999999"}, {"show", "1.0"}, {"show", ""},
 		{"approve"}, {"approve", "1", "x"}, {"approve", "1", "0"},
+		{"publish"}, {"publish", "1", "x"}, {"publish", "1", "0"},
 		{"reject"}, {"reject", "1"}, {"reject", "1", " "}, {"reject", "x", "why"}, {"reject", "1", "two", "words"},
 		{"rework"}, {"rework", "x"}, {"rework", "1", "two", "words"},
 		{"drop"}, {"drop", "x"}, {"drop", "1", "2"},
@@ -180,7 +181,7 @@ func TestHelp(t *testing.T) {
 		if r.code != 0 || r.stderr != "" {
 			t.Errorf("factory %q: %v", args, r)
 		}
-		for _, command := range []string{"init", "skill", `add "<feature>"`, "spec", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", `rework <id> ["note"]`, "status", "drop <id>"} {
+		for _, command := range []string{"init", "skill", `add "<feature>"`, "spec", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", "publish <id>...", `rework <id> ["note"]`, "status", "drop <id>"} {
 			contains(t, r.stdout, "factory "+command)
 		}
 	}
@@ -216,7 +217,7 @@ func TestOutsideARepo(t *testing.T) {
 	t.Setenv("BOB_API_KEY", testKey)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	all := [][]string{{"init"}, {"add", "x"}, {"spec"}, {"show", "1"}, {"approve", "1"}, {"reject", "1", "x"}, {"run"}, {"rework", "1"}, {"status"}, {"drop", "1"}}
+	all := [][]string{{"init"}, {"add", "x"}, {"spec"}, {"show", "1"}, {"approve", "1"}, {"reject", "1", "x"}, {"run"}, {"publish", "1"}, {"rework", "1"}, {"status"}, {"drop", "1"}}
 	for _, args := range all {
 		r := f.want(1, args...)
 		oneLineWith(t, r.stderr, "not in the working tree of a git repository")

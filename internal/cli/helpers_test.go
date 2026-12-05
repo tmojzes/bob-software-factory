@@ -32,6 +32,7 @@ base: main
 checks: ["true"]
 gateway: { profile: litellm }
 models: { builder: builder-model, reviewer: reviewer-model }
+auto-publish: true
 limits: { rounds: 1, step-timeout: 60s }
 `
 	testKey = "test-key-0123456789"

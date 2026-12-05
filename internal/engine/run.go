@@ -270,7 +270,7 @@ func (r *run) breaker(j job.Job) error {
 		if !slices.Contains(r.failed, j.ID) {
 			r.failed = append(r.failed, j.ID)
 		}
-	case j.Stage == job.Stuck || j.Stage == job.PROpen:
+	case j.Stage == job.Stuck || j.Stage == job.PROpen || j.Stage == job.Ready:
 		r.failed = nil
 	}
 	if len(r.failed) < maxBobFailures {

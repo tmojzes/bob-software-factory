@@ -18,6 +18,7 @@ const localConfig = `language: go
 checks: ["echo local"]
 reviewers: [security]
 models: { builder: builder-model, reviewer: reviewer-model }
+auto-publish: true
 protected: [Taskfile.yml]
 limits: { rounds: 3, step-timeout: 30s, step-tokens: 5000, step-turns: 2, job-tokens: 20000 }
 `
