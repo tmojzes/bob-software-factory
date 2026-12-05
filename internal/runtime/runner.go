@@ -46,6 +46,10 @@ type Request struct {
 	// starting over.
 	TranscriptPath string
 	Resume         bool
+	// PIDFile records the process group of the step's bash tool while it runs,
+	// for proc.KillStale, so a killed factory's child can be reaped. Empty
+	// keeps none. A read-only step runs no bash, so it needs none.
+	PIDFile string
 	// Bus receives the step's events as they happen; nil is no viewer.
 	Bus Bus
 	// Notes appends an agent's note to its memory. Nil leaves the notes tool
@@ -154,7 +158,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("%w: the step has no prompt", ErrFailed)
 	}
 
-	set := tools.NewSet(req.Dir, req.ReadOnly, req.Protected, req.AllowedProtected, req.Notes)
+	set := tools.NewSet(req.Dir, req.ReadOnly, req.Protected, req.AllowedProtected, req.Notes).WithPIDFile(req.PIDFile)
 	toolDefs, err := openaiTools(set.Defs())
 	if err != nil {
 		return Result{}, err

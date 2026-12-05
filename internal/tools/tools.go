@@ -53,12 +53,22 @@ type Set struct {
 	// notes appends one note to the agent's memory. Without it there is no
 	// notes tool.
 	notes func(string) error
+	// pidFile records the bash tool's process group while it runs, for
+	// proc.KillStale. Empty keeps none.
+	pidFile string
 }
 
 // NewSet returns the tools for a step in dir. readOnly leaves only the tools
 // that read: read_file, glob, grep and notes.
 func NewSet(dir string, readOnly bool, protected, allowed []string, notes func(string) error) *Set {
 	return &Set{dir: dir, readOnly: readOnly, protected: protected, allowed: allowed, notes: notes}
+}
+
+// WithPIDFile makes the bash tool record its process group in path while it
+// runs, so that a later run can end what a killed factory left behind.
+func (s *Set) WithPIDFile(path string) *Set {
+	s.pidFile = path
+	return s
 }
 
 var (
@@ -365,6 +375,7 @@ func (s *Set) bash(ctx context.Context, argsJSON string) (string, error) {
 		Dir:     s.dir,
 		Args:    []string{"bash", "-c", args.Command},
 		Timeout: timeout,
+		PIDFile: s.pidFile,
 	})
 	output := combineOutput(res.Stdout, res.Stderr)
 	if runErr != nil {

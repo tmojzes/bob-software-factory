@@ -61,7 +61,9 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 		// A failed attempt may be what the resume failed at, so a retry starts
 		// the conversation afresh.
 		resume := resumed && failed == nil
-		text, err := builderPrompt(h.Job, cfg, clone, specMD, findings, resumed || failed != nil, resume)
+		// begun is the job's own record that the builder may have worked
+		// before; resume is strictly whether this attempt replays a transcript.
+		text, err := builderPrompt(h.Job, cfg, clone, specMD, findings, h.Job.BuilderBegun, resume)
 		if err != nil {
 			return e.giveUp(ctx, h, err)
 		}
@@ -73,6 +75,8 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 		if failed != nil || ctx.Err() != nil || !errors.Is(err, runtime.ErrFailed) {
 			return e.giveUp(ctx, h, err)
 		}
+		// The attempt ran, so there may be work of it for the retry to find.
+		h.Job.BuilderBegun = true
 		failed = err
 		if clone, err = e.openClone(h.Job.ID); err != nil {
 			return e.giveUp(ctx, h, err)
@@ -199,6 +203,7 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 		AllowedProtected: namedPaths(approved),
 		TranscriptPath:   filepath.Join(dir, buildLog),
 		Resume:           resume,
+		PIDFile:          e.path(j.ID, "build"+pidSuffix),
 	}, cfg, 1)
 	if err == nil {
 		err = withSaveError(err, writeAtomic(filepath.Join(dir, buildMessage), res.Final))
