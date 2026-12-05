@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/forge"
 	"github.com/tmojzes/bob-software-factory/internal/gateway"
@@ -22,6 +23,7 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
+	"github.com/tmojzes/bob-software-factory/internal/tui"
 )
 
 // The exit codes.
@@ -72,6 +74,7 @@ var commands = []command{
 	{name: "approve", args: "<id>...", help: "approve specs", takes: [2]int{1, -1}, run: (*app).approve},
 	{name: "reject", args: `<id> "<why>"`, help: "back to queued; next `spec` run uses the reason", takes: [2]int{2, 2}, run: (*app).reject},
 	{name: "run", help: "work through approved jobs, oldest first", run: (*app).run},
+	{name: "tui", help: "watch the jobs live, and run them there", run: (*app).tui, stopped: "stopped: the tui closed, and the jobs stay where they are"},
 	{name: "publish", args: "<id>...", help: "open the PRs of ready jobs", takes: [2]int{1, -1}, run: (*app).publish},
 	{name: "rework", args: `<id> ["note"]`, help: "queue a ready, pr-open or stuck job for another pass", takes: [2]int{1, 2}, run: (*app).rework},
 	{name: "status", help: "table of jobs; also settles merged/closed PRs", run: (*app).status},
@@ -276,20 +279,27 @@ func localConfigDir(repoID string) (string, error) {
 // in the config that the jobs use now and the key in the environment. The key
 // is read here, held in the runner, and never printed or given to a child.
 func (a *app) useGateway(ctx context.Context, e *engine.Engine) error {
+	_, err := a.gateway(ctx, e)
+	return err
+}
+
+// gateway is useGateway, also returning the config it read, for a command
+// that shows it.
+func (a *app) gateway(ctx context.Context, e *engine.Engine) (config.Config, error) {
 	cfg, err := e.Config(ctx)
 	if err != nil {
-		return err
+		return config.Config{}, err
 	}
 	p, ok := gateway.ProfileByName(cfg.Gateway.Profile)
 	if !ok {
-		return fmt.Errorf("gateway.profile: %q is not one the factory knows", cfg.Gateway.Profile)
+		return config.Config{}, fmt.Errorf("gateway.profile: %q is not one the factory knows", cfg.Gateway.Profile)
 	}
 	p.Base = cfg.Gateway.Base
 	if cfg.Gateway.UserAgent != "" {
 		p.UserAgent = cfg.Gateway.UserAgent
 	}
 	e.Runner = runtime.NewRunner(p, os.Getenv(proc.KeyVariable))
-	return nil
+	return cfg, nil
 }
 
 // checkKey is for the commands that start the agents. It comes before all
@@ -481,6 +491,23 @@ func (a *app) run(ctx context.Context, _ []string) error {
 		a.stdout.printf("nothing to do: no job is approved or to be reworked, see `factory status`\n")
 	}
 	return nil
+}
+
+// tui watches the jobs in the terminal, with the engine embedded so that the
+// owner can start and stop a run there.
+func (a *app) tui(ctx context.Context, _ []string) error {
+	if err := checkKey(); err != nil {
+		return err
+	}
+	e, err := a.open(ctx, a.stdout)
+	if err != nil {
+		return err
+	}
+	cfg, err := a.gateway(ctx, e)
+	if err != nil {
+		return err
+	}
+	return tui.Run(ctx, e, cfg)
 }
 
 // status prints the table also if it could not be brought up to date.
