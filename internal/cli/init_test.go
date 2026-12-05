@@ -154,7 +154,7 @@ func TestInitWritesTheDefaults(t *testing.T) {
 	f.tool("go", "")
 	f.want(0, "init")
 	text, cfg := f.read()
-	defaults, err := config.Parse([]byte("language: go\nchecks: [x]\n"))
+	defaults, err := config.Parse([]byte("language: go\nchecks: [x]\nmodels: { builder: " + defaultModel + ", reviewer: " + defaultModel + " }\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +162,27 @@ func TestInitWritesTheDefaults(t *testing.T) {
 		t.Errorf("config = %+v", cfg)
 	}
 	var keys map[string]any
-	if err := yaml.Unmarshal([]byte(text), &keys); err != nil || len(keys) != 6 || keys["language"] != "go" {
+	if err := yaml.Unmarshal([]byte(text), &keys); err != nil || len(keys) != 7 || keys["language"] != "go" {
 		t.Errorf("keys = %v, %v", keys, err)
 	}
-	contains(t, text, "step-timeout: 45m,")
+	if cfg.Models.Builder != defaultModel || cfg.Models.Reviewer != defaultModel || cfg.Models.SpecWriter != defaultModel {
+		t.Errorf("models = %+v", cfg.Models)
+	}
+	contains(t, text, "step-timeout: 45m,", "step-tokens:", "job-tokens:", "models:")
+	if strings.Contains(text, "step-cost") || strings.Contains(text, "job-cost") {
+		t.Errorf("the old cost keys are in the file:\n%s", text)
+	}
+}
+
+// init --model puts that model on every agent role.
+func TestInitModel(t *testing.T) {
+	f := newRepo(t)
+	f.tool("go", "")
+	f.want(0, "init", "--model", "premium-ide")
+	_, cfg := f.read()
+	if cfg.Models.Builder != "premium-ide" || cfg.Models.Reviewer != "premium-ide" || cfg.Models.SpecWriter != "premium-ide" {
+		t.Errorf("models = %+v", cfg.Models)
+	}
 }
 
 func TestInitBase(t *testing.T) {

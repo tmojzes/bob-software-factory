@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,11 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 )
+
+// defaultModel is the model of every agent role that the starter config names,
+// unless init is given another. It is the shell's own model, which is the one
+// the gateway is known to serve.
+const defaultModel = "premium-shell"
 
 var (
 	// taskfiles are the names that a Taskfile may have.
@@ -84,7 +90,7 @@ func (a *app) init(ctx context.Context, _ []string) error {
 			return err
 		}
 	}
-	cfg, err := defaults(language)
+	cfg, err := defaults(language, cmp.Or(a.model, defaultModel))
 	if err != nil {
 		return err
 	}
@@ -196,9 +202,24 @@ func suggest(dir string) (taskfile string, commands []string, err error) {
 	return "", plainChecks, nil
 }
 
-// defaults is the config of a file in the language that has nothing but checks.
-func defaults(language string) (config.Config, error) {
-	return config.Parse([]byte("language: " + language + "\nchecks: [x]\n"))
+// defaults is the config of a file in the language that has nothing but checks,
+// with every agent role on model.
+func defaults(language, model string) (config.Config, error) {
+	return config.Parse([]byte("language: " + language + "\nchecks: [x]\nmodels: " + modelsBlock(model, model) + "\n"))
+}
+
+// modelsBlock is the YAML of a models line with these models.
+func modelsBlock(builder, reviewer string) string {
+	return fmt.Sprintf("{ builder: %s, reviewer: %s }", yamlScalar(builder), yamlScalar(reviewer))
+}
+
+// yamlScalar quotes s so that it reads as itself in YAML.
+func yamlScalar(s string) string {
+	b, err := yaml.Marshal(s)
+	if err != nil {
+		return fmt.Sprintf("%q", s)
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // unprotected are files of the repo that decide what its checks do, under names
@@ -386,8 +407,8 @@ func starter(cfg config.Config, results []tried, header string) (string, error) 
 	if timeout != l.StepTimeout.String() {
 		timeout += "m"
 	}
-	fmt.Fprintf(&b, "reviewers: %s\nlimits: { rounds: %d, step-timeout: %s, step-cost: %v, step-turns: %d, job-cost: %v }\nprotected: %s\n",
-		reviewers, l.Rounds, timeout, l.StepCost, l.StepTurns, l.JobCost, protected)
+	fmt.Fprintf(&b, "reviewers: %s\nmodels: %s\nlimits: { rounds: %d, step-timeout: %s, step-tokens: %d, step-turns: %d, job-tokens: %d }\nprotected: %s\n",
+		reviewers, modelsBlock(cfg.Models.Builder, cfg.Models.Reviewer), l.Rounds, timeout, l.StepTokens, l.StepTurns, l.JobTokens, protected)
 	return b.String(), nil
 }
 
