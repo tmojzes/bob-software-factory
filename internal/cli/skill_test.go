@@ -94,6 +94,15 @@ func TestSkillWithoutAHome(t *testing.T) {
 	oneLineWith(t, runMain(t.Context(), "skill").stderr, "HOME")
 }
 
+// The daily loop ends at the ready gate, and the TUI watches and steers.
+func TestSkillTeachesReadyAndTUI(t *testing.T) {
+	for _, want := range []string{"factory publish <id>", "factory tui", "`ready`", "steer"} {
+		if !strings.Contains(skillText, want) {
+			t.Errorf("the skill does not teach %q", want)
+		}
+	}
+}
+
 // The skill's description must fit what Bob loads from it.
 func TestSkillDescriptionFits(t *testing.T) {
 	parts := strings.SplitN(strings.TrimPrefix(skillText, "---\n"), "---", 2)
