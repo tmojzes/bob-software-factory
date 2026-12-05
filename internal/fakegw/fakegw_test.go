@@ -167,6 +167,37 @@ func TestScriptedConversation(t *testing.T) {
 	}
 }
 
+func TestUnpairedToolCallRejected(t *testing.T) {
+	s := newServer(t, "litellm")
+	s.Script(Rule{Match: "", Responses: []Response{{Final: "ok"}}})
+
+	// The assistant calls a tool and no tool message answers it, which the
+	// real gateway refuses the same way.
+	resp := postChat(t, s, `{"model":"m","messages":[
+		{"role":"user","content":"go"},
+		{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{}"}}]}
+	]}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", resp.StatusCode, readAll(t, resp))
+	}
+	if got := doc(t, readAll(t, resp))["error"]; got == nil {
+		t.Error("no error object in the refusal")
+	}
+	if got := len(s.Calls()); got != 1 {
+		t.Errorf("%d calls recorded, want 1", got)
+	}
+
+	// The same turn with its tool result is accepted.
+	resp = postChat(t, s, `{"model":"m","messages":[
+		{"role":"user","content":"go"},
+		{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"call_1","content":"ok"}
+	]}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("paired status %d, want 200: %s", resp.StatusCode, readAll(t, resp))
+	}
+}
+
 func TestProfileValidation(t *testing.T) {
 	const strict = `{"model":"m","messages":[{"role":"user","content":"hi"}],
 		"tools":[{"type":"function","function":{"name":"bash","strict":true,"parameters":{}}}]}`

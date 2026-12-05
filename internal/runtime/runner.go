@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -437,12 +438,92 @@ func stepContextError(err error) error {
 
 // openStepTranscript opens the transcript of a step. A step that does not
 // resume starts over: the previous attempt's log is discarded so the file is
-// this run's conversation.
+// this run's conversation. A resume first drops the unfinished turn a kill can
+// leave at the tail.
 func openStepTranscript(path string, resume bool) (*Transcript, error) {
 	if !resume {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("transcript %s: %w", path, err)
 		}
+		return OpenTranscript(path)
+	}
+	if err := dropUnfinishedTurn(path); err != nil {
+		return nil, err
 	}
 	return OpenTranscript(path)
+}
+
+// dropUnfinishedTurn truncates the transcript before a trailing assistant turn
+// whose tool calls have no tool results. A kill during tool execution leaves
+// exactly that: the call is written before the tool runs, and its result only
+// after it returns, so the last message is an assistant tool call the gateway
+// would refuse to replay. The incomplete turn is dropped and the step
+// continues from the last complete one. The tool may already have run, and
+// running it again can repeat its effects; that is the accepted trade-off of
+// resuming an interrupted step.
+func dropUnfinishedTurn(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("transcript %s: %w", path, err)
+	}
+	// A final line without its newline is a record a kill caught mid-write.
+	// OpenTranscript drops it too, so it cannot be the unfinished turn.
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		data = data[:bytes.LastIndexByte(data, '\n')+1]
+	}
+
+	type entry struct {
+		start      int
+		message    bool
+		role       string
+		toolCalls  []ToolCall
+		toolCallID string
+	}
+	var entries []entry
+	for off := 0; off < len(data); {
+		end := off + bytes.IndexByte(data[off:], '\n') + 1
+		var r record
+		if err := json.Unmarshal(data[off:end], &r); err == nil && r.Type == "message" && r.Message != nil {
+			entries = append(entries, entry{
+				start:      off,
+				message:    true,
+				role:       r.Message.Role,
+				toolCalls:  r.Message.ToolCalls,
+				toolCallID: r.Message.ToolCallID,
+			})
+		} else {
+			entries = append(entries, entry{start: off})
+		}
+		off = end
+	}
+
+	last := -1
+	for i, e := range entries {
+		if e.message && e.role == "assistant" {
+			last = i
+		}
+	}
+	if last < 0 || len(entries[last].toolCalls) == 0 {
+		return nil
+	}
+
+	answered := map[string]bool{}
+	for _, e := range entries[last+1:] {
+		if e.message && e.role == "tool" {
+			answered[e.toolCallID] = true
+		}
+	}
+	for _, call := range entries[last].toolCalls {
+		if answered[call.ID] {
+			continue
+		}
+		if err := os.Truncate(path, int64(entries[last].start)); err != nil {
+			return fmt.Errorf("transcript %s: %w", path, err)
+		}
+		return nil
+	}
+	return nil
 }

@@ -147,6 +147,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(req)
+	if detail := pairingProblem(req.doc); detail != "" {
+		writeError(w, http.StatusBadRequest, detail)
+		return
+	}
 	if detail := s.profileProblem(req.doc); detail != "" {
 		writeProblem(w, detail)
 		return
@@ -227,6 +231,41 @@ func contentText(v any) string {
 			}
 		}
 		return b.String()
+	}
+	return ""
+}
+
+// pairingProblem is why the messages are not a valid conversation, or "" if
+// they are: every assistant tool call must be answered by a tool message
+// carrying its id before the next turn, which is what the real gateway
+// requires and refuses with HTTP 400. A test script asking for an unpaired
+// call still gets it back — the runtime under test decides whether to run it.
+func pairingProblem(d map[string]any) string {
+	pending := map[string]bool{}
+	for i, m := range jsonList(d["messages"]) {
+		msg := object(m)
+		switch role, _ := msg["role"].(string); role {
+		case "assistant":
+			if len(pending) > 0 {
+				return fmt.Sprintf("messages[%d]: the assistant's tool calls have no tool results", i)
+			}
+			for _, tc := range jsonList(msg["tool_calls"]) {
+				pending[stringField(object(tc), "id")] = true
+			}
+		case "tool":
+			id := stringField(msg, "tool_call_id")
+			if !pending[id] {
+				return fmt.Sprintf("messages[%d]: tool message answers no pending call id %q", i, id)
+			}
+			delete(pending, id)
+		default:
+			if len(pending) > 0 {
+				return fmt.Sprintf("messages[%d]: the assistant's tool calls have no tool results", i)
+			}
+		}
+	}
+	if len(pending) > 0 {
+		return "the assistant's last tool calls have no tool results"
 	}
 	return ""
 }

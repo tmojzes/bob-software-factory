@@ -421,6 +421,75 @@ func TestRunResume(t *testing.T) {
 	}
 }
 
+func TestRunResumeAfterKillDuringTool(t *testing.T) {
+	// A kill during tool execution leaves the assistant's tool call written and
+	// its tool result missing. That tail is unusable — the gateway refuses an
+	// unanswered call — so the resume drops the unfinished turn and continues
+	// from the last complete one.
+	calls := []ToolCall{
+		{ID: "call_a", Name: "bash", Arguments: `{"command":"true"}`},
+		{ID: "call_b", Name: "bash", Arguments: `{"command":"true"}`},
+	}
+	cases := []struct {
+		name string
+		tail []Message
+	}{
+		{name: "no tool result", tail: []Message{
+			{Role: "assistant", ToolCalls: calls[:1]},
+		}},
+		{name: "one of two results", tail: []Message{
+			{Role: "assistant", ToolCalls: calls},
+			{Role: "tool", ToolCallID: "call_a", Content: "ok"},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, s := newTestRunner(t)
+			path := filepath.Join(t.TempDir(), "step.jsonl")
+			dir := t.TempDir()
+
+			tr, err := OpenTranscript(path)
+			if err != nil {
+				t.Fatalf("OpenTranscript: %v", err)
+			}
+			for _, m := range append([]Message{
+				{Role: "user", Content: "prime text"},
+				{Role: "user", Content: "do the work"},
+			}, tc.tail...) {
+				if err := tr.AppendMessage(m); err != nil {
+					t.Fatalf("AppendMessage: %v", err)
+				}
+			}
+
+			s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{{Final: "done"}}})
+			req := stepRequest(t, dir, path)
+			req.Resume = true
+
+			res, err := runner.Run(context.Background(), req)
+			if err != nil {
+				t.Fatalf("resumed Run: %v", err)
+			}
+			if res.Final != "done" {
+				t.Errorf("Final = %q, want done", res.Final)
+			}
+
+			calls := s.Calls()
+			if len(calls) != 1 {
+				t.Fatalf("%d calls after the resume, want 1", len(calls))
+			}
+			sent := calls[0].Messages
+			if len(sent) != 2 {
+				t.Fatalf("%d messages replayed, want the two user messages: %+v", len(sent), sent)
+			}
+			for _, m := range sent {
+				if m.Role == "assistant" || len(m.ToolCalls) > 0 {
+					t.Errorf("the unfinished turn was replayed: %+v", m)
+				}
+			}
+		})
+	}
+}
+
 func TestRunSteerAfterEnd(t *testing.T) {
 	runner, s := newTestRunner(t)
 	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{{Final: "done"}}})
