@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -28,9 +29,17 @@ func Run(ctx context.Context, e *engine.Engine, cfg config.Config) error {
 	// The TUI owns the terminal, and a line the engine writes under it would
 	// corrupt the view. Task 14 feeds those lines into the job view instead.
 	e.Out = io.Discard
-	m := newModel(ctx, e, cfg)
+	run := &runner{}
+	m := newModel(ctx, e, cfg, run)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
-	if _, err := p.Run(); err != nil {
+	_, err := p.Run()
+	// Bubble Tea does not wait for a command's goroutine, and the engine may
+	// still be unwinding: cancel it, and do not return until its step is gone.
+	// The engine kills the step's process group synchronously after its
+	// context fires, so leaving earlier could orphan a build, check or agent.
+	run.stop()
+	run.wait()
+	if err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -61,12 +70,12 @@ type model struct {
 
 	screen screen
 	note   string
-	// running means an engine run is going, and stop ends it.
+	// running means an engine run is going, and run stops and waits for it.
 	running bool
-	stop    context.CancelFunc
+	run     *runner
 }
 
-func newModel(ctx context.Context, e *engine.Engine, cfg config.Config) model {
+func newModel(ctx context.Context, e *engine.Engine, cfg config.Config, run *runner) model {
 	return model{
 		ctx:    ctx,
 		engine: e,
@@ -74,6 +83,7 @@ func newModel(ctx context.Context, e *engine.Engine, cfg config.Config) model {
 		jobs:   newJobs(e.Store),
 		keys:   defaultKeys(),
 		note:   "press r to run the jobs",
+		run:    run,
 	}
 }
 
@@ -93,7 +103,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.jobs.reload()
 		return m, poll()
 	case runDoneMsg:
-		m.running, m.stop = false, nil
+		m.running = false
 		switch {
 		case msg.err == nil:
 			m.note = "the run ended: nothing is left to do"
@@ -110,9 +120,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.quit):
-		if m.stop != nil {
-			m.stop()
-		}
+		// Run cancels and waits for the run after the program returns; doing
+		// it here too lets the engine start unwinding at once.
+		m.run.stop()
 		return m, tea.Quit
 	case key.Matches(msg, m.keys.run):
 		return m.start()
@@ -121,7 +131,7 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.note = "no run is going"
 			return m, nil
 		}
-		m.stop()
+		m.run.stop()
 		m.note = "stopping the run..."
 		return m, nil
 	case key.Matches(msg, m.keys.open):
@@ -151,9 +161,8 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// start begins a run of the embedded engine in a goroutine of the Bubble Tea
-// program. The run's own context is a child of the TUI's, so quitting, or the
-// owner's Ctrl-C, stops it too.
+// start begins a run of the embedded engine. The run's own context is a child
+// of the TUI's, so quitting, or the owner's Ctrl-C, stops it too.
 func (m model) start() (tea.Model, tea.Cmd) {
 	if m.running {
 		m.note = "a run is already going; press s to stop it"
@@ -163,15 +172,66 @@ func (m model) start() (tea.Model, tea.Cmd) {
 		m.note = "no key: set " + proc.KeyVariable + " in the environment, then start the tui again"
 		return m, nil
 	}
-	ctx, stop := context.WithCancel(m.ctx)
-	m.running, m.stop = true, stop
+	m.running = true
 	m.note = "running jobs..."
-	return m, runCmd(ctx, m.engine)
+	return m, m.run.start(m.ctx, m.engine.Run)
 }
 
-// runCmd runs the engine, in the goroutine Bubble Tea gives a command.
-func runCmd(ctx context.Context, e *engine.Engine) tea.Cmd {
-	return func() tea.Msg { return runDoneMsg{err: e.Run(ctx)} }
+// runner is at most one engine run of the TUI. The model starts it, and Run
+// holds the same value so that it can cancel the run and wait for it to
+// finish before the process exits: Bubble Tea does not wait for a command
+// goroutine, and the engine's teardown must not be left behind.
+type runner struct {
+	mu sync.Mutex
+	// cancel ends the run, and done is closed when it has finished.
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
+
+// start runs run in a goroutine of its own, and returns the command that
+// reports its end to the program. run receives a context derived from ctx.
+func (r *runner) start(ctx context.Context, run func(context.Context) error) tea.Cmd {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	r.mu.Lock()
+	r.cancel, r.done, r.err = cancel, done, nil
+	r.mu.Unlock()
+	go func() {
+		defer close(done)
+		err := run(ctx)
+		r.mu.Lock()
+		r.err = err
+		r.mu.Unlock()
+	}()
+	return func() tea.Msg {
+		<-done
+		r.mu.Lock()
+		err := r.err
+		r.mu.Unlock()
+		return runDoneMsg{err: err}
+	}
+}
+
+// stop cancels the run, if one is going. It is safe to call more than once.
+func (r *runner) stop() {
+	r.mu.Lock()
+	cancel := r.cancel
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// wait returns when the latest run has finished. It returns at once if none
+// was started.
+func (r *runner) wait() {
+	r.mu.Lock()
+	done := r.done
+	r.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 func (m model) View() string {
