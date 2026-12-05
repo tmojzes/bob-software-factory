@@ -34,7 +34,8 @@ type Evidence struct {
 	// line of a message is its verdict.
 	Verdicts map[string]string
 	Rounds   int
-	Cost     float64
+	// Cost is the tokens the job used.
+	Cost     int64
 }
 
 // Body writes the PR description for e. It is at most 65,000 characters, by
@@ -339,7 +340,7 @@ func (l *layout) verdicts() string {
 }
 
 func (l *layout) roundsAndCost() string {
-	return fmt.Sprintf("## Rounds and cost\n\n- Rounds: %d\n- Cost: $%.2f\n", l.e.Rounds, l.e.Cost)
+	return fmt.Sprintf("## Rounds and tokens\n\n- Rounds: %d\n- Tokens: %d\n", l.e.Rounds, l.e.Cost)
 }
 
 // fenced puts text in a code fence longer than any run of backticks in it, so

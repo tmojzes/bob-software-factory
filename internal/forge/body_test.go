@@ -40,7 +40,7 @@ func TestBodyOrder(t *testing.T) {
 		Checks:        []check.Outcome{{Command: "go test ./...", Duration: 2300 * time.Millisecond}, {Command: "go vet ./...", ExitCode: 1}, {Command: "sleep 99", ExitCode: -1, TimedOut: true}},
 		Verdicts:      map[string]string{"security": "REJECT: leaks\nmore", "correctness": "APPROVE: fine"},
 		Rounds:        3,
-		Cost:          1.25,
+		Cost:          1250,
 	})
 	order := []string{
 		"## Protected files changed", "+x",
@@ -48,7 +48,7 @@ func TestBodyOrder(t *testing.T) {
 		"## Spec", "Do the thing.",
 		"## Checks", "| Command | Result | Time |", "go test ./...", "go vet ./...", "sleep 99",
 		"## Review verdicts", "correctness", "APPROVE: fine", "security", "REJECT: leaks",
-		"## Rounds and cost", "Rounds: 3", "Cost: $1.25",
+		"## Rounds and tokens", "Rounds: 3", "Tokens: 1250",
 	}
 	last := -1
 	for _, want := range order {
@@ -157,7 +157,7 @@ var (
 	ownHTML    = strings.NewReplacer("<details>", "", "</details>", "", "</summary>", "")
 	summary    = regexp.MustCompile(`<summary>[^<\n]*`)
 	atxHeading = regexp.MustCompile(`^ {0,3}#{1,6}( |$)`)
-	ownLine    = regexp.MustCompile(`^## (Protected files changed|Unproven behaviour|Spec|Checks|Review verdicts|Rounds and cost)$|^### reviewer-[a-z-]+$`)
+	ownLine    = regexp.MustCompile(`^## (Protected files changed|Unproven behaviour|Spec|Checks|Review verdicts|Rounds and tokens)$|^### reviewer-[a-z-]+$`)
 )
 
 // inert fails the test if, outside the fenced blocks given (exactly as the
@@ -200,7 +200,7 @@ func TestBodyKeepsBobsTextInert(t *testing.T) {
 				Rounds:   2,
 			})
 			inert(t, body, h.fenced)
-			for _, want := range []string{"\n### reviewer-a\n", "\n### reviewer-b\n\nAPPROVE: fine\n", "\n## Rounds and cost\n\n- Rounds: 2\n"} {
+			for _, want := range []string{"\n### reviewer-a\n", "\n### reviewer-b\n\nAPPROVE: fine\n", "\n## Rounds and tokens\n\n- Rounds: 2\n"} {
 				if !strings.Contains(body, want) {
 					t.Errorf("body lacks %q:\n%s", want, body)
 				}
@@ -232,7 +232,7 @@ func TestBodyKeepsUnprovenItemsInertAndVisible(t *testing.T) {
 	inert(t, body)
 	var bullets []string
 	for line := range strings.SplitSeq(body, "\n") {
-		if strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "- Rounds") && !strings.HasPrefix(line, "- Cost") {
+		if strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "- Rounds") && !strings.HasPrefix(line, "- Tokens") {
 			bullets = append(bullets, line)
 		}
 	}
@@ -299,7 +299,7 @@ func evidenceOf(tails, diff, spec int) Evidence {
 		Verdicts:      map[string]string{"alpha": "APPROVE: ok\nreasons", "beta": "REJECT: no\nreasons"},
 		Unproven:      []string{"unproven one", "unproven two"},
 		Rounds:        4,
-		Cost:          2.5,
+		Cost:          2500,
 	}
 	for _, c := range e.Checks {
 		e.CheckTails[c.Command] = strings.Repeat("output line\n", tails/12/3)
@@ -311,7 +311,7 @@ func mustKeep(t *testing.T, body string) {
 	t.Helper()
 	for _, want := range []string{
 		"check one", "check two", "check three", "APPROVE: ok", "REJECT: no", "reasons",
-		"unproven one", "unproven two", "Rounds: 4", "Cost: $2.50",
+		"unproven one", "unproven two", "Rounds: 4", "Tokens: 2500",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lost %q", want)
@@ -418,7 +418,7 @@ func TestBodyReducesVerdictsToTheirFirstLineWhenNothingElseCanGo(t *testing.T) {
 	if strings.Contains(body, "a long explanation") {
 		t.Error("verdicts were not reduced")
 	}
-	if !strings.Contains(body, "Rounds: 2") || !strings.Contains(body, "Cost: $1.00") {
+	if !strings.Contains(body, "Rounds: 2") || !strings.Contains(body, "Tokens: 1") {
 		t.Error("rounds and cost were cut")
 	}
 }

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 // ErrHalted means the run has ended before its time, for a reason that would
@@ -100,8 +100,8 @@ func halted(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	todo := "fix that"
-	if errors.Is(err, bob.ErrUnavailable) {
-		todo = "check BOB_API_KEY, the credit for Bob and the network"
+	if errors.Is(err, runtime.ErrUnavailable) {
+		todo = "check BOB_API_KEY, the credit for the gateway and the network"
 	}
 	return fmt.Errorf("%w: %w\n%s, then use `factory run` again", ErrHalted, err, todo)
 }
@@ -259,7 +259,7 @@ func (e *Engine) toSpecReady(h *job.Handle) error {
 
 // announce tells the owner where a job is now.
 func (e *Engine) announce(j job.Job) {
-	e.say("job %d (%s): %s, round %d, cost %.2f", j.ID, job.Title(j.Feature), j.Stage, j.Round, j.Cost)
+	e.say("job %d (%s): %s, round %d, cost %d", j.ID, job.Title(j.Feature), j.Stage, j.Round, j.Cost)
 }
 
 // breaker halts the run if too many jobs in a row got stuck because Bob

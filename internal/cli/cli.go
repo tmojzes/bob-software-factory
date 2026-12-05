@@ -15,12 +15,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/forge"
+	"github.com/tmojzes/bob-software-factory/internal/gateway"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 // The exit codes.
@@ -58,10 +59,12 @@ type command struct {
 	stopped string
 	// local means that it takes --local and --language.
 	local bool
+	// takesModel means that it takes --model.
+	takesModel bool
 }
 
 var commands = []command{
-	{name: "init", args: "[--local] [--language L]", help: "write a starter .factory.yml (or with --local one outside the repo); L is go or javascript", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true},
+	{name: "init", args: "[--local] [--language L] [--model ID]", help: "write a starter .factory.yml (or with --local one outside the repo); L is go or javascript; ID is the model of every agent role", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true, takesModel: true},
 	{name: "skill", help: "install the Bob skill that drives the factory", run: (*app).skill, stopped: "stopped: no SKILL.md was written"},
 	{name: "add", args: `"<feature>"`, help: "queue a feature", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added"},
 	{name: "spec", help: "write specs for every queued job", run: (*app).spec},
@@ -96,9 +99,10 @@ func usage() string {
 // app is one run of the program.
 type app struct {
 	stdout, stderr *cleaner
-	// local is --local, and language --language.
+	// local is --local, language --language, and model --model.
 	local    bool
 	language string
+	model    string
 	// stopped is what to say if the command was cancelled, if it knows better
 	// than its entry in commands.
 	stopped string
@@ -141,6 +145,9 @@ func (c command) parse(args []string, a *app) ([]string, error) {
 		flags.BoolVar(&a.local, "local", false, "")
 		flags.StringVar(&a.language, "language", "", "")
 	}
+	if c.takesModel {
+		flags.StringVar(&a.model, "model", "", "")
+	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil, err
 	} else if err != nil {
@@ -180,7 +187,7 @@ func (a *app) exit(ctx context.Context, c command, err error) int {
 		}
 		a.complain(errors.New(said))
 	case errors.Is(err, errNoKey):
-		a.complain(fmt.Errorf("%s is not set: it is the key for Bob. Set it in the environment, then use `factory %s` again", proc.KeyVariable, c.name))
+		a.complain(fmt.Errorf("%s is not set: it is the key for the gateway. Set it in the environment, then use `factory %s` again", proc.KeyVariable, c.name))
 		return exitHalted
 	case errors.Is(err, engine.ErrHalted):
 		a.complain(halted(err))
@@ -226,7 +233,7 @@ func (a *app) open(ctx context.Context, out io.Writer) (*engine.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &engine.Engine{Store: store, Owner: owner, Bob: bob.Runner{}, Forge: forge.GH{}, LocalConfig: local, Out: out}, nil
+	return &engine.Engine{Store: store, Owner: owner, Forge: forge.GH{}, LocalConfig: local, Out: out}, nil
 }
 
 // here is the checkout that the program was started in.
@@ -264,7 +271,28 @@ func localConfigDir(repoID string) (string, error) {
 	return filepath.Join(home, ".config", "factory", repoID), nil
 }
 
-// checkKey is for the commands that start Bob. It comes before all else.
+// useGateway builds the runner that the engine's steps use, from the gateway
+// in the config that the jobs use now and the key in the environment. The key
+// is read here, held in the runner, and never printed or given to a child.
+func (a *app) useGateway(ctx context.Context, e *engine.Engine) error {
+	cfg, err := e.Config(ctx)
+	if err != nil {
+		return err
+	}
+	p, ok := gateway.ProfileByName(cfg.Gateway.Profile)
+	if !ok {
+		return fmt.Errorf("gateway.profile: %q is not one the factory knows", cfg.Gateway.Profile)
+	}
+	p.Base = cfg.Gateway.Base
+	if cfg.Gateway.UserAgent != "" {
+		p.UserAgent = cfg.Gateway.UserAgent
+	}
+	e.Runner = runtime.NewRunner(p, os.Getenv(proc.KeyVariable))
+	return nil
+}
+
+// checkKey is for the commands that start the agents. It comes before all
+// else.
 func checkKey() error {
 	if strings.TrimSpace(os.Getenv(proc.KeyVariable)) == "" {
 		return errNoKey
@@ -306,6 +334,9 @@ func (a *app) spec(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.useGateway(ctx, e); err != nil {
+		return err
+	}
 	err = e.WriteSpecs(ctx)
 	if err == nil && !a.stdout.used {
 		a.stdout.printf("nothing to do: no job waits for its spec, see `factory status`\n")
@@ -314,8 +345,8 @@ func (a *app) spec(ctx context.Context, _ []string) error {
 		return nil
 	}
 	todo := "fix that"
-	if errors.Is(err, bob.ErrUnavailable) {
-		todo = "check " + proc.KeyVariable + ", the credit for Bob and the network"
+	if errors.Is(err, runtime.ErrUnavailable) {
+		todo = "check " + proc.KeyVariable + ", the credit for the gateway and the network"
 	}
 	return fmt.Errorf("%s; %s, then use `factory spec` again", clip(oneLine(err.Error()), maxCause), todo)
 }
@@ -436,6 +467,9 @@ func (a *app) run(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.useGateway(ctx, e); err != nil {
+		return err
+	}
 	if err := e.Run(ctx); err != nil {
 		return err
 	}
@@ -484,7 +518,7 @@ func table(rows []engine.Row) string {
 		if r.Round > 0 {
 			round = strconv.Itoa(r.Round)
 		}
-		cells = append(cells, []string{strconv.Itoa(r.ID), plainLine(r.Feature), r.Stage, round, fmt.Sprintf("%.2f", r.Cost), r.NeedsYou})
+		cells = append(cells, []string{strconv.Itoa(r.ID), plainLine(r.Feature), r.Stage, round, strconv.FormatInt(r.Cost, 10), r.NeedsYou})
 	}
 	var b strings.Builder
 	for _, row := range cells {

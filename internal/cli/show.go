@@ -40,7 +40,7 @@ func (a *app) show(ctx context.Context, args []string) error {
 				return fmt.Errorf("job %d: %w", id, err)
 			}
 		}
-		a.stdout.printf("job %d (%s): %s, round %d, cost %.2f\n", id, job.Title(j.Feature), j.Stage, j.Round, j.Cost)
+		a.stdout.printf("job %d (%s): %s, round %d, cost %d tokens\n", id, job.Title(j.Feature), j.Stage, j.Round, j.Cost)
 		if j.PRURL != "" {
 			a.stdout.printf("PR: %s\n", j.PRURL)
 		}

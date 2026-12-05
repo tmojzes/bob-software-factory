@@ -40,26 +40,25 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/forge"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 	"github.com/tmojzes/bob-software-factory/internal/review"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
-// Bob runs Bob Shell.
-type Bob interface {
-	Run(context.Context, bob.Request) (bob.Result, error)
+// Runner runs one agent step against the gateway.
+type Runner interface {
+	Run(context.Context, runtime.Request) (runtime.Result, error)
 }
 
 // Forge is where pull requests are.
@@ -73,10 +72,10 @@ type Forge interface {
 
 // Engine works on the jobs of one repo.
 type Engine struct {
-	Store *job.Store
-	Owner gitx.Owner
-	Bob   Bob
-	Forge Forge
+	Store  *job.Store
+	Owner  gitx.Owner
+	Runner Runner
+	Forge  Forge
 	// LocalConfig is the owner's directory of config for the repo, or "".
 	// Its factory.yml, if there is one, is the config instead of the repo's.
 	LocalConfig string
@@ -106,12 +105,12 @@ const defaultBase = "main"
 
 var (
 	// errBudget means the job has spent all it may.
-	errBudget = errors.New("the job's cost budget is used up")
-	// errNoSpec means Bob's final message is not a spec.
+	errBudget = errors.New("the job's token budget is used up")
+	// errNoSpec means the reply is not a spec.
 	errNoSpec = errors.New("the reply is not a valid spec")
-	// errBobTimeout means that Bob ran longer than a step may. A timeout of
+	// errBobTimeout means that a step ran longer than it may. A timeout of
 	// anything else is not the job's fault, or says itself that it is.
-	errBobTimeout = errors.New("bob was stopped")
+	errBobTimeout = errors.New("the step was stopped")
 )
 
 func (e *Engine) path(id int, name string) string {
@@ -136,6 +135,11 @@ func (e *Engine) acquire(id int) (*job.Handle, error) {
 		return nil, fmt.Errorf("job %d: %w", id, err)
 	}
 	return h, nil
+}
+
+// Config is the config that the jobs use now, read as a step reads it.
+func (e *Engine) Config(ctx context.Context) (config.Config, error) {
+	return e.loadConfig(ctx)
 }
 
 // loadConfig fetches the base branch and reads the config on it. The owner's
@@ -366,28 +370,28 @@ func (e *Engine) configChanged(ctx context.Context, j job.Job) (bool, error) {
 // errConfigChanged is why a job whose config has changed goes back to its checks.
 var errConfigChanged = errors.New("the config has changed since the checks")
 
-// runBob runs Bob within the limits and adds what it cost to the job, also
-// when Bob failed. A job with nothing left to spend is errBudget, and Bob is
-// not called.
+// runStep runs one agent step within the limits and adds what it used to the
+// job, also when it failed. A job with nothing left to spend is errBudget, and
+// the step is not run.
 //
 // It changes the job, so it is not for concurrent use on one handle. To run n
-// calls at once, get all n requests from withinLimits with a share of n
-// first, so that they divide the same snapshot of the budget. Then run Bob on
-// them concurrently, with callBob, and call addCost from the one goroutine that owns the
-// handle as the results arrive.
-func (e *Engine) runBob(ctx context.Context, h *job.Handle, r bob.Request, cfg config.Config, share int) (bob.Result, error) {
+// steps at once, get all n requests from withinLimits with a share of n
+// first, so that they divide the same snapshot of the budget. Then run them
+// concurrently, with callStep, and call addCost from the one goroutine that
+// owns the handle as the results arrive.
+func (e *Engine) runStep(ctx context.Context, h *job.Handle, r runtime.Request, cfg config.Config, share int) (runtime.Result, error) {
 	r, err := withinLimits(h.Job, r, cfg.Limits, share)
 	if err != nil {
-		return bob.Result{}, err
+		return runtime.Result{}, err
 	}
-	res, err := e.callBob(ctx, r)
-	return res, withSaveError(err, addCost(h, res.Cost))
+	res, err := e.callStep(ctx, r)
+	return res, withSaveError(err, addCost(h, res.Usage.Total()))
 }
 
-// callBob runs Bob, and makes it plain in the error if it was Bob that took
-// too long.
-func (e *Engine) callBob(ctx context.Context, r bob.Request) (bob.Result, error) {
-	res, err := e.Bob.Run(ctx, r)
+// callStep runs one step, and makes it plain in the error if it took too
+// long.
+func (e *Engine) callStep(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+	res, err := e.Runner.Run(ctx, r)
 	if ctx.Err() == nil && errors.Is(err, proc.ErrTimeout) {
 		err = fmt.Errorf("%w: %w", errBobTimeout, err)
 	}
@@ -395,32 +399,28 @@ func (e *Engine) callBob(ctx context.Context, r bob.Request) (bob.Result, error)
 }
 
 // withinLimits returns r with the limits of one step, or errBudget. share is
-// how many calls may run at once; each gets an equal part of what is left of
-// the job's budget.
-func withinLimits(j job.Job, r bob.Request, limits config.Limits, share int) (bob.Request, error) {
+// how many steps may run at once; each gets an equal part of what is left of
+// the job's token budget.
+func withinLimits(j job.Job, r runtime.Request, limits config.Limits, share int) (runtime.Request, error) {
 	r.Timeout = limits.StepTimeout
 	r.MaxTurns = limits.StepTurns
-	r.MaxCost = limits.StepCost
-	if !bob.CurrentFacts().CostReadable {
-		return r, nil
-	}
+	r.MaxTokens = limits.StepTokens
 	budget := j.CostBudget
 	if budget == 0 && (j.Stage == job.Queued || j.Stage == job.Specing) {
 		// Approval sets the budget.
-		budget = limits.JobCost
+		budget = limits.JobTokens
 	}
-	// Bob takes six decimals, and reads zero as no limit.
-	part := math.Round((budget-j.Cost)/float64(share)*1e6) / 1e6
+	part := (budget - j.Cost) / int64(share)
 	if part <= 0 {
-		return bob.Request{}, fmt.Errorf("%w: %.2f of %.2f", errBudget, j.Cost, budget)
+		return runtime.Request{}, fmt.Errorf("%w: %d of %d tokens", errBudget, j.Cost, budget)
 	}
-	r.MaxCost = min(r.MaxCost, part)
+	r.MaxTokens = min(r.MaxTokens, part)
 	return r, nil
 }
 
-// addCost records what a call of Bob cost.
-func addCost(h *job.Handle, cost float64) error {
-	h.Job.Cost += cost
+// addCost records what one step used.
+func addCost(h *job.Handle, used int64) error {
+	h.Job.Cost += used
 	return h.Save()
 }
 
@@ -430,10 +430,10 @@ func addCost(h *job.Handle, cost float64) error {
 // the error of one attempt with that of another: one own fault among them
 // would hide the rest.
 func isOwnFault(err error) bool {
-	if errors.Is(err, bob.ErrUnavailable) {
+	if errors.Is(err, runtime.ErrUnavailable) {
 		return false
 	}
-	for _, own := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, bob.ErrFailed, errBobTimeout, errBudget, errNoSpec, errBadVerdict, gitx.ErrClone} {
+	for _, own := range []error{runtime.ErrCostLimit, runtime.ErrTurnLimit, runtime.ErrFailed, errBobTimeout, errBudget, errNoSpec, errBadVerdict, gitx.ErrClone} {
 		if errors.Is(err, own) {
 			return true
 		}
@@ -461,15 +461,15 @@ func (e *Engine) stickFor(h *job.Handle, reason string, next job.Stage, bobFaile
 	return nil
 }
 
-// bobFailed tells whether a step failed only because Bob did, which may have
-// nothing to do with the job. If Bob worked in between, that is not so.
+// bobFailed tells whether a step failed only because the agent did, which may
+// have nothing to do with the job. If it worked in between, that is not so.
 func bobFailed(err error) bool {
-	for _, worked := range []error{bob.ErrCostLimit, bob.ErrTurnLimit, errBobTimeout, errBadVerdict} {
+	for _, worked := range []error{runtime.ErrCostLimit, runtime.ErrTurnLimit, errBobTimeout, errBadVerdict} {
 		if errors.Is(err, worked) {
 			return false
 		}
 	}
-	return errors.Is(err, bob.ErrFailed)
+	return errors.Is(err, runtime.ErrFailed)
 }
 
 func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {

@@ -73,7 +73,7 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 
 // renew lets a job that the owner sends on use up its limits anew.
 func renew(j *job.Job, limits config.Limits) {
-	j.RoundsLeft, j.CostBudget, j.BaseReturns = limits.Rounds, j.Cost+limits.JobCost, 0
+	j.RoundsLeft, j.CostBudget, j.BaseReturns = limits.Rounds, j.Cost+limits.JobTokens, 0
 }
 
 // Reject sends a spec back to be written again, with the reason why.
@@ -91,7 +91,7 @@ func (e *Engine) Reject(ctx context.Context, id int, why string) error {
 		return fmt.Errorf("job %d is in stage %s, which has no spec to reject", id, h.Job.Stage)
 	}
 	// The spec step replaces the clone, and with it what has been built.
-	if h.Job.Round > 0 || h.Job.Head != "" || h.Job.BuilderTask != "" || h.Job.PRURL != "" {
+	if h.Job.Round > 0 || h.Job.Head != "" || h.Job.PRURL != "" {
 		return fmt.Errorf("job %d has been built already: edit %s and use `factory approve %d`, or use `factory drop %d`",
 			id, e.path(id, specFile), id, id)
 	}

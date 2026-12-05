@@ -10,11 +10,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
@@ -37,20 +37,20 @@ const (
 // specCurrent before each step, so it was edited just now.
 var errSpecChanged = errors.New("the spec has changed since it was approved")
 
-// buildStep has Bob implement the spec, or fix what the last round found, and
-// moves the job on to its checks. It may be repeated at any point: what an
-// interrupted attempt committed is still on the branch, and the findings and
-// notes are kept until Bob has finished.
+// buildStep has the builder implement the spec, or fix what the last round
+// found, and moves the job on to its checks. It may be repeated at any point:
+// what an interrupted attempt committed is still on the branch, and the
+// findings and notes are kept until the builder has finished.
 func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	clone, err := e.openClone(h.Job.ID)
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
-	specMD, _, err := e.approvedSpec(h.Job)
+	specMD, approved, err := e.approvedSpec(h.Job)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
-	findings, begun, err := e.startRound(h)
+	findings, resumed, err := e.startRound(h)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -58,20 +58,19 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 
 	var failed error
 	for {
-		resume := h.Job.BuilderTask
-		if failed != nil || !bob.CurrentFacts().ResumeWorks {
-			resume = "" // also when it may be the resuming that failed
-		}
-		text, err := builderPrompt(h.Job, cfg, clone, specMD, findings, begun || failed != nil, resume != "")
+		// A failed attempt may be what the resume failed at, so a retry starts
+		// the conversation afresh.
+		resume := resumed && failed == nil
+		text, err := builderPrompt(h.Job, cfg, clone, specMD, findings, resumed || failed != nil, resume)
 		if err != nil {
 			return e.giveUp(ctx, h, err)
 		}
-		res, err := e.callBuilder(ctx, h, cfg, clone, text, resume)
+		res, err := e.callBuilder(ctx, h, cfg, clone, text, approved, resume)
 		if err == nil {
 			return e.built(h, res.Final)
 		}
 		err = afterFailure(err, failed)
-		if failed != nil || ctx.Err() != nil || !errors.Is(err, bob.ErrFailed) {
+		if failed != nil || ctx.Err() != nil || !errors.Is(err, runtime.ErrFailed) {
 			return e.giveUp(ctx, h, err)
 		}
 		failed = err
@@ -109,9 +108,9 @@ func (e *Engine) approvedSpec(j job.Job) (string, spec.Spec, error) {
 }
 
 // startRound saves which round is being built and returns the findings of
-// the one before it, and whether the builder may have worked on the job before.
-// What an interrupted build left of this round is removed.
-func (e *Engine) startRound(h *job.Handle) (findings string, begun bool, err error) {
+// the one before it, and whether an interrupted attempt left a transcript of
+// this round to resume. What else an interrupted build left is removed.
+func (e *Engine) startRound(h *job.Handle) (findings string, resumed bool, err error) {
 	j := &h.Job
 	if j.Round == 0 {
 		j.Round = 1
@@ -124,25 +123,33 @@ func (e *Engine) startRound(h *job.Handle) (findings string, begun bool, err err
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", false, err
 	}
-	// Every run of the builder starts by making its log. What that tells is
-	// saved before the log is removed.
+	// Every run of the builder starts by making its transcript. What that
+	// tells is saved before the transcript is removed.
 	_, err = os.Lstat(filepath.Join(dir, buildLog))
-	begun = err == nil || j.Round > 1 || j.BuilderBegun
+	resumed = err == nil
+	begun := resumed || j.Round > 1 || j.BuilderBegun
 	j.Stage, j.BuilderBegun = job.Building, begun
 	forgetResults(j)
 	if err := h.Save(); err != nil {
 		return "", false, err
 	}
-	for _, name := range []string{buildLog, buildLog + ".stderr", buildMessage} {
+	for _, name := range []string{buildLog + ".stderr", buildMessage} {
 		if err := removeFile(filepath.Join(dir, name)); err != nil {
+			return "", false, err
+		}
+	}
+	if !resumed {
+		// A run that does not resume discards it too, but it must not look
+		// like an interrupted attempt if the run never starts.
+		if err := removeFile(filepath.Join(dir, buildLog)); err != nil {
 			return "", false, err
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(e.Store.RoundDir(j.ID, j.Round-1), findingsFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", begun, nil
+		return "", resumed, nil
 	}
-	return string(data), begun, err
+	return string(data), resumed, err
 }
 
 // roundOver tells whether the job's round got beyond its build. A job that
@@ -178,38 +185,35 @@ func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, specMD, find
 	return prompt.Rebuild(specMD, findings, notes, resumed, cfg.Protected), nil
 }
 
-// callBuilder runs Bob in the clone, in a new task if resume is empty, and
-// records the task, its cost and its final message, also if it failed. After
-// a run that ended without a result, what the task has spent is not known, so
-// it is not resumed again: the next run starts a new one.
-func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, text, resume string) (bob.Result, error) {
+// callBuilder runs the builder in the clone, resuming the transcript of an
+// interrupted attempt if resume is set, and records its final message.
+func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, text string, approved spec.Spec, resume bool) (runtime.Result, error) {
 	j := &h.Job
-	prior := 0.0
-	if resume != "" {
-		prior = j.BuilderCost
-	}
-	j.BuilderTask, j.BuilderCost = "", 0
-	if err := h.Save(); err != nil {
-		return bob.Result{}, err
-	}
 	dir := e.Store.RoundDir(j.ID, j.Round)
-	res, err := e.runBob(ctx, h, bob.Request{
-		Dir:       clone.Dir,
-		Prompt:    text,
-		Resume:    resume,
-		PriorCost: prior,
-		LogPath:   filepath.Join(dir, buildLog),
-		PIDFile:   e.path(j.ID, "build"+pidSuffix),
+	res, err := e.runStep(ctx, h, runtime.Request{
+		Agent:            runtime.Builder,
+		Model:            cfg.Models.Builder,
+		Dir:              clone.Dir,
+		Prompt:           text,
+		Protected:        cfg.Protected,
+		AllowedProtected: namedPaths(approved),
+		TranscriptPath:   filepath.Join(dir, buildLog),
+		Resume:           resume,
 	}, cfg, 1)
-	if res.TaskID != "" {
-		j.BuilderTask = res.TaskID
-		j.BuilderCost = prior + res.Cost
-		err = withSaveError(err, h.Save())
-	}
-	if res.TaskID != "" || err == nil {
+	if err == nil {
 		err = withSaveError(err, writeAtomic(filepath.Join(dir, buildMessage), res.Final))
 	}
 	return res, err
+}
+
+// namedPaths are the protected paths that the approved spec says the job may
+// change, as checkstep reads them.
+func namedPaths(s spec.Spec) []string {
+	paths := make([]string, len(s.Protected))
+	for i, p := range s.Protected {
+		paths[i] = p.Path
+	}
+	return paths
 }
 
 // built ends a build that succeeded with the final message.

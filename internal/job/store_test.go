@@ -257,7 +257,7 @@ func TestSavePersistsAndAcquireRereads(t *testing.T) {
 	}
 	h.Job.Stage = Stuck
 	h.Job.Next = Building
-	h.Job.Cost = 1.5
+	h.Job.Cost = 1500
 	h.Job.Notes = append(h.Job.Notes, "hello")
 	if err := h.Save(); err != nil {
 		t.Fatal(err)
@@ -269,7 +269,7 @@ func TestSavePersistsAndAcquireRereads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h2.Release()
-	if h2.Job.Stage != Stuck || h2.Job.Next != Building || h2.Job.Cost != 1.5 || len(h2.Job.Notes) != 1 {
+	if h2.Job.Stage != Stuck || h2.Job.Next != Building || h2.Job.Cost != 1500 || len(h2.Job.Notes) != 1 {
 		t.Errorf("reloaded job = %+v", h2.Job)
 	}
 	got, err := s.Get(j.ID)
@@ -481,11 +481,11 @@ func TestSaveIsAtomic(t *testing.T) {
 	}
 	defer h.Release()
 	for i := 0; i < 50; i++ {
-		h.Job.Cost = float64(i)
+		h.Job.Cost = int64(i)
 		if err := h.Save(); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := s.Get(j.ID); err != nil || got.Cost != float64(i) {
+		if got, err := s.Get(j.ID); err != nil || got.Cost != int64(i) {
 			t.Fatalf("after Save %d: %+v, %v", i, got, err)
 		}
 	}

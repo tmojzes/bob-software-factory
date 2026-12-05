@@ -12,13 +12,13 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/review"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
@@ -52,7 +52,7 @@ type reviewing struct {
 
 // retriable tells whether the reviewer, having failed, may be asked again.
 func (r *reviewing) retriable() bool {
-	return errors.Is(r.err, errBadVerdict) || errors.Is(r.err, bob.ErrFailed)
+	return errors.Is(r.err, errBadVerdict) || errors.Is(r.err, runtime.ErrFailed)
 }
 
 // problem is what was wrong with the reviewer's last verdict.
@@ -64,7 +64,7 @@ func (r *reviewing) problem() string {
 }
 
 // answered takes in how Bob ended.
-func (r *reviewing) answered(res bob.Result, err error) {
+func (r *reviewing) answered(res runtime.Result, err error) {
 	if err == nil {
 		if _, err = review.ParseVerdict(res.Final); err != nil {
 			err = fmt.Errorf("%w: %w", errBadVerdict, err)
@@ -206,7 +206,7 @@ func notTheirs(reviewers []*reviewing) error {
 		if r.err == nil || isOwnFault(r.err) {
 			continue
 		}
-		if errors.Is(r.err, bob.ErrUnavailable) {
+		if errors.Is(r.err, runtime.ErrUnavailable) {
 			return fmt.Errorf("reviewer %s: %w", r.Name, r.err)
 		}
 		if found == nil {
@@ -367,17 +367,17 @@ func names(reviewers []*reviewing) string {
 // cost and said. One that fails does not stop the others, unless that is
 // because Bob is unavailable.
 func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, asked []*reviewing, prompts []string) error {
-	common, err := withinLimits(h.Job, bob.Request{Dir: repo.Dir, ReadOnly: true}, cfg.Limits, len(asked))
+	common, err := withinLimits(h.Job, runtime.Request{Dir: repo.Dir, ReadOnly: true}, cfg.Limits, len(asked))
 	if err != nil {
 		for _, r := range asked {
 			r.err = withFirst(err, r.err)
 		}
 		return nil
 	}
-	requests := make([]bob.Request, len(asked))
+	requests := make([]runtime.Request, len(asked))
 	for i, r := range asked {
 		if r.err == nil {
-			// Left by an interrupted attempt. A retry adds to the log.
+			// Left by an interrupted attempt; the step starts over.
 			for _, ext := range []string{".jsonl", ".jsonl.stderr", ".md"} {
 				if err := removeFile(e.reviewPath(h.Job, r.Name, ext)); err != nil {
 					return err
@@ -385,23 +385,24 @@ func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo
 			}
 		}
 		requests[i] = common
+		requests[i].Agent = runtime.Reviewer(r.Name)
+		requests[i].Model = cfg.Models.Reviewer
 		requests[i].Prompt = prompts[i]
-		requests[i].LogPath = e.reviewPath(h.Job, r.Name, ".jsonl")
-		requests[i].PIDFile = e.path(h.Job.ID, "review-"+r.Name+pidSuffix)
+		requests[i].TranscriptPath = e.reviewPath(h.Job, r.Name, ".jsonl")
 	}
 
 	type answer struct {
 		r   *reviewing
-		res bob.Result
+		res runtime.Result
 		err error
 	}
 	answers := make(chan answer, len(asked))
 	group, groupCtx := errgroup.WithContext(ctx)
 	for i, r := range asked {
 		group.Go(func() error {
-			res, err := e.callBob(groupCtx, requests[i])
+			res, err := e.callStep(groupCtx, requests[i])
 			answers <- answer{r, res, err}
-			if errors.Is(err, bob.ErrUnavailable) {
+			if errors.Is(err, runtime.ErrUnavailable) {
 				return err // which ends the others
 			}
 			return nil
@@ -410,8 +411,8 @@ func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo
 	var unsaved error
 	for range asked {
 		a := <-answers
-		unsaved = errors.Join(unsaved, addCost(h, a.res.Cost))
-		if a.res.TaskID != "" || a.err == nil {
+		unsaved = errors.Join(unsaved, addCost(h, a.res.Usage.Total()))
+		if a.err == nil || a.res.Final != "" {
 			unsaved = errors.Join(unsaved, writeAtomic(e.reviewPath(h.Job, a.r.Name, ".md"), a.res.Final))
 		}
 		a.r.answered(a.res, a.err)

@@ -198,7 +198,7 @@ type Row struct {
 	ID             int
 	Feature, Stage string
 	Round          int
-	Cost           float64
+	Cost           int64
 	// NeedsYou is what the owner has to do for it, or "".
 	NeedsYou string
 }

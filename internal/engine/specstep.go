@@ -7,11 +7,11 @@ import (
 	"io/fs"
 	"os"
 
-	"github.com/tmojzes/bob-software-factory/internal/bob"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
@@ -111,14 +111,15 @@ func (e *Engine) draftSpec(ctx context.Context, h *job.Handle, cfg config.Config
 	var failed error
 	parseError := ""
 	for range specAttempts {
-		res, err := e.runBob(ctx, h, bob.Request{
-			Dir:      dir,
-			Prompt:   prompt.Spec(h.Job.Feature, spec.Template(), h.Job.RejectReason, parseError, cfg.Protected),
-			LogPath:  e.path(h.Job.ID, "spec-events.jsonl"),
-			PIDFile:  e.path(h.Job.ID, "spec"+pidSuffix),
-			ReadOnly: true,
+		res, err := e.runStep(ctx, h, runtime.Request{
+			Agent:          runtime.SpecWriter,
+			Model:          cfg.Models.SpecWriter,
+			Dir:            dir,
+			Prompt:         prompt.Spec(h.Job.Feature, spec.Template(), h.Job.RejectReason, parseError, cfg.Protected),
+			TranscriptPath: e.path(h.Job.ID, "spec-events.jsonl"),
+			ReadOnly:       true,
 		}, cfg, 1)
-		if errors.Is(err, bob.ErrFailed) {
+		if errors.Is(err, runtime.ErrFailed) {
 			failed = err
 			continue
 		}

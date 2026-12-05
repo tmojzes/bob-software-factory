@@ -37,13 +37,10 @@ type Job struct {
 	Next       Stage
 	Round      int
 	RoundsLeft int
-	Cost       float64
-	CostBudget float64
+	// Cost is the tokens the job has used, and CostBudget how many it may.
+	Cost       int64
+	CostBudget int64
 	SpecHash   string
-	// BuilderTask is the Bob task a later round resumes, and BuilderCost what
-	// it has cost so far, over all its runs.
-	BuilderTask string
-	BuilderCost float64
 	// BuilderBegun means the builder has been started before, so there may be
 	// work of the job already.
 	BuilderBegun bool
