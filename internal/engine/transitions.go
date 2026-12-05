@@ -96,7 +96,12 @@ func (e *Engine) Publish(ctx context.Context, id int) error {
 	}
 	j.Stage = job.Publishing
 	err = e.publishStep(ctx, h, cfg)
-	if err != nil && j.Stage == job.Publishing {
+	switch {
+	case errors.Is(err, errSpecChanged):
+		// The spec is not the approved one any more: it goes back to the
+		// owner, as it does in a run, so that `factory approve` is next.
+		return e.toSpecReady(h)
+	case err != nil && j.Stage == job.Publishing:
 		// The step changed nothing, so try again from where it was.
 		j.Stage = job.Ready
 		return errors.Join(err, h.Save())

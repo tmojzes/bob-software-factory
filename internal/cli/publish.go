@@ -5,8 +5,8 @@ import (
 	"slices"
 )
 
-// publish opens the PR of each job that is ready, oldest first, and goes on
-// with the others if one of them fails.
+// publish opens the PR of each job that is ready, in the order given, and goes
+// on with the others if one of them fails.
 func (a *app) publish(ctx context.Context, args []string) error {
 	var ids []int
 	for _, arg := range args {

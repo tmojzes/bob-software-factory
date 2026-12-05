@@ -55,3 +55,36 @@ func TestPublishCommand(t *testing.T) {
 		t.Errorf("job = %+v", j)
 	}
 }
+
+// TestPublishSpecEditedWhileReady: if the spec changes while the job waits,
+// publishing sends it back to be approved, as a run does, rather than giving
+// advice that cannot work.
+func TestPublishSpecEditedWhileReady(t *testing.T) {
+	f := newFixture(t)
+	f.upstream(map[string]string{".factory.yml": gatedConfig})
+	t.Setenv("BOB_API_KEY", testKey)
+	f.bobs()
+	f.forge("OPEN")
+
+	f.want(0, "add", "retry downloads")
+	f.want(0, "spec")
+	f.want(0, "approve", "1")
+	f.want(0, "run")
+	if j := f.job(1); j.Stage != job.Ready {
+		t.Fatalf("job = %+v", j)
+	}
+	writeFile(t, f.path(1, "spec.md"), specText("changed"))
+	r := f.want(0, "publish", "1")
+	contains(t, r.stdout, "factory approve 1")
+	if j := f.job(1); j.Stage != job.SpecReady || j.CheckedHead != "" || j.ReviewedHead != "" {
+		t.Errorf("job = %+v", j)
+	}
+	if got := created(t); len(got) != 0 {
+		t.Errorf("a PR was opened: %q", got)
+	}
+	contains(t, f.want(0, "status").stdout, "spec-ready", "approve spec")
+	f.want(0, "approve", "1")
+	if j := f.job(1); j.Stage != job.Approved {
+		t.Errorf("job = %+v", j)
+	}
+}
