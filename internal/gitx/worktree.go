@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -50,4 +53,73 @@ func (o Owner) Status(ctx context.Context) (string, error) {
 	r := o.repo()
 	r.env = []string{"GIT_OPTIONAL_LOCKS=0"}
 	return r.status(ctx, "normal")
+}
+
+// IsRemoteBranch tells whether origin has a branch of that name, as far as
+// the repo knows. Origin is not asked. A name that git would not take for a
+// branch is none, and so is HEAD, which says which branch is origin's default.
+func (o Owner) IsRemoteBranch(ctx context.Context, name string) (bool, error) {
+	if err := checkBranch(ctx, name); name == "HEAD" || errors.Is(err, errInvalidBranch) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	res, err := o.repo().run(ctx, "rev-parse", "--verify", "--quiet", remoteRef(name)+"^{commit}")
+	switch {
+	case err != nil:
+		return false, err
+	case res.ExitCode == 1:
+		return false, nil
+	case res.ExitCode != 0:
+		return false, o.repo().failure(res, "rev-parse")
+	}
+	return true, nil
+}
+
+// headRef is where Snapshot keeps the commit it writes out.
+const headRef = "refs/factory/head"
+
+// Snapshot writes the files of the commit at HEAD to dst/files, and returns
+// that directory. Their repository is dst/git, so there is no .git among
+// them. dst must not exist. Nothing is written to the owner's repository, and
+// neither the owner's template nor its hooks are used.
+func (o Owner) Snapshot(ctx context.Context, dst string) (string, error) {
+	dst, err := filepath.Abs(dst)
+	if err != nil {
+		return "", err
+	}
+	res, err := o.repo().run(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		return "", errors.New("HEAD has no commit yet: commit the repo's files first")
+	}
+	head := strings.TrimSpace(res.Stdout)
+	from, err := o.commonDir(ctx)
+	if err != nil {
+		return "", err
+	}
+	gitDir, files := filepath.Join(dst, "git"), filepath.Join(dst, "files")
+	for _, dir := range []string{dst, files} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return "", err
+		}
+	}
+	if _, err := (repo{dir: dst, isRoot: true}).output(ctx, "init", "--quiet", "--bare", "--template=", gitDir); err != nil {
+		return "", err
+	}
+	r := repo{dir: files, gitDir: gitDir,
+		// No hooks: the repository has none, and the owner's are not looked for.
+		hooks: filepath.Join(gitDir, "hooks"),
+		settings: slices.Concat(trusted, anyCommit,
+			[]string{"core.fsmonitor=false", "submodule.recurse=false"}),
+	}
+	if err := r.fetch(ctx, from, head, headRef); err != nil {
+		return "", err
+	}
+	if _, err := r.output(ctx, "checkout", "--quiet", "--detach", head, "--"); err != nil {
+		return "", err
+	}
+	return files, nil
 }

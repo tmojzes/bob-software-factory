@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,15 +244,85 @@ func TestInitBase(t *testing.T) {
 	if _, cfg := f.read(); cfg.Base != "feature" {
 		t.Errorf("base = %s", cfg.Base)
 	}
-	// The one the model names, if it names one.
-	if err := os.Remove(initFile); err != nil {
-		t.Fatal(err)
+}
+
+// The base the model names is used if origin has that branch, as far as the
+// repo knows, and otherwise is not, which init says.
+func TestInitProposedBase(t *testing.T) {
+	f := newRepo(t)
+	for _, name := range []string{"develop", "a..b", "-x"} {
+		f.finder(`{"base":` + strconv.Quote(name) + `,"gates":[{"command":"make test","source":"CONTRIBUTING.md"}]}`)
+		r := f.want(0, "init", "--profile", "litellm")
+		contains(t, r.stdout, "\nThe model proposed the base "+strconv.Quote(name)+", which is not used: origin has no branch of that name", "pushed to main")
+		if _, cfg := f.read(); cfg.Base != "main" {
+			t.Errorf("%s: base = %s", name, cfg.Base)
+		}
+		if err := os.Remove(initFile); err != nil {
+			t.Fatal(err)
+		}
 	}
+	git(t, f.owner, "update-ref", "refs/remotes/origin/develop", "HEAD")
 	f.finder(`{"base":"develop","gates":[{"command":"make test","source":"CONTRIBUTING.md"}]}`)
 	r := f.want(0, "init", "--profile", "litellm")
 	contains(t, r.stdout, "pushed to develop", "origin/develop")
+	if strings.Contains(r.stdout, "not used") {
+		t.Errorf("stdout:\n%s", r.stdout)
+	}
 	if _, cfg := f.read(); cfg.Base != "develop" {
 		t.Errorf("base = %s", cfg.Base)
+	}
+}
+
+// The model reads the files committed at HEAD, in a copy of them: not the
+// owner's working tree, nor its .git, nor files that are not committed. The
+// copy changes nothing of the owner's repo.
+func TestInitReadsTheCommittedFiles(t *testing.T) {
+	f := newRepo(t)
+	const marker = "SECRET-7f3a9c"
+	f.upstream(map[string]string{".gitignore": "ignored.log\n"})
+	writeFile(t, filepath.Join(f.owner, ".env"), "TOKEN="+marker+"\n")
+	writeFile(t, filepath.Join(f.owner, "ignored.log"), marker+"\n")
+	writeFile(t, filepath.Join(f.owner, "go.mod"), "module example.com/"+marker+"\n")
+	git(t, f.owner, "config", "remote.origin.pushurl", "https://user:"+marker+"@git.example.com/team/repo.git")
+	git(t, f.owner, "worktree", "add", "--quiet", "--detach", filepath.Join(filepath.Dir(f.owner), "other"))
+	reads := []fakegw.ToolCall{}
+	for i, path := range []string{".env", "ignored.log", ".git/config", ".git", "go.mod"} {
+		reads = append(reads, fakegw.ToolCall{ID: fmt.Sprintf("call_%d", i), Name: "read_file", Arguments: `{"path":"` + path + `"}`})
+	}
+	reads = append(reads,
+		fakegw.ToolCall{ID: "call_grep", Name: "grep", Arguments: `{"pattern":"` + marker + `","path":""}`},
+		fakegw.ToolCall{ID: "call_glob", Name: "glob", Arguments: `{"pattern":"**/*"}`})
+	f.gw.Script(fakegw.Rule{Match: "ROLE: gate-finder", Responses: []fakegw.Response{{ToolCalls: reads}, {Final: taskGates}}})
+	state := func() string {
+		return git(t, f.owner, "status", "--porcelain", "--ignored") + "\n" + git(t, f.owner, "worktree", "list", "--porcelain") +
+			"\n" + git(t, f.owner, "for-each-ref") + "\n" + git(t, f.owner, "config", "--list", "--local")
+	}
+	before := state()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	f.want(0, "init", "--profile", "litellm")
+	f.read()
+	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+		t.Errorf("left in the temporary directory: %v, %v", left, err)
+	}
+	calls := f.gw.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("%d calls", len(calls))
+	}
+	var results []string
+	for _, m := range calls[1].Messages {
+		if m.Role == "tool" {
+			results = append(results, m.Content)
+			if strings.Contains(m.Content, marker) {
+				t.Errorf("the model read %s: %s", marker, m.Content)
+			}
+		}
+	}
+	if len(results) != len(reads) || !strings.Contains(strings.Join(results, "\n"), "module example.com/repo") {
+		t.Errorf("the model did not read the committed go.mod: %q", results)
+	}
+	if after := state(); after != strings.Replace(before, "!! ignored.log", "?? .factory.yml\n!! ignored.log", 1) {
+		t.Errorf("the owner's repo changed:\n%s\nwas\n%s", after, before)
 	}
 }
 

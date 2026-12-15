@@ -68,11 +68,21 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	}
 	model := cmp.Or(a.model, defaultModel)
 	a.stdout.printf("%s reads the repo to propose its gates\n", model)
-	p, unread, err := proposeGates(ctx, runner, owner.Dir, model, defaults.Limits)
+	p, unread, err := proposeGates(ctx, runner, owner, model, defaults.Limits)
 	if err != nil {
 		return err
 	}
-	base = cmp.Or(p.Base, base)
+	if p.Base != "" {
+		known, err := owner.IsRemoteBranch(ctx, p.Base)
+		if err != nil {
+			return err
+		}
+		if known {
+			base = p.Base
+		} else {
+			a.stdout.printf("The model proposed the base %q, which is not used: origin has no branch of that name, as far as this repo knows.\n", p.Base)
+		}
+	}
 	text, err := starter(p, base, model, a.profile, header)
 	if err != nil {
 		return err
@@ -122,15 +132,25 @@ func initDefaults(profile string) (config.Config, error) {
 	return cfg, nil
 }
 
-// proposeGates runs the gate finder in dir, which reads the repo and runs
-// nothing, and asks once more if its reply could not be read. unread is why
-// the last reply could not be.
-func proposeGates(ctx context.Context, runner *runtime.Runner, dir, model string, limits config.Limits) (p proposal, unread, err error) {
-	logs, err := os.MkdirTemp("", "factory-init-")
+// proposeGates runs the gate finder, which reads the repo and runs nothing,
+// and asks once more if its reply could not be read. unread is why the last
+// reply could not be. The gate finder reads the files committed at HEAD, in a
+// copy of them: not the owner's working tree, its .git or files that are not
+// committed.
+func proposeGates(ctx context.Context, runner *runtime.Runner, owner gitx.Owner, model string, limits config.Limits) (p proposal, unread, err error) {
+	tmp, err := os.MkdirTemp("", "factory-init-")
 	if err != nil {
 		return proposal{}, nil, err
 	}
-	defer func() { _ = os.RemoveAll(logs) }()
+	defer func() { err = errors.Join(err, gitx.RemoveTree(tmp)) }()
+	dir, err := owner.Snapshot(ctx, filepath.Join(tmp, "repo"))
+	if err != nil {
+		return proposal{}, nil, err
+	}
+	logs := filepath.Join(tmp, "logs")
+	if err := os.Mkdir(logs, 0o700); err != nil {
+		return proposal{}, nil, err
+	}
 	parseError := ""
 	for i := range gateAttempts {
 		res, err := runner.Run(ctx, runtime.Request{

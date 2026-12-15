@@ -110,3 +110,55 @@ func TestStatusChangesNothing(t *testing.T) {
 		t.Errorf("Status = %q, %v", got, err)
 	}
 }
+
+// Snapshot writes the commit at HEAD of the worktree it is run in, without a
+// .git among the files, and with none of the owner's hooks or template.
+func TestSnapshot(t *testing.T) {
+	f := newFixture(t)
+	marker := filepath.Join(f.root, "hook-ran")
+	hooks, template := filepath.Join(f.root, "hooks"), filepath.Join(f.root, "owners-template")
+	writeScript(t, filepath.Join(hooks, "post-checkout"), "touch "+marker+"\n")
+	writeScript(t, filepath.Join(template, "hooks", "post-checkout"), "touch "+marker+"\n")
+	linked := filepath.Join(f.root, "linked")
+	git(t, f.owner.Dir, "worktree", "add", "--quiet", "-b", "other", linked)
+	commit(t, linked, "only-here.txt", "committed\n")
+	writeFile(t, filepath.Join(linked, "only-here.txt"), "changed\n")
+	writeFile(t, filepath.Join(linked, "untracked.txt"), "untracked\n")
+	git(t, f.root, "config", "--global", "core.hooksPath", hooks)
+	git(t, f.root, "config", "--global", "init.templateDir", template)
+	before := git(t, f.owner.Dir, "for-each-ref") + git(t, f.owner.Dir, "worktree", "list") + git(t, linked, "status", "--porcelain")
+
+	files, err := Owner{Dir: linked}.Snapshot(t.Context(), filepath.Join(f.root, "snap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(files, "only-here.txt")); got != "committed\n" {
+		t.Errorf("only-here.txt = %q", got)
+	}
+	for _, name := range []string{".git", "untracked.txt"} {
+		if _, err := os.Lstat(filepath.Join(files, name)); err == nil {
+			t.Errorf("the files have %s", name)
+		}
+	}
+	if _, err := os.Lstat(marker); err == nil {
+		t.Error("a hook ran")
+	}
+	if after := git(t, f.owner.Dir, "for-each-ref") + git(t, f.owner.Dir, "worktree", "list") + git(t, linked, "status", "--porcelain"); after != before {
+		t.Errorf("the owner's repo changed:\n%s\nwas\n%s", after, before)
+	}
+
+	git(t, linked, "checkout", "--quiet", "--orphan", "unborn")
+	if _, err := (Owner{Dir: linked}).Snapshot(t.Context(), filepath.Join(f.root, "snap2")); err == nil || !strings.Contains(err.Error(), "no commit") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestIsRemoteBranch(t *testing.T) {
+	f := newFixture(t)
+	git(t, f.owner.Dir, "update-ref", "refs/remotes/origin/team/next", "HEAD")
+	for name, want := range map[string]bool{"main": true, "team/next": true, "develop": false, "a..b": false, "-x": false, "HEAD": false} {
+		if got, err := f.owner.IsRemoteBranch(t.Context(), name); err != nil || got != want {
+			t.Errorf("IsRemoteBranch(%q) = %v, %v, want %v", name, got, err, want)
+		}
+	}
+}

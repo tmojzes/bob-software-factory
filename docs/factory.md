@@ -197,8 +197,9 @@ Quitting the `tui` stops the run it started and leaves every job where it is.
 It is in the top directory of your repo. `factory init` writes one. It needs
 `BOB_API_KEY`: a model, `premium-shell` or the one that `--model` names, reads
 your repo and proposes the gates. It looks at the task runner files, the
-manifests, the CI workflows and the docs. It can read files but not edit them or
-run commands. Each gate is written under a comment that says where it came from,
+manifests, the CI workflows and the docs. It reads the files committed at
+`HEAD`, in a copy of them: not your working tree, `.git`, or files that are
+uncommitted or ignored. It can read files but not edit them or run commands. Each gate is written under a comment that says where it came from,
 and the files that the gates depend on are written as `protected`, each with a
 comment that says why. `init` runs none of the gates: they are a proposal, so
 try each one before you rely on it. It never overwrites a `.factory.yml` and
@@ -220,8 +221,10 @@ commits nothing.
     # Taskfile.yml: the gates run its tasks
     protected: [Taskfile.yml]
 
-`base` is the branch that the docs or the CI name, or else `origin`'s default
-branch as git knows it, or the branch you have checked out. `--model` puts its model on `manager` and `worker`; the
+`base` is the branch that the docs or the CI name, if `origin` has it as far
+as your repo knows, or else `origin`'s default branch as git knows it, or the
+branch you have checked out. `init` says so when it does not use the branch the
+model named. `--model` puts its model on `manager` and `worker`; the
 reviewers use the manager's. With `--profile litellm`, `init` also writes
 `gateway: { profile: litellm }`, and the gateway's URL must be in
 `BOB_GATEWAY_URL`.

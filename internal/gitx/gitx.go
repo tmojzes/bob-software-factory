@@ -788,7 +788,7 @@ func checkBranch(ctx context.Context, name string) error {
 	if _, ok := validBranches.Load(name); ok {
 		return nil
 	}
-	invalid := fmt.Errorf("invalid branch name %q", name)
+	invalid := fmt.Errorf("%w %q", errInvalidBranch, name)
 	if strings.HasPrefix(name, "-") {
 		return invalid
 	}
@@ -802,6 +802,9 @@ func checkBranch(ctx context.Context, name string) error {
 	validBranches.Store(name, true)
 	return nil
 }
+
+// errInvalidBranch is a name that is not one of a branch.
+var errInvalidBranch = errors.New("invalid branch name")
 
 // validBranches are the names that git has accepted: there are few, and each
 // is used many times.
