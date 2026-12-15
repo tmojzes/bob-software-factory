@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func TestLoadBuiltins(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"spec":        "only confirm",
-		"concurrency": "goroutine",
+		"concurrency": "concurrent work",
 		"security":    "Secrets",
 	} {
 		for _, r := range got {
@@ -113,6 +114,25 @@ func TestLoadBuiltinsWithoutLanguage(t *testing.T) {
 	}
 	if _, err := Load(t.Context(), InDir(t.TempDir()), []string{"nope"}); err == nil || !strings.Contains(err.Error(), `no reviewer "nope"`) {
 		t.Errorf("err = %v, want one saying there is no reviewer nope", err)
+	}
+}
+
+// The built-in reviewers read any repo, so they name no language or tool.
+func TestBuiltinsNameNoStack(t *testing.T) {
+	got, err := Load(t.Context(), InDir(t.TempDir()), []string{"spec", "concurrency", "security"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := regexp.MustCompile(`(?i)\b(go|goroutines?|javascript|node|npm|eslint|vitest|jest|mocha|child_process|package\.json)\b`)
+	const last = "Answer VERDICT: PASS if you have no finding that merits CHANGES. Answer VERDICT: CHANGES otherwise."
+	for _, r := range got {
+		if m := words.FindString(r.Instructions); m != "" {
+			t.Errorf("%s instructions name %q", r.Name, m)
+		}
+		lines := strings.Split(strings.TrimSpace(r.Instructions), "\n")
+		if lines[len(lines)-1] != last {
+			t.Errorf("%s instructions end with %q, want the verdict line", r.Name, lines[len(lines)-1])
+		}
 	}
 }
 

@@ -155,6 +155,16 @@ func TestSpecWriterRules(t *testing.T) {
 	}
 }
 
+func TestSpecPromptNamesNoStack(t *testing.T) {
+	p := Spec("feature", "TEMPLATE", "", "", protected)
+	if strings.Contains(p, "go test") {
+		t.Error("spec-writer prompt names go test")
+	}
+	if !strings.Contains(p, "such as the test to add and the command that runs it") {
+		t.Error("spec-writer prompt lacks the neutral proof example")
+	}
+}
+
 func TestFilledTemplateParses(t *testing.T) {
 	tmpl := spec.Template()
 	if _, err := spec.Parse(tmpl); err == nil {
