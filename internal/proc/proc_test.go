@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -20,6 +21,43 @@ const limit = 20 * time.Second
 
 func shell(script string, args ...string) []string {
 	return append([]string{"sh", "-c", script, "sh"}, args...)
+}
+
+// The test binary runs as a helper process when a test starts it that way.
+// The helper places a process in its own session with exec.Cmd and
+// SysProcAttr, rather than relying on a shell's job control or a setsid
+// command, so the setup works wherever exec does.
+const (
+	helperVariable = "FACTORY_PROC_TEST_HELPER"
+	helperChild    = "FACTORY_PROC_TEST_CHILD"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv(helperVariable) == "" {
+		os.Exit(m.Run())
+	}
+	os.Exit(escapedOutput())
+}
+
+// escapedOutput starts a process in its own session, as a shell's job control
+// gives a background job, and leaves it holding the inherited stdout and
+// stderr before the helper exits.
+func escapedOutput() int {
+	cmd := exec.Command("sleep", "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	record := []byte(strconv.Itoa(cmd.Process.Pid) + "\n")
+	if err := os.WriteFile(os.Getenv(helperChild), record, 0o600); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	// This process is the group leader Run kills; the escaped process lives on.
+	_, _ = fmt.Fprintln(os.Stdout, "done")
+	return 0
 }
 
 func shortKillDelay(t *testing.T, d time.Duration) {
@@ -222,16 +260,23 @@ func TestRunKillsWhatTheCommandLeavesBehind(t *testing.T) {
 	wantGone(t, readPID(t, filepath.Join(dir, "child")))
 }
 
-// A process that moved to its own group is not killed with the group, but
+// A process that moved to its own session is not killed with the group, but
 // must not keep Run waiting for its output.
 func TestRunReturnsWhenEscapedProcessHoldsOutput(t *testing.T) {
 	shortKillDelay(t, 300*time.Millisecond)
 	dir := t.TempDir()
+	child := filepath.Join(dir, "child")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	start := time.Now()
-	// Job control gives the background job its own process group.
+	// The helper starts the process in its own session and exits while it
+	// still holds the output.
 	res, err := Run(t.Context(), Cmd{
 		Dir:     dir,
-		Args:    shell(`set -m; sleep 60 & echo $! >child; echo done`),
+		Args:    []string{exe},
+		Env:     []string{helperVariable + "=1", helperChild + "=" + child},
 		Timeout: limit,
 	})
 	if err != nil || res.Stdout != "done\n" {
@@ -240,7 +285,7 @@ func TestRunReturnsWhenEscapedProcessHoldsOutput(t *testing.T) {
 	if took := time.Since(start); took > limit/2 {
 		t.Errorf("took %v", took)
 	}
-	if !running(readPID(t, filepath.Join(dir, "child"))) {
+	if !running(readPID(t, child)) {
 		t.Error("the process did not escape, so this test proves nothing")
 	}
 }
