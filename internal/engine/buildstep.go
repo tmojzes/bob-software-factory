@@ -206,7 +206,7 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 		TranscriptPath:   filepath.Join(dir, buildLog),
 		Resume:           resume,
 		PIDFile:          e.path(j.ID, "build"+pidSuffix),
-	}), cfg, 1)
+	}), cfg)
 	if err == nil {
 		err = withSaveError(err, writeAtomic(filepath.Join(dir, buildMessage), res.Final))
 	}

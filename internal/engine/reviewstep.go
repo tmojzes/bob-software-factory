@@ -366,18 +366,11 @@ func names(reviewers []*reviewing) string {
 	return strings.Join(list, ", ")
 }
 
-// ask runs Bob for all these reviewers at once, each with an equal share of
-// what is left to spend. It waits for all of them, and records what each one
+// ask runs Bob for all these reviewers at once. It waits for all of them, and records what each one
 // cost and said. One that fails does not stop the others, unless that is
 // because Bob is unavailable.
 func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, asked []*reviewing, prompts []string) error {
-	common, err := withinLimits(h.Job, runtime.Request{Dir: repo.Dir, ReadOnly: true}, cfg.Limits, len(asked))
-	if err != nil {
-		for _, r := range asked {
-			r.err = withFirst(err, r.err)
-		}
-		return nil
-	}
+	common := withinLimits(runtime.Request{Dir: repo.Dir, ReadOnly: true}, cfg.Limits)
 	// The reviewers run at once, so they share the job's one channel: a note
 	// steered to the job reaches one of them at its next turn.
 	steer, done := e.steering(h.Job.ID)
@@ -434,14 +427,6 @@ func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo
 		return errors.Join(unsaved, notTheirs(asked))
 	}
 	return nil
-}
-
-// withFirst adds to err what went wrong before, as text.
-func withFirst(err, first error) error {
-	if first == nil {
-		return err
-	}
-	return fmt.Errorf("%w (after %v)", err, first)
 }
 
 // savedReview is a review and what it is of.

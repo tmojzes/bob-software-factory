@@ -162,8 +162,8 @@ func TestCommands(t *testing.T) {
 `)
 		// It reads, and the Bobcoins are zeroed: they are not tokens.
 		j := f.job(1)
-		if j.Cost != 0 || j.CostBudget != 0 {
-			t.Errorf("legacy job cost = %d/%d, want 0/0", j.Cost, j.CostBudget)
+		if j.Cost != 0 {
+			t.Errorf("legacy job cost = %d, want 0", j.Cost)
 		}
 		// It lists, so status does not fail on the old file.
 		contains(t, f.want(0, "status").stdout, "retry downloads")
@@ -175,7 +175,7 @@ func TestCommands(t *testing.T) {
 		// The next save is in the new format: integer tokens, and none of the
 		// bob-CLI fields.
 		data := readFile(t, f.path(1, "job.json"))
-		if strings.Contains(data, "BuilderCost") || strings.Contains(data, "BuilderTask") {
+		if strings.Contains(data, "BuilderCost") || strings.Contains(data, "BuilderTask") || strings.Contains(data, "CostBudget") {
 			t.Errorf("the job was not saved in the new format:\n%s", data)
 		}
 	})

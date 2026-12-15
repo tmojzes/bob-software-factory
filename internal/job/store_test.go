@@ -197,6 +197,28 @@ func TestListReportsCorruptJSON(t *testing.T) {
 	}
 }
 
+func TestOldJobWithBudgetReads(t *testing.T) {
+	j, err := decodeJob([]byte(`{"ID":1,"Stage":"approved","Cost":120,"CostBudget":2000000}`))
+	if err != nil || j.Cost != 120 {
+		t.Fatalf("decodeJob = %+v, %v; want cost 120", j, err)
+	}
+	dir := t.TempDir()
+	if err := writeJob(dir, j); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, jobFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "CostBudget") {
+		t.Errorf("job.json still has CostBudget:\n%s", data)
+	}
+	back, err := readJob(dir)
+	if err != nil || back.Cost != 120 {
+		t.Errorf("readJob = %+v, %v; want cost 120", back, err)
+	}
+}
+
 func TestGetNotFound(t *testing.T) {
 	s := newStore(t)
 	if _, err := s.Get(99); !errors.Is(err, ErrNotFound) {

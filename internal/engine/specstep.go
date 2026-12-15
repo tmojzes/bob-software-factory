@@ -118,7 +118,7 @@ func (e *Engine) draftSpec(ctx context.Context, h *job.Handle, cfg config.Config
 			Prompt:         prompt.Spec(h.Job.Feature, spec.Template(), h.Job.RejectReason, parseError, cfg.Protected),
 			TranscriptPath: e.path(h.Job.ID, "spec-events.jsonl"),
 			ReadOnly:       true,
-		}), cfg, 1)
+		}), cfg)
 		if errors.Is(err, runtime.ErrFailed) {
 			failed = err
 			continue

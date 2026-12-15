@@ -75,7 +75,7 @@ func (f *fixture) stuckJob(next job.Stage) job.Job {
 		j.Stage, j.Next, j.StuckReason, j.SpecHash = job.Stuck, next, "why", hashOf(specText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
 		j.BuiltHead = git(f.t, f.path(j.ID, "clone"), "rev-parse", "HEAD")
-		j.Cost, j.CostBudget, j.BaseReturns = tokens(19), tokens(20), 2
+		j.Cost, j.BaseReturns = tokens(19), 2
 	})
 	writeFile(f.t, f.path(j.ID, "stuck.md"), "stuck")
 	return f.job(j.ID)
@@ -88,7 +88,7 @@ func (f *fixture) openJob() job.Job {
 	f.change(j.ID, func(j *job.Job) {
 		j.Stage, j.PRURL, j.SpecHash = job.PROpen, prURL(j.ID), hashOf(specText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
-		j.Cost, j.CostBudget = tokens(19), tokens(20)
+		j.Cost = tokens(19)
 	})
 	return f.job(j.ID)
 }
@@ -131,8 +131,8 @@ func TestReworkOnlyQueues(t *testing.T) {
 		if j.Stage != job.Rework || j.Next != job.Building || j.StuckReason != "" {
 			t.Errorf("job = %+v", j)
 		}
-		if j.RoundsLeft != 3 || j.CostBudget != tokens(39) || j.Cost != tokens(19) || j.BaseReturns != 0 {
-			t.Errorf("rounds %d, budget %v, cost %v, returns %d", j.RoundsLeft, j.CostBudget, j.Cost, j.BaseReturns)
+		if j.RoundsLeft != 3 || j.Cost != tokens(19) || j.BaseReturns != 0 {
+			t.Errorf("rounds %d, cost %v, returns %d", j.RoundsLeft, j.Cost, j.BaseReturns)
 		}
 		if j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {
 			t.Errorf("earlier results still count: %+v", j)
@@ -156,7 +156,7 @@ func TestApproveRenews(t *testing.T) {
 	if err := f.engine.Approve(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	if j := f.job(1); j.RoundsLeft != 3 || j.CostBudget != tokens(39) || j.BaseReturns != 0 || !j.PROutdated {
+	if j := f.job(1); j.RoundsLeft != 3 || j.BaseReturns != 0 || !j.PROutdated {
 		t.Errorf("job = %+v", j)
 	}
 	f.specReady(specText("T"))
@@ -244,7 +244,7 @@ func TestReworkReentry(t *testing.T) {
 			}
 
 			j := f.mustRework(1, "")
-			if j.Stage != job.Rework || j.Next != c.want || j.RoundsLeft != 3 || j.CostBudget != j.Cost+tokens(20) {
+			if j.Stage != job.Rework || j.Next != c.want || j.RoundsLeft != 3 {
 				t.Errorf("job = %+v", j)
 			}
 			if c.want == job.Building {
@@ -282,13 +282,13 @@ func TestReworkOfASpec(t *testing.T) {
 		}
 		write()
 		contains(t, readFile(t, f.path(1, "stuck.md")), "`factory rework 1`, then `factory spec`", "`factory rework 1 \"<note>\"`, then `factory spec`")
-		f.change(1, func(j *job.Job) { j.Cost, j.CostBudget, j.RejectReason = tokens(25), tokens(20), "earlier" })
+		f.change(1, func(j *job.Job) { j.Cost, j.RejectReason = tokens(25), "earlier" })
 		j := f.mustRework(1, note)
 		want := "earlier"
 		if note != "" {
 			want = "earlier\n\n" + note
 		}
-		if j.Stage != job.Queued || j.Next != "" || j.StuckReason != "" || j.RejectReason != want || len(j.Notes) != 0 || j.CostBudget != tokens(45) {
+		if j.Stage != job.Queued || j.Next != "" || j.StuckReason != "" || j.RejectReason != want || len(j.Notes) != 0 {
 			t.Errorf("job = %+v", j)
 		}
 		if len(calls(t)) != 2 || exists(f.path(1, "stuck.md")) {

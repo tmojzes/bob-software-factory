@@ -292,7 +292,7 @@ func TestRunBadToolArgs(t *testing.T) {
 	}
 }
 
-func TestRunTurnAndTokenLimits(t *testing.T) {
+func TestRunTurnLimit(t *testing.T) {
 	t.Run("turn limit", func(t *testing.T) {
 		runner, s := newTestRunner(t)
 		s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{
@@ -303,7 +303,6 @@ func TestRunTurnAndTokenLimits(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "step.jsonl")
 		req := stepRequest(t, dir, path)
 		req.MaxTurns = 3
-		req.MaxTokens = 0
 
 		res, err := runner.Run(context.Background(), req)
 		if !errors.Is(err, ErrTurnLimit) {
@@ -319,37 +318,26 @@ func TestRunTurnAndTokenLimits(t *testing.T) {
 			t.Error("the transcript was not kept")
 		}
 	})
+}
 
-	t.Run("token limit", func(t *testing.T) {
-		runner, s := newTestRunner(t)
-		s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{
-			{
-				ToolCalls:        []fakegw.ToolCall{{ID: "call_1", Name: "bash", Arguments: `{"command":"true"}`}},
-				PromptTokens:     60,
-				CompletionTokens: 60,
-			},
-		}})
+func TestNoTokenLimit(t *testing.T) {
+	runner, s := newTestRunner(t)
+	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{
+		{
+			ToolCalls:    []fakegw.ToolCall{{ID: "call_1", Name: "bash", Arguments: `{"command":"true"}`}},
+			PromptTokens: 10_000_000,
+		},
+		{Final: "done"},
+	}})
 
-		dir := t.TempDir()
-		path := filepath.Join(t.TempDir(), "step.jsonl")
-		req := stepRequest(t, dir, path)
-		req.MaxTurns = 10
-		req.MaxTokens = 100
-
-		res, err := runner.Run(context.Background(), req)
-		if !errors.Is(err, ErrCostLimit) {
-			t.Fatalf("Run error = %v, want ErrCostLimit", err)
-		}
-		if res.Usage.Turns != 1 {
-			t.Errorf("Usage.Turns = %d, want 1", res.Usage.Turns)
-		}
-		if got := len(s.Calls()); got != 1 {
-			t.Errorf("%d calls, want 1", got)
-		}
-		if len(readTranscript(t, path).Messages()) == 0 {
-			t.Error("the transcript was not kept")
-		}
-	})
+	path := filepath.Join(t.TempDir(), "step.jsonl")
+	res, err := runner.Run(context.Background(), stepRequest(t, t.TempDir(), path))
+	if err != nil {
+		t.Fatalf("Run error = %v, want none", err)
+	}
+	if res.Usage.Turns != 2 || res.Usage.PromptTokens != 10_000_000 {
+		t.Errorf("usage = %+v, want 2 turns and 10000000 prompt tokens", res.Usage)
+	}
 }
 
 func TestRunResume(t *testing.T) {

@@ -436,7 +436,7 @@ func (e *Engine) digest(ctx context.Context, h *job.Handle, cfg config.Config, r
 		ReadOnly:       true,
 		Prompt:         prompt.Tester(check.Report(outcomes)),
 		TranscriptPath: filepath.Join(dir, testerLog),
-	}), cfg, 1)
+	}), cfg)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

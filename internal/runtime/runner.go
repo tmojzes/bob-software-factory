@@ -34,10 +34,9 @@ type Request struct {
 	// Protected are the paths writes are refused on, and AllowedProtected the
 	// spec's allowances.
 	Protected, AllowedProtected []string
-	// MaxTokens bounds the tokens billed and MaxTurns the model responses. A
-	// value of zero or less is no limit.
-	MaxTokens int64
-	MaxTurns  int
+	// MaxTurns bounds the model responses. A value of zero or less is no
+	// limit.
+	MaxTurns int
 	// Timeout is the step's wall clock. Zero is no limit.
 	Timeout time.Duration
 	// Steer carries owner notes, drained between turns into user messages.
@@ -212,9 +211,6 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 		}
 		if req.MaxTurns > 0 && usage.Turns >= req.MaxTurns {
 			return Result{Usage: usage}, ErrTurnLimit
-		}
-		if req.MaxTokens > 0 && usage.Total() >= req.MaxTokens {
-			return Result{Usage: usage}, ErrCostLimit
 		}
 
 		params, err := r.params(req.Model, messages, toolDefs)

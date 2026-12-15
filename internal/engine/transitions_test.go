@@ -37,8 +37,8 @@ func TestApproveUsesFileOnDisk(t *testing.T) {
 	if got.Stage != job.Approved || got.SpecHash != spec.Hash([]byte(edited)) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != 3 || got.CostBudget != tokens(21.5) || got.Cost != tokens(1.5) {
-		t.Errorf("rounds %d, budget %v, cost %v", got.RoundsLeft, got.CostBudget, got.Cost)
+	if got.RoundsLeft != 3 || got.Cost != tokens(1.5) {
+		t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
 	}
 }
 
@@ -98,7 +98,7 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 			f.change(j.ID, func(j *job.Job) {
 				j.Stage, j.SpecHash = stage, spec.Hash([]byte(specText("T")))
 				j.Head, j.CheckedHead, j.ReviewedHead = "head", "head", "head"
-				j.Cost, j.CostBudget = tokens(20), tokens(20)
+				j.Cost = tokens(20)
 				if stage == job.Stuck {
 					j.StuckReason, j.Next = "rounds exhausted", job.Building
 				}
@@ -135,8 +135,8 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 			if got.CheckedHead != "" || got.ReviewedHead != "" || got.StuckReason != "" || got.Next != "" {
 				t.Errorf("earlier results still count: %+v", got)
 			}
-			if got.RoundsLeft != 3 || got.CostBudget != tokens(40) {
-				t.Errorf("rounds %d, budget %v", got.RoundsLeft, got.CostBudget)
+			if got.RoundsLeft != 3 || got.Cost != tokens(20) {
+				t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
 			}
 			if exists(f.path(j.ID, "stuck.md")) {
 				t.Error("stuck.md is still there")
@@ -149,7 +149,7 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 func TestApproveEditedSpecOfApprovedJob(t *testing.T) {
 	f := newFixture(t)
 	j := f.approved()
-	f.change(j.ID, func(j *job.Job) { j.Cost, j.RoundsLeft, j.CostBudget = tokens(1.5), 1, tokens(2) })
+	f.change(j.ID, func(j *job.Job) { j.Cost, j.RoundsLeft = tokens(1.5), 1 })
 
 	err := f.engine.Approve(t.Context(), j.ID)
 	if err == nil {
@@ -174,8 +174,8 @@ func TestApproveEditedSpecOfApprovedJob(t *testing.T) {
 	if got.Stage != job.Approved || got.SpecHash != hashOf(changed) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != 3 || got.CostBudget != tokens(21.5) || got.Cost != tokens(1.5) {
-		t.Errorf("rounds %d, budget %v, cost %v", got.RoundsLeft, got.CostBudget, got.Cost)
+	if got.RoundsLeft != 3 || got.Cost != tokens(1.5) {
+		t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
 	}
 	contains(t, f.out.String(), "job 1: approved")
 }

@@ -29,7 +29,7 @@ func TestStepEventsReachTheBus(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Release()
-	h.Job.Stage, h.Job.CostBudget = job.Building, 1000
+	h.Job.Stage = job.Building
 	if err := h.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestStepEventsReachTheBus(t *testing.T) {
 
 	got := make(chan StepEvent, len(events))
 	e.SetBus(func(se StepEvent) { got <- se })
-	if _, err := e.runStep(context.Background(), h, runtime.Request{Agent: runtime.Builder}, config.Config{}, 1); err != nil {
+	if _, err := e.runStep(context.Background(), h, runtime.Request{Agent: runtime.Builder}, config.Config{}); err != nil {
 		t.Fatalf("runStep: %v", err)
 	}
 	if e.Stepping(j.ID) {

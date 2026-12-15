@@ -14,7 +14,7 @@ base: main
 checks: [task build, task test, task lint, task vuln]
 reviewers: [spec, concurrency, security, resource-safety]
 models: { builder: premium, reviewer: premium-shell }
-limits: { rounds: 2, step-timeout: 45m, step-tokens: 400000, step-turns: 200, job-tokens: 2000000 }
+limits: { rounds: 2, step-timeout: 45m, step-turns: 200 }
 protected: [.factory.yml, .factory/, Taskfile.yml, .golangci.yml]
 `
 	// modelsBlock is the required models of a config that is about another
@@ -34,7 +34,7 @@ func mustParse(t *testing.T, src string) Config {
 func TestParseExample(t *testing.T) {
 	cfg := mustParse(t, example)
 	l := cfg.Limits
-	if l.Rounds != 2 || l.StepTimeout != 45*time.Minute || l.StepTokens != 400000 || l.StepTurns != 200 || l.JobTokens != 2000000 {
+	if l.Rounds != 2 || l.StepTimeout != 45*time.Minute || l.StepTurns != 200 {
 		t.Errorf("limits = %+v", l)
 	}
 	if cfg.Base != "main" {
@@ -57,7 +57,7 @@ func TestParseDefaults(t *testing.T) {
 	if want := []string{"spec", "concurrency", "security"}; !reflect.DeepEqual(cfg.Reviewers, want) {
 		t.Errorf("reviewers = %q, want %q", cfg.Reviewers, want)
 	}
-	want := Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTokens: 400000, StepTurns: 200, JobTokens: 2000000}
+	want := Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	if cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
@@ -82,45 +82,11 @@ func TestRoundsZeroIsKept(t *testing.T) {
 	}
 }
 
-func TestUnlimitedTokens(t *testing.T) {
-	cfg := mustParse(t, "language: go\nchecks: [x]\n"+modelsBlock+"limits: {step-tokens: unlimited, job-tokens: unlimited}\n")
-	if cfg.Limits.StepTokens != Unlimited || cfg.Limits.JobTokens != Unlimited {
-		t.Errorf("limits = %+v, want both token budgets Unlimited", cfg.Limits)
-	}
-	if cfg.Limits.StepTurns != 200 || cfg.Limits.Rounds != 2 {
-		t.Errorf("other limits changed: %+v", cfg.Limits)
-	}
-	cfg = mustParse(t, "language: go\nchecks: [x]\n"+modelsBlock+"limits: {step-tokens: 7000, job-tokens: unlimited}\n")
-	if cfg.Limits.StepTokens != 7000 || cfg.Limits.JobTokens != Unlimited {
-		t.Errorf("limits = %+v, want step-tokens 7000 and job-tokens Unlimited", cfg.Limits)
-	}
-}
-
-func TestTokenLimits(t *testing.T) {
-	cfg := mustParse(t, "language: go\nchecks: [x]\n"+modelsBlock)
-	l := cfg.Limits
-	if l.StepTokens != 400000 || l.JobTokens != 2000000 {
-		t.Errorf("tokens = %d/%d, want 400000/2000000", l.StepTokens, l.JobTokens)
-	}
-	if l.Rounds != 2 || l.StepTurns != 200 || l.StepTimeout != 45*time.Minute {
-		t.Errorf("other limits changed: %+v", l)
-	}
-	cfg = mustParse(t, "language: go\nchecks: [x]\n"+modelsBlock+"limits: {step-tokens: 1000, job-tokens: 5000}\n")
-	if cfg.Limits.StepTokens != 1000 || cfg.Limits.JobTokens != 5000 {
-		t.Errorf("limits = %+v, want step-tokens 1000 and job-tokens 5000", cfg.Limits)
-	}
-}
-
-func TestOldCostKeysRejected(t *testing.T) {
-	for key, replacement := range map[string]string{"step-cost": "step-tokens", "job-cost": "job-tokens"} {
-		_, err := Parse([]byte("language: go\nchecks: [x]\n" + modelsBlock + "limits: {" + key + ": 5}\n"))
-		if err == nil {
-			t.Fatalf("%s: expected an error", key)
-		}
-		for _, want := range []string{"limits." + key, "Bobcoin", "limits." + replacement} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("%s: error %q does not name %q", key, err, want)
-			}
+func TestParseRefusesTokenLimits(t *testing.T) {
+	for _, key := range []string{"step-tokens: 5", "job-tokens: unlimited", "step-cost: 1", "job-cost: 1"} {
+		_, err := Parse([]byte("language: go\nchecks: [x]\n" + modelsBlock + "limits: { " + key + " }\n"))
+		if err == nil || !strings.Contains(err.Error(), "the factory has no token limits") {
+			t.Errorf("%s: err = %v", key, err)
 		}
 	}
 }
@@ -221,18 +187,10 @@ func TestParseErrors(t *testing.T) {
 		{"unknown key", "language: go\nchecks: [x]\nbogus: 1\n", "bogus"},
 		{"unknown limit", "language: go\nchecks: [x]\nlimits: {bogus: 1}\n", "bogus"},
 		{"negative rounds", "language: go\nchecks: [x]\nlimits: {rounds: -1}\n", "limits.rounds"},
-		{"negative job-tokens", "language: go\nchecks: [x]\nlimits: {job-tokens: -1}\n", "limits.job-tokens"},
 		{"negative step-turns", "language: go\nchecks: [x]\nlimits: {step-turns: -1}\n", "limits.step-turns"},
 		{"negative step-timeout", "language: go\nchecks: [x]\nlimits: {step-timeout: -1m}\n", "limits.step-timeout"},
 		{"zero step-timeout", "language: go\nchecks: [x]\nlimits: {step-timeout: 0s}\n", "limits.step-timeout"},
-		{"zero step-tokens", "language: go\nchecks: [x]\nlimits: {step-tokens: 0}\n", "limits.step-tokens"},
-		{"fractional step-tokens", "language: go\nchecks: [x]\nlimits: {step-tokens: 7.5}\n", "limits.step-tokens"},
-		{"inf job-tokens", "language: go\nchecks: [x]\nlimits: {job-tokens: .inf}\n", "limits.job-tokens"},
-		{"zero job-tokens", "language: go\nchecks: [x]\nlimits: {job-tokens: 0}\n", "limits.job-tokens"},
 		{"zero step-turns", "language: go\nchecks: [x]\nlimits: {step-turns: 0}\n", "limits.step-turns"},
-		{"other word for step-tokens", "language: go\nchecks: [x]\nlimits: {step-tokens: infinite}\n", "limits.step-tokens"},
-		{"capitalised unlimited", "language: go\nchecks: [x]\nlimits: {job-tokens: Unlimited}\n", "limits.job-tokens"},
-		{"quoted number job-tokens", "language: go\nchecks: [x]\nlimits: {job-tokens: '20'}\n", "limits.job-tokens"},
 		{"unlimited step-turns", "language: go\nchecks: [x]\nlimits: {step-turns: unlimited}\n", "unlimited"},
 		{"bad duration", "language: go\nchecks: [x]\nlimits: {step-timeout: soon}\n", "limits.step-timeout"},
 		{"bad reviewer", "language: go\nchecks: [x]\nreviewers: [Spec]\n", "reviewers"},

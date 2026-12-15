@@ -199,8 +199,6 @@ const (
 const defaultBase = "main"
 
 var (
-	// errBudget means the job has spent all it may.
-	errBudget = errors.New("the job's token budget is used up")
 	// errNoSpec means the reply is not a spec.
 	errNoSpec = errors.New("the reply is not a valid spec")
 	// errBobTimeout means that a step ran longer than it may. A timeout of
@@ -585,19 +583,13 @@ func (e *Engine) steering(id int) (steer chan string, done func()) {
 }
 
 // runStep runs one agent step within the limits and adds what it used to the
-// job, also when it failed. A job with nothing left to spend is errBudget, and
-// the step is not run.
+// job, also when it failed.
 //
 // It changes the job, so it is not for concurrent use on one handle. To run n
-// steps at once, get all n requests from withinLimits with a share of n
-// first, so that they divide the same snapshot of the budget. Then run them
-// concurrently, with callStep, and call addCost from the one goroutine that
-// owns the handle as the results arrive.
-func (e *Engine) runStep(ctx context.Context, h *job.Handle, r runtime.Request, cfg config.Config, share int) (runtime.Result, error) {
-	r, err := withinLimits(h.Job, r, cfg.Limits, share)
-	if err != nil {
-		return runtime.Result{}, err
-	}
+// steps at once, run them concurrently with callStep, and call addCost from
+// the one goroutine that owns the handle as the results arrive.
+func (e *Engine) runStep(ctx context.Context, h *job.Handle, r runtime.Request, cfg config.Config) (runtime.Result, error) {
+	r = withinLimits(r, cfg.Limits)
 	steer, done := e.steering(h.Job.ID)
 	r.Steer, r.Bus = steer, e.stepBus(h.Job.ID, r.Agent)
 	res, err := e.callStep(ctx, r)
@@ -616,24 +608,11 @@ func (e *Engine) callStep(ctx context.Context, r runtime.Request) (runtime.Resul
 	return res, err
 }
 
-// withinLimits returns r with the limits of one step, or errBudget. share is
-// how many steps may run at once; each gets an equal part of what is left of
-// the job's token budget.
-func withinLimits(j job.Job, r runtime.Request, limits config.Limits, share int) (runtime.Request, error) {
+// withinLimits returns r with the limits of one step.
+func withinLimits(r runtime.Request, limits config.Limits) runtime.Request {
 	r.Timeout = limits.StepTimeout
 	r.MaxTurns = limits.StepTurns
-	r.MaxTokens = limits.StepTokens
-	budget := j.CostBudget
-	if budget == 0 && (j.Stage == job.Queued || j.Stage == job.Specing) {
-		// Approval sets the budget.
-		budget = limits.JobTokens
-	}
-	part := (budget - j.Cost) / int64(share)
-	if part <= 0 {
-		return runtime.Request{}, fmt.Errorf("%w: %d of %d tokens", errBudget, j.Cost, budget)
-	}
-	r.MaxTokens = min(r.MaxTokens, part)
-	return r, nil
+	return r
 }
 
 // addCost records what one step used.
@@ -651,7 +630,7 @@ func isOwnFault(err error) bool {
 	if errors.Is(err, runtime.ErrUnavailable) {
 		return false
 	}
-	for _, own := range []error{runtime.ErrCostLimit, runtime.ErrTurnLimit, runtime.ErrFailed, errBobTimeout, errBudget, errNoSpec, errBadVerdict, gitx.ErrClone} {
+	for _, own := range []error{runtime.ErrTurnLimit, runtime.ErrFailed, errBobTimeout, errNoSpec, errBadVerdict, gitx.ErrClone} {
 		if errors.Is(err, own) {
 			return true
 		}
@@ -685,7 +664,7 @@ func (e *Engine) stickFor(h *job.Handle, reason string, next job.Stage, bobFaile
 // bobFailed tells whether a step failed only because the agent did, which may
 // have nothing to do with the job. If it worked in between, that is not so.
 func bobFailed(err error) bool {
-	for _, worked := range []error{runtime.ErrCostLimit, runtime.ErrTurnLimit, errBobTimeout, errBadVerdict} {
+	for _, worked := range []error{runtime.ErrTurnLimit, errBobTimeout, errBadVerdict} {
 		if errors.Is(err, worked) {
 			return false
 		}

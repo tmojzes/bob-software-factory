@@ -64,7 +64,7 @@ func TestWriteSpecs(t *testing.T) {
 		if arg(c, "--disable-tool-groups") == "" {
 			t.Errorf("call %d was not read-only: %+v", i, c)
 		}
-		if arg(c, "--max-turns") != "2" || arg(c, "--max-cost") != "5" {
+		if arg(c, "--max-turns") != "2" {
 			t.Errorf("call %d limits: %+v", i, c)
 		}
 		want, err := filepath.EvalSymlinks(f.path(i+1, "clone"))
@@ -196,7 +196,6 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 		timeout  string
 		reason   string
 	}{
-		"cost":    {answer{ErrorEvent: "limit", Cost: 5}, "29s", "token limit"},
 		"turns":   {answer{ErrorEvent: "limit", Cost: 1}, "29s", "turn limit"},
 		"timeout": {answer{Delay: time.Minute}, "500ms", "timed out"},
 	} {
@@ -206,7 +205,6 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 			f.script(c.response)
 			f.add("feature")
 			f.add("the next job still gets its turn")
-			f.change(2, func(j *job.Job) { j.Stage = job.Specing; j.Cost = 99000 })
 			if err := f.engine.WriteSpecs(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -217,12 +215,12 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 			if j.Cost != tokens(c.response.Cost) {
 				t.Errorf("cost = %v, want %v", j.Cost, tokens(c.response.Cost))
 			}
-			// Nothing left to spend makes a job stuck without a call.
-			if j := f.job(2); j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "budget") {
+			// The next job still gets its turn, and no step is retried.
+			if j := f.job(2); j.Stage != job.Stuck || !strings.Contains(j.StuckReason, c.reason) {
 				t.Errorf("job 2 = %+v", j)
 			}
-			if n := len(calls(t)); n != 1 {
-				t.Errorf("%d calls, want 1", n)
+			if n := len(calls(t)); n != 2 {
+				t.Errorf("%d calls, want 2", n)
 			}
 		})
 	}
@@ -440,7 +438,7 @@ func TestSpecCloneIsNeverRemovedThroughLink(t *testing.T) {
 	}
 }
 
-func TestBudget(t *testing.T) {
+func TestRunStepAppliesStepLimits(t *testing.T) {
 	f := newFixture(t)
 	f.script(answer{Final: "ok"})
 	f.add("feature")
@@ -450,44 +448,14 @@ func TestBudget(t *testing.T) {
 	}
 	h := f.acquire(1)
 	defer h.Release()
-
-	for _, c := range []struct {
-		name         string
-		stage        job.Stage
-		cost, budget float64
-		share        int
-		want         string // "" means nothing left
-	}{
-		{"one call is capped by step-tokens", job.Building, 1, 10, 1, "5"},
-		{"shares of what is left", job.Reviewing, 1, 10, 3, "3"},
-		{"less than step-tokens left", job.Building, 9.25, 10, 1, "0.75"},
-		{"nothing left", job.Building, 10, 10, 1, ""},
-		{"overspent", job.Building, 11, 10, 1, ""},
-		{"no budget", job.Building, 0, 0, 1, ""},
-		{"a residue that rounds to zero", job.Building, 9.9999999, 10, 1, ""},
-		{"a share that rounds to zero", job.Reviewing, 9.999999, 10, 3, ""},
-		{"not approved yet", job.Queued, 18, 0, 1, "2"},
-		{"not approved yet, all spent", job.Specing, 20, 0, 1, ""},
-		{"renewed before approval", job.Specing, 20, 40, 1, "5"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			h.Job.Stage, h.Job.Cost, h.Job.CostBudget = c.stage, tokens(c.cost), tokens(c.budget)
-			before := len(calls(t))
-			_, err := f.engine.runStep(t.Context(), h, runtime.Request{
-				Dir: t.TempDir(), Prompt: "ROLE: spec-writer",
-				TranscriptPath: filepath.Join(t.TempDir(), "step.jsonl"),
-			}, cfg, c.share)
-			steps := calls(t)[before:]
-			if c.want == "" {
-				if !errors.Is(err, errBudget) || len(steps) != 0 {
-					t.Errorf("err = %v after %d calls", err, len(steps))
-				}
-				return
-			}
-			if err != nil || len(steps) != 1 || arg(steps[0], "--max-cost") != c.want || arg(steps[0], "--max-turns") != "2" {
-				t.Errorf("err = %v, calls = %+v, want --max-cost %s", err, steps, c.want)
-			}
-		})
+	before := len(calls(t))
+	_, err = f.engine.runStep(t.Context(), h, runtime.Request{
+		Dir: t.TempDir(), Prompt: "ROLE: spec-writer",
+		TranscriptPath: filepath.Join(t.TempDir(), "step.jsonl"),
+	}, cfg)
+	steps := calls(t)[before:]
+	if err != nil || len(steps) != 1 || steps[0].MaxTurns != cfg.Limits.StepTurns || steps[0].Timeout != cfg.Limits.StepTimeout {
+		t.Errorf("err = %v, calls = %+v, want %d turns and %s", err, steps, cfg.Limits.StepTurns, cfg.Limits.StepTimeout)
 	}
 }
 
@@ -505,7 +473,7 @@ func TestRunStepRecordsCostOfFailedStep(t *testing.T) {
 	_, err = f.engine.runStep(t.Context(), h, runtime.Request{
 		Dir: t.TempDir(), Prompt: "ROLE: spec-writer",
 		TranscriptPath: filepath.Join(t.TempDir(), "step.jsonl"),
-	}, cfg, 1)
+	}, cfg)
 	if !errors.Is(err, runtime.ErrTurnLimit) {
 		t.Errorf("err = %v", err)
 	}

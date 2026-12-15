@@ -168,9 +168,11 @@ func TestInitWritesTheDefaults(t *testing.T) {
 	if cfg.Models.Builder != defaultModel || cfg.Models.Reviewer != defaultModel || cfg.Models.SpecWriter != defaultModel {
 		t.Errorf("models = %+v", cfg.Models)
 	}
-	contains(t, text, "step-timeout: 45m,", "step-tokens:", "job-tokens:", "models:")
-	if strings.Contains(text, "step-cost") || strings.Contains(text, "job-cost") {
-		t.Errorf("the old cost keys are in the file:\n%s", text)
+	contains(t, text, "step-timeout: 45m,", "models:")
+	for _, gone := range []string{"step-tokens", "job-tokens", "step-cost", "job-cost"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("%s is in the file:\n%s", gone, text)
+		}
 	}
 }
 

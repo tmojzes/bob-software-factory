@@ -235,8 +235,10 @@ func lockFile(path string, wait bool) (*os.File, error) {
 
 // storedJob is job.json as it is read. Cost and CostBudget come through
 // json.Number so that a file the bob-CLI factory wrote, whose costs are
-// fractional Bobcoins, still decodes. BuilderCost and BuilderTask existed only
-// in that older shape, so their presence marks the file as one.
+// fractional Bobcoins, still decodes. CostBudget is read only for that: a job
+// has no budget now, and the next save drops the field. BuilderCost and
+// BuilderTask existed only in that older shape, so their presence marks the
+// file as one.
 type storedJob struct {
 	Job
 	Cost              json.Number     `json:"Cost"`
@@ -271,12 +273,12 @@ func decodeJob(data []byte) (Job, error) {
 	}
 	j := f.Job
 	cost, costOK := tokenCount(f.Cost)
-	budget, budgetOK := tokenCount(f.CostBudget)
+	_, budgetOK := tokenCount(f.CostBudget)
 	legacy := f.LegacyBuilderCost != nil || f.LegacyBuilderTask != nil
 	if legacy || !costOK || !budgetOK {
-		j.Cost, j.CostBudget = 0, 0
+		j.Cost = 0
 	} else {
-		j.Cost, j.CostBudget = cost, budget
+		j.Cost = cost
 	}
 	return j, nil
 }

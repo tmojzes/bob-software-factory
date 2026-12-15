@@ -13,10 +13,10 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
-// Approve approves the spec as it is on disk, and renews the job's rounds and
-// cost budget. A stuck job, or one with an open PR, needs a spec that has
-// changed since it was approved. What such a job has built so far is kept. So
-// does an approved job that no run has started yet.
+// Approve approves the spec as it is on disk, and renews the job's rounds. A
+// stuck job, or one with an open PR, needs a spec that has changed since it was
+// approved. What such a job has built so far is kept. So does an approved job
+// that no run has started yet.
 func (e *Engine) Approve(ctx context.Context, id int) error {
 	h, err := e.acquire(id)
 	if err != nil {
@@ -73,7 +73,7 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 
 // renew lets a job that the owner sends on use up its limits anew.
 func renew(j *job.Job, limits config.Limits) {
-	j.RoundsLeft, j.CostBudget, j.BaseReturns = limits.Rounds, j.Cost+limits.JobTokens, 0
+	j.RoundsLeft, j.BaseReturns = limits.Rounds, 0
 }
 
 // Publish opens the PR of a job that is ready. It runs the same step that

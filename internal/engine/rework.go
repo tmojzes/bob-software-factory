@@ -18,10 +18,10 @@ const (
 )
 
 // Rework queues a job that is stuck, ready, or has an open PR, for another
-// pass, and renews its rounds and cost budget. A run does the work. A stuck
-// job goes on from the step that failed. A ready job, and one with an open PR,
-// go back to the builder, who is told what the owner said about it. If nothing
-// was queued, nothing has changed.
+// pass, and renews its rounds. A run does the work. A stuck job goes on from
+// the step that failed. A ready job, and one with an open PR, go back to the
+// builder, who is told what the owner said about it. If nothing was queued,
+// nothing has changed.
 func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 	h, err := e.acquire(id)
 	if err != nil {

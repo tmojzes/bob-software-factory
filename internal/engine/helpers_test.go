@@ -46,15 +46,11 @@ var template struct {
 
 // tokenScale turns the old Bobcoin figures that the tests speak in into the
 // tokens the runtime counts, so that a test that says a call cost 0.5 says it
-// used 500 tokens. withinLimits divides whole tokens, so the figures stay
-// exact for the shares the tests use.
+// used 500 tokens.
 const tokenScale = 1000
 
 // tokens is n old cost units in tokens.
 func tokens(n float64) int64 { return int64(math.Round(n * tokenScale)) }
-
-// units is tokens as old cost units, for the tests that still speak in them.
-func units(n int64) string { return strconv.FormatFloat(float64(n)/tokenScale, 'f', -1, 64) }
 
 const testConfig = `language: go
 base: main
@@ -62,7 +58,7 @@ checks: ["true"]
 models: { builder: builder-model, reviewer: reviewer-model }
 auto-publish: true
 protected: [Taskfile.yml]
-limits: { rounds: 3, step-timeout: 30s, step-tokens: 5000, step-turns: 2, job-tokens: 20000 }
+limits: { rounds: 3, step-timeout: 30s, step-turns: 2 }
 `
 
 const (
@@ -150,12 +146,7 @@ func stepAnswers(a answer) []fakegw.Response {
 		return append(out, failureResponse(a.Stderr))
 	}
 	if a.ErrorEvent != "" {
-		// The step hits a limit at the top of the next turn. A cost that is
-		// the whole step budget is the token limit; a smaller one reaches the
-		// turn limit first, as the fake bob's answer did.
-		if tok >= tokens(5) {
-			return []fakegw.Response{bashCall("true", tok)}
-		}
+		// The step hits the turn limit at the top of the next turn.
 		return []fakegw.Response{bashCall("true", tok), bashCall("true", 0)}
 	}
 	cmd := sleepCommand(a.Sh, a.Sleep)
@@ -585,7 +576,7 @@ func exists(path string) bool {
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 // arg is a request field under the name of the fake bob's flag, so that a
-// test that asked for --max-cost 5 still reads so. "" is what the flag would
+// test that asked for --max-turns 2 still reads so. "" is what the flag would
 // be absent for.
 func arg(c call, name string) string {
 	switch name {
@@ -596,8 +587,6 @@ func arg(c call, name string) string {
 		return ""
 	case "--max-turns":
 		return strconv.Itoa(c.MaxTurns)
-	case "--max-cost":
-		return units(c.MaxTokens)
 	case "--disable-tool-groups":
 		if c.ReadOnly {
 			return "read-only"
@@ -645,7 +634,7 @@ func (f *fixture) building(specMD string) *job.Handle {
 	cfg := f.config()
 	f.giveClone(j)
 	h.Job.Stage, h.Job.SpecHash = job.Building, spec.Hash([]byte(specMD))
-	h.Job.RoundsLeft, h.Job.CostBudget = cfg.Limits.Rounds, cfg.Limits.JobTokens
+	h.Job.RoundsLeft = cfg.Limits.Rounds
 	if err := h.Save(); err != nil {
 		f.t.Fatal(err)
 	}

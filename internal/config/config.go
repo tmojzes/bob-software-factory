@@ -41,13 +41,11 @@ var languages = []string{Go, JavaScript}
 // Known tells whether a config can name the language.
 func Known(language string) bool { return slices.Contains(languages, language) }
 
-// Limits bound a job. Token figures are the gateway's reported tokens.
+// Limits bound a job. Tokens are counted but never limited.
 type Limits struct {
 	Rounds      int
 	StepTimeout time.Duration
-	StepTokens  int64
 	StepTurns   int
-	JobTokens   int64
 }
 
 // Gateway is where the runtime sends its requests. Its zero value means the
@@ -101,7 +99,7 @@ var (
 			// pnpm and Yarn may keep a committed tool where the checks run it.
 			"node_modules/"},
 	}
-	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTokens: 400000, StepTurns: 200, JobTokens: 2000000}
+	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	// defaultGateway is the bob profile with its own base. It is what a config
 	// that says nothing about a gateway uses.
 	defaultGateway = Gateway{Profile: "bob", Base: gatewayBase("bob")}
@@ -146,31 +144,14 @@ type rawModels struct {
 }
 
 type rawLimits struct {
-	Rounds      *int      `yaml:"rounds"`
-	StepTimeout *string   `yaml:"step-timeout"`
-	StepTokens  yaml.Node `yaml:"step-tokens"`
-	StepTurns   *int      `yaml:"step-turns"`
-	JobTokens   yaml.Node `yaml:"job-tokens"`
-	// The Bobcoin limits are gone; the reader names what replaced them.
-	StepCost yaml.Node `yaml:"step-cost"`
-	JobCost  yaml.Node `yaml:"job-cost"`
-}
-
-// Unlimited is what `unlimited` gives step-tokens and job-tokens: a cap that
-// no job comes near. It is finite, so it can be saved and given to the runtime
-// as a number; zero must never stand for a limit a mistyped entry forgot.
-const Unlimited = 1e9
-
-// tokens reads a token limit: a positive whole number, or the word unlimited.
-func tokens(n *yaml.Node, name string) (int64, error) {
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && n.Value == "unlimited" {
-		return Unlimited, nil
-	}
-	var v int64
-	if n.Kind != yaml.ScalarNode || n.Tag != "!!int" || n.Decode(&v) != nil || v <= 0 {
-		return 0, fmt.Errorf("limits.%s: must be a positive whole number or unlimited", name)
-	}
-	return min(v, int64(Unlimited)), nil
+	Rounds      *int    `yaml:"rounds"`
+	StepTimeout *string `yaml:"step-timeout"`
+	StepTurns   *int    `yaml:"step-turns"`
+	// The token and Bobcoin limits are gone. They are read only to say so.
+	StepTokens yaml.Node `yaml:"step-tokens"`
+	JobTokens  yaml.Node `yaml:"job-tokens"`
+	StepCost   yaml.Node `yaml:"step-cost"`
+	JobCost    yaml.Node `yaml:"job-cost"`
 }
 
 // DefaultProtected is what a config of the language protects if it does not
@@ -347,15 +328,17 @@ func applyModels(m *Models, r *rawModels) error {
 }
 
 func applyLimits(l *Limits, r *rawLimits) error {
-	for _, old := range []struct {
-		node      yaml.Node
-		name, now string
+	for _, gone := range []struct {
+		node yaml.Node
+		name string
 	}{
-		{r.StepCost, "step-cost", "step-tokens"},
-		{r.JobCost, "job-cost", "job-tokens"},
+		{r.StepTokens, "step-tokens"},
+		{r.JobTokens, "job-tokens"},
+		{r.StepCost, "step-cost"},
+		{r.JobCost, "job-cost"},
 	} {
-		if old.node.Kind != 0 {
-			return fmt.Errorf("limits.%s: was a Bobcoin limit, which the gateway does not report; use limits.%s", old.name, old.now)
+		if gone.node.Kind != 0 {
+			return fmt.Errorf("limits.%s: remove it; the factory has no token limits", gone.name)
 		}
 	}
 	if r.Rounds != nil {
@@ -374,25 +357,11 @@ func applyLimits(l *Limits, r *rawLimits) error {
 		}
 		l.StepTimeout = d
 	}
-	if r.StepTokens.Kind != 0 {
-		v, err := tokens(&r.StepTokens, "step-tokens")
-		if err != nil {
-			return err
-		}
-		l.StepTokens = v
-	}
 	if r.StepTurns != nil {
 		if *r.StepTurns <= 0 {
 			return errors.New("limits.step-turns: must be positive")
 		}
 		l.StepTurns = *r.StepTurns
-	}
-	if r.JobTokens.Kind != 0 {
-		v, err := tokens(&r.JobTokens, "job-tokens")
-		if err != nil {
-			return err
-		}
-		l.JobTokens = v
 	}
 	return nil
 }

@@ -35,8 +35,6 @@ var (
 	// ErrRateLimit: the gateway is rate limiting, so the step backed off and
 	// retried until its wall clock ran out.
 	ErrRateLimit = errors.New("gateway rate limited the step")
-	// ErrCostLimit: the step used up its token budget.
-	ErrCostLimit = errors.New("step reached its token limit")
 	// ErrTurnLimit: the step used up its turn budget.
 	ErrTurnLimit = errors.New("step reached its turn limit")
 	// ErrFailed: the step failed or gave no usable result.

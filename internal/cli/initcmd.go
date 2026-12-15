@@ -407,8 +407,8 @@ func starter(cfg config.Config, results []tried, header string) (string, error) 
 	if timeout != l.StepTimeout.String() {
 		timeout += "m"
 	}
-	fmt.Fprintf(&b, "reviewers: %s\nmodels: %s\nlimits: { rounds: %d, step-timeout: %s, step-tokens: %d, step-turns: %d, job-tokens: %d }\nprotected: %s\n",
-		reviewers, modelsBlock(cfg.Models.Builder, cfg.Models.Reviewer), l.Rounds, timeout, l.StepTokens, l.StepTurns, l.JobTokens, protected)
+	fmt.Fprintf(&b, "reviewers: %s\nmodels: %s\nlimits: { rounds: %d, step-timeout: %s, step-turns: %d }\nprotected: %s\n",
+		reviewers, modelsBlock(cfg.Models.Builder, cfg.Models.Reviewer), l.Rounds, timeout, l.StepTurns, protected)
 	return b.String(), nil
 }
 

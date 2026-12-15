@@ -38,7 +38,7 @@ func TestBuildPassesToChecks(t *testing.T) {
 		c.TranscriptPath != f.path(1, "rounds/1/build.jsonl") || c.PIDFile != f.path(1, "build.pid") {
 		t.Errorf("request = %+v", c)
 	}
-	if arg(c, "--resume") != "" || arg(c, "--disable-tool-groups") != "" || arg(c, "--max-cost") != "5" || arg(c, "--max-turns") != "2" {
+	if arg(c, "--resume") != "" || arg(c, "--disable-tool-groups") != "" || arg(c, "--max-turns") != "2" {
 		t.Errorf("request = %+v", c)
 	}
 	// The tool step gets the always-protected paths too, not only the ones the
@@ -75,7 +75,7 @@ func TestSecondRoundResumes(t *testing.T) {
 	c := builders[1]
 	// The next round is a new transcript in its own round directory, so it
 	// starts afresh and is told that earlier work may exist.
-	if c.Resume || arg(c, "--max-cost") != "5" {
+	if c.Resume {
 		t.Errorf("request = %+v", c)
 	}
 	findings := readFile(t, f.path(1, "rounds/1/findings.md"))
@@ -100,7 +100,7 @@ func TestSecondRoundWithoutResume(t *testing.T) {
 	writeFile(t, f.path(1, "rounds/1/findings.md"), "what was wrong")
 	j := f.steps(h, job.Checking)
 	call := calls(t)[0]
-	if call.Resume || arg(call, "--max-cost") != "5" {
+	if call.Resume {
 		t.Errorf("request = %+v", call)
 	}
 	contains(t, call.Prompt, specText("T"), "what was wrong", "Earlier work may exist on this branch")
@@ -164,7 +164,6 @@ func TestStepLimits(t *testing.T) {
 		timeout  string
 		reason   string
 	}{
-		"cost":    {answer{ErrorEvent: "limit", Cost: 5}, "30s", "token limit"},
 		"turns":   {answer{ErrorEvent: "limit", Cost: 1}, "30s", "turn limit"},
 		"timeout": {answer{Sleep: time.Minute}, "1s", "timed out"},
 	} {
@@ -189,19 +188,6 @@ func TestStepLimits(t *testing.T) {
 			}
 		})
 	}
-	t.Run("budget", func(t *testing.T) {
-		f := newFixture(t)
-		f.builder()
-		h := f.building(specText("T"))
-		h.Job.Cost = h.Job.CostBudget
-		if err := h.Save(); err != nil {
-			t.Fatal(err)
-		}
-		j := f.steps(h, job.Stuck)
-		if j.Next != job.Building || !strings.Contains(j.StuckReason, "budget") || len(calls(t)) != 0 {
-			t.Errorf("job = %+v", j)
-		}
-	})
 }
 
 // An interrupted attempt's transcript is resumed by the next build.
@@ -239,7 +225,7 @@ func TestInterruptedAttemptIsResumed(t *testing.T) {
 			j = f.steps(h, job.Checking)
 			builders := callsTo(t, "builder")
 			c := builders[2]
-			if !c.Resume || arg(c, "--max-cost") != "5" {
+			if !c.Resume {
 				t.Errorf("request = %+v", c)
 			}
 			contains(t, c.Prompt, "continuing the work you did earlier")
@@ -318,8 +304,7 @@ func TestFailedResumeIsRetriedFresh(t *testing.T) {
 	}
 	j := f.steps(h, job.Checking)
 	steps := calls(t)
-	if len(steps) != 2 || !steps[0].Resume || steps[1].Resume ||
-		arg(steps[0], "--max-cost") != "5" || arg(steps[1], "--max-cost") != "5" {
+	if len(steps) != 2 || !steps[0].Resume || steps[1].Resume {
 		t.Errorf("requests = %+v", steps)
 	}
 	if j.Cost != tokens(3.25) {
@@ -484,7 +469,7 @@ func TestOwnFaults(t *testing.T) {
 	for _, err := range []error{
 		fmt.Errorf("%w: %w", gitx.ErrClone, proc.ErrTimeout),
 		fmt.Errorf("x: %w", errBobTimeout),
-		runtime.ErrCostLimit, runtime.ErrTurnLimit, runtime.ErrFailed, errBudget, errNoSpec,
+		runtime.ErrTurnLimit, runtime.ErrFailed, errNoSpec,
 	} {
 		if !isOwnFault(err) {
 			t.Errorf("%v is the job's own fault", err)

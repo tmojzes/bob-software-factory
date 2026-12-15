@@ -41,7 +41,7 @@ func TestReviewPasses(t *testing.T) {
 		if got, _ := filepath.EvalSymlinks(c.Dir); got != verify {
 			t.Errorf("in %s", c.Dir)
 		}
-		if arg(c, "--disable-tool-groups") == "" || c.Resume || arg(c, "--max-cost") != "5" || arg(c, "--max-turns") != "2" {
+		if arg(c, "--disable-tool-groups") == "" || c.Resume || arg(c, "--max-turns") != "2" {
 			t.Errorf("request = %+v", c)
 		}
 		contains(t, c.Prompt, specText("T"), "+work", "- PASS `true`")
@@ -74,23 +74,6 @@ func TestAllReviewersFinishBeforeBuilder(t *testing.T) {
 	contains(t, findings, "## concurrency", "## security", "## spec", "it does not work", "Nothing to change.")
 	f.steps(h, job.Checking)
 	contains(t, callsTo(t, "builder")[0].Prompt, strings.TrimSpace(findings))
-}
-
-func TestReviewersGetEqualShare(t *testing.T) {
-	f := newFixture(t)
-	h := f.reviewingJob()
-	// What they cost does not matter: they divide one snapshot of the budget.
-	f.bobs(works, map[string][]answer{"spec": {{Final: pass, Cost: 1}}})
-	f.set(h, func(j *job.Job) { j.Cost = j.CostBudget - tokens(3) })
-	j := f.steps(h, job.Publishing)
-	for _, c := range callsTo(t, "reviewer") {
-		if arg(c, "--max-cost") != "1" {
-			t.Errorf("request = %+v", c)
-		}
-	}
-	if j.Cost != j.CostBudget-tokens(2) {
-		t.Errorf("job = %+v", j)
-	}
 }
 
 func TestBadVerdictRetriedOnce(t *testing.T) {
@@ -166,7 +149,6 @@ func TestReviewLimits(t *testing.T) {
 		response answer
 		reason   string
 	}{
-		"cost":    {answer{ErrorEvent: "limit", Cost: 5}, "token limit"},
 		"turns":   {answer{ErrorEvent: "limit", Cost: 1}, "turn limit"},
 		"timeout": {answer{Delay: time.Minute}, "timed out"},
 	} {
@@ -197,27 +179,6 @@ func TestReviewLimits(t *testing.T) {
 			}
 		})
 	}
-	t.Run("budget", func(t *testing.T) {
-		f := newFixture(t)
-		f.bobs(works, nil)
-		h := f.reviewingJob()
-		f.set(h, func(j *job.Job) { j.Cost = j.CostBudget })
-		j := f.steps(h, job.Stuck)
-		if j.Next != job.Reviewing || !strings.Contains(j.StuckReason, "budget") || len(callsTo(t, "reviewer")) != 0 {
-			t.Errorf("job = %+v", j)
-		}
-	})
-	t.Run("budget for a retry", func(t *testing.T) {
-		f := newFixture(t)
-		f.bobs(works, map[string][]answer{"spec": {{Final: "hm", Cost: 3}}})
-		h := f.reviewingJob()
-		f.set(h, func(j *job.Job) { j.Cost = j.CostBudget - tokens(3) })
-		j := f.steps(h, job.Stuck)
-		if j.Next != job.Reviewing || len(callsTo(t, "reviewer")) != 3 {
-			t.Errorf("job = %+v", j)
-		}
-		contains(t, j.StuckReason, "budget", "hm")
-	})
 }
 
 func TestReviewHaltsWhenBobIsUnavailable(t *testing.T) {

@@ -20,7 +20,7 @@ reviewers: [security]
 models: { builder: builder-model, reviewer: reviewer-model }
 auto-publish: true
 protected: [Taskfile.yml]
-limits: { rounds: 3, step-timeout: 30s, step-tokens: 5000, step-turns: 2, job-tokens: 20000 }
+limits: { rounds: 3, step-timeout: 30s, step-turns: 2 }
 `
 
 // local gives the engine a local config directory with this factory.yml, and
