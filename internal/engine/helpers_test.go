@@ -572,8 +572,6 @@ func exists(path string) bool {
 	return err == nil
 }
 
-func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
-
 // arg is a request field under the name of the fake bob's flag, so that a
 // test that asked for --max-turns 2 still reads so. "" is what the flag would
 // be absent for.

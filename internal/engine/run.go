@@ -276,6 +276,6 @@ func (r *run) breaker(j job.Job) error {
 	if len(r.failed) < maxBobFailures {
 		return nil
 	}
-	return fmt.Errorf("Bob failed for jobs %v one after the other, so it may not be because of them. They are stuck, see their stuck.md and use `factory rework` on them. The last reason was: %s",
+	return fmt.Errorf("Bob failed for jobs %v one after the other, so it may not be because of them. They are stuck, see their stuck.md and use `factory rework` on them. The last reason was: %s", //nolint:staticcheck // Bob is a name
 		r.failed, j.StuckReason)
 }

@@ -288,7 +288,6 @@ func (r *Runner) complete(ctx context.Context, params openai.ChatCompletionNewPa
 			}
 			return nil, stepContextError(err)
 		}
-		backingOff = false
 		usage.Calls++
 		resp, err := r.client.Chat.Completions.New(ctx, params)
 		if err == nil {

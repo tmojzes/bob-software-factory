@@ -16,15 +16,6 @@ func writeFile(t testing.TB, path string, b []byte) {
 	}
 }
 
-func readFile(t testing.TB, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
 func evalDir(t testing.TB, dir string) string {
 	t.Helper()
 	d, err := filepath.EvalSymlinks(dir)

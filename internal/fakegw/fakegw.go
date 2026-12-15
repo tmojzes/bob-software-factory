@@ -183,7 +183,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		io.WriteString(w, resp.Body)
+		// A client that has gone away is no failure of the fake.
+		_, _ = io.WriteString(w, resp.Body)
 		return
 	}
 	if req.stream || resp.Stream {
@@ -445,7 +446,8 @@ func (s *Server) writeCompletion(w http.ResponseWriter, req *chatRequest, resp R
 		Usage: newUsage(resp),
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(body)
+	// A client that has gone away is no failure of the fake.
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // The streaming bodies: chat.completion.chunk objects in SSE data lines.
@@ -543,7 +545,8 @@ func (s *Server) writeStream(w http.ResponseWriter, req *chatRequest, resp Respo
 func writeError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	io.WriteString(w, errorBody(message))
+	// A client that has gone away is no failure of the fake.
+	_, _ = io.WriteString(w, errorBody(message))
 }
 
 // errorBody is a JSON error object.
@@ -571,7 +574,8 @@ func writeProblem(w http.ResponseWriter, detail string) {
 	if err != nil {
 		return
 	}
-	w.Write(body)
+	// A client that has gone away is no failure of the fake.
+	_, _ = w.Write(body)
 }
 
 // object is v as a JSON object, or nil if it is not one.

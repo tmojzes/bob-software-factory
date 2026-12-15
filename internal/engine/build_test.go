@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
@@ -415,7 +415,9 @@ func TestInterruptedBuildIsRepeated(t *testing.T) {
 // runnerFunc is a Runner that only the test knows.
 type runnerFunc func(context.Context, runtime.Request) (runtime.Result, error)
 
-func (f runnerFunc) Run(ctx context.Context, r runtime.Request) (runtime.Result, error) { return f(ctx, r) }
+func (f runnerFunc) Run(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+	return f(ctx, r)
+}
 
 // A factory may be killed more than once, before the agents' transcript is
 // made.

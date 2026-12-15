@@ -76,7 +76,7 @@ func TestMemoryView(t *testing.T) {
 	for _, r := range "new rule" {
 		m2, _ = m2.key(keyRune(r))
 	}
-	m2, handled = m2.key(tea.KeyMsg{Type: tea.KeyCtrlS})
+	_, handled = m2.key(tea.KeyMsg{Type: tea.KeyCtrlS})
 	if !handled {
 		t.Fatal("the save key was not handled")
 	}

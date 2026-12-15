@@ -16,7 +16,7 @@ func TestString(t *testing.T) {
 		{"carriage return", "one\rtwo", "one�two"},
 		{"crlf", "one\r\ntwo", "one\ntwo"},
 		{"bell", "ding\a", "ding�"},
-		{"bidi override", "a‮b", "a�b"},
+		{"bidi override", "a\u202eb", "a�b"},
 		{"invalid utf-8", "a\xffb", "a�b"},
 	}
 	for _, tc := range cases {
@@ -27,7 +27,7 @@ func TestString(t *testing.T) {
 		})
 	}
 	// The bytes that drive a terminal are gone, whatever else was kept.
-	for _, in := range []string{"\x1b[2J", "\x1b]52;c;eA==\x07", "‮", "\xff"} {
+	for _, in := range []string{"\x1b[2J", "\x1b]52;c;eA==\x07", "\u202e", "\xff"} {
 		got := String(in)
 		if strings.ContainsAny(got, "\x1b\a") {
 			t.Errorf("String(%q) kept a control byte: %q", in, got)
