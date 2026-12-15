@@ -207,8 +207,16 @@ func TestBash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// bash may spell the directory logically or physically: on macOS the
+	// temp dir sits behind the /var -> /private/var symlink, and pwd reports
+	// whichever form it was given. Resolve what bash printed before asking
+	// whether it is the same directory.
 	lines := strings.Split(got, "\n")
-	if len(lines) == 0 || lines[0] != wantDir {
+	if len(lines) == 0 {
+		t.Fatalf("bash output = %q", got)
+	}
+	gotDir, err := filepath.EvalSymlinks(lines[0])
+	if err != nil || gotDir != wantDir {
 		t.Errorf("bash pwd = %q, want %q", got, wantDir)
 	}
 	if strings.Contains(got, "super-secret-key") || !strings.Contains(got, "key=unset") {
