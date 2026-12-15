@@ -1,7 +1,7 @@
 Review this change for concurrency and time handling in a backend that may drive remote APIs. It may be written in any language, so read "concurrent work" as threads, tasks, promises, coroutines, processes and whatever else the language runs at the same time.
 
 Look for:
-- Concurrent work: every piece of concurrent work that is started has an owner that waits for it or a way to stop it. Look for leaks, work that outlives the request or the test, a task or promise that nothing awaits, returns or handles, a missing await that lets code run before the work it depends on, and sends, receives or waits that can block forever.
+- Concurrent work: every piece of concurrent work that is started has an owner that waits for it or a way to stop it. Look for leaks, work that outlives the request or the test, a task or promise that nothing awaits, returns or handles, an error thrown in a callback or handler that nothing catches, a missing await that lets code run before the work it depends on, and sends, receives or waits that can block forever.
 - Cancellation: a cancellation signal, deadline or context is passed down, not replaced by a fresh one; cancellation reaches blocking calls and loops; whatever is made with a cancel function is cancelled.
 - Timeouts: every call to a remote service, process or file wait is bounded, and the bound reaches the call. A request or command without a deadline is a finding.
 - Polling: loops that wait for a remote state have an upper bound, a wait that cancellation can end, a sensible interval, and an exit when the state is terminal or failed.

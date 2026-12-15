@@ -123,6 +123,9 @@ func TestBuiltinsNameNoStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(got) != 3 {
+		t.Fatalf("got %d reviewers, want 3", len(got))
+	}
 	words := regexp.MustCompile(`(?i)\b(go|goroutines?|javascript|node|npm|eslint|vitest|jest|mocha|child_process|package\.json)\b`)
 	const last = "Answer VERDICT: PASS if you have no finding that merits CHANGES. Answer VERDICT: CHANGES otherwise."
 	for _, r := range got {

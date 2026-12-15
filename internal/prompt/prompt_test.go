@@ -160,7 +160,7 @@ func TestSpecPromptNamesNoStack(t *testing.T) {
 	if strings.Contains(p, "go test") {
 		t.Error("spec-writer prompt names go test")
 	}
-	if !strings.Contains(p, "such as the test to add and the command that runs it") {
+	if !strings.Contains(p, "the test function to add and the command that runs it") {
 		t.Error("spec-writer prompt lacks the neutral proof example")
 	}
 }
