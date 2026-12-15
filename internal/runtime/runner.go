@@ -21,7 +21,7 @@ import (
 )
 
 // Request is one step: the agent, the model it talks to, the directory its
-// tools act on, and the budgets it runs under.
+// tools act on, and the limits it runs under.
 type Request struct {
 	Agent  Agent
 	Model  string

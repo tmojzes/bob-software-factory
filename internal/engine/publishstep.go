@@ -149,10 +149,6 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		return missing("%s is not a commit of the base branch", p.base)
 	}
 	pinned, err := e.pinned(ctx, p.base, branch)
-	// As one that was checked before the config had to name the language.
-	if bad := (badConfig{}); errors.As(err, &bad) {
-		return missing("the config at %.12s that the job was checked with cannot be used: %s: %v", p.base, config.Filename, bad.err)
-	}
 	if err != nil {
 		return proof{}, err
 	}
@@ -163,7 +159,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	if p.outcomes, err = e.outcomes(j); err != nil {
 		return missing("%v", err)
 	}
-	if err := allRan(p.outcomes, p.cfg.Checks); err != nil {
+	if err := allRan(p.outcomes, p.cfg.Gates); err != nil {
 		return missing("%v", err)
 	}
 	for _, o := range p.outcomes {
@@ -175,7 +171,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		return missing("there are no reviewers")
 	}
 	// What they are told now, as the reviews have to be.
-	reviewers, err := review.Load(ctx, pinned.reviewers, p.cfg.Language, p.cfg.Reviewers)
+	reviewers, err := review.Load(ctx, pinned.reviewers, p.cfg.Reviewers)
 	if err != nil {
 		return proof{}, err
 	}

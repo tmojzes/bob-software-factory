@@ -44,7 +44,7 @@ func TestBuildPassesToChecks(t *testing.T) {
 	// The tool step gets the always-protected paths too, not only the ones the
 	// config lists, so write_file and edit_file refuse .factory.yml and
 	// .factory/ before the round-end check sees them.
-	if want := []string{".factory.yml", ".factory/", "Taskfile.yml"}; !slicesEqual(c.Protected, want) || len(c.AllowedProtected) != 0 {
+	if want := []string{".factory.yml", ".factory/", ".github/workflows/", "Taskfile.yml"}; !slicesEqual(c.Protected, want) || len(c.AllowedProtected) != 0 {
 		t.Errorf("protected = %v, allowed = %v, want %v", c.Protected, c.AllowedProtected, want)
 	}
 }

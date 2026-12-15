@@ -113,7 +113,7 @@ func (e *Engine) draftSpec(ctx context.Context, h *job.Handle, cfg config.Config
 	for range specAttempts {
 		res, err := e.runStep(ctx, h, e.primed(h.Job, runtime.Request{
 			Agent:          runtime.SpecWriter,
-			Model:          cfg.Models.SpecWriter,
+			Model:          cfg.Models.Manager,
 			Dir:            dir,
 			Prompt:         prompt.Spec(h.Job.Feature, spec.Template(), h.Job.RejectReason, parseError, cfg.Protected),
 			TranscriptPath: e.path(h.Job.ID, "spec-events.jsonl"),

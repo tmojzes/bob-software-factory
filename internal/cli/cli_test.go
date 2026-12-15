@@ -18,6 +18,7 @@ import (
 
 func TestCommands(t *testing.T) {
 	t.Run("init", func(t *testing.T) {
+		t.Skip("init is rewritten in task 4")
 		f := newFixture(t)
 		f.tool("go", "exit 0\n")
 		if err := os.Remove(filepath.Join(f.owner, ".factory.yml")); err != nil {

@@ -27,11 +27,10 @@ import (
 func TestMain(m *testing.M) { os.Exit(fakebin.Run(m)) }
 
 const (
-	testConfig = `language: go
-base: main
-checks: ["true"]
+	testConfig = `base: main
+gates: ["true"]
 gateway: { profile: litellm }
-models: { builder: builder-model, reviewer: reviewer-model }
+models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 auto-publish: true
 limits: { rounds: 1, step-timeout: 60s }
 `

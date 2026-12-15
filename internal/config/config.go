@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,18 +28,6 @@ const (
 	LocalReviewers = "reviewers"
 )
 
-// The languages a config can name.
-const (
-	Go         = "go"
-	JavaScript = "javascript"
-)
-
-// languages are all of them.
-var languages = []string{Go, JavaScript}
-
-// Known tells whether a config can name the language.
-func Known(language string) bool { return slices.Contains(languages, language) }
-
 // Limits bound a job. Tokens are counted but never limited.
 type Limits struct {
 	Rounds      int
@@ -57,20 +44,18 @@ type Gateway struct {
 	UserAgent string
 }
 
-// Models names the model of each agent role. Builder and Reviewer are
-// required. SpecWriter and Tester default to Reviewer.
+// Models names the model of each agent role. Manager and Worker are
+// required. Reviewer defaults to Manager.
 type Models struct {
-	Builder    string
-	Reviewer   string
-	SpecWriter string
-	Tester     string
+	Manager  string
+	Worker   string
+	Reviewer string
 }
 
 // Config is a validated .factory.yml with defaults applied.
 type Config struct {
-	Language    string
 	Base        string
-	Checks      []string
+	Gates       []string
 	Reviewers   []string
 	Protected   []string
 	Gateway     Gateway
@@ -79,27 +64,13 @@ type Config struct {
 	Limits      Limits
 }
 
-// alwaysProtected applies whatever the file lists.
-var alwaysProtected = []string{".factory.yml", ".factory/"}
+// alwaysProtected applies in any repo, and whatever the file lists. The
+// config's protected list adds to it.
+var alwaysProtected = []string{".factory.yml", ".factory/", ".github/workflows/"}
 
 var (
 	defaultReviewers = []string{"spec", "concurrency", "security"}
-	// defaultProtected are the files that decide what the checks of a
-	// language do. package.json and the lockfiles are not among them, so that
-	// a job can change the dependencies. What the package managers read can
-	// run code even when the install runs no lifecycle scripts. A JavaScript
-	// tool may prefer a config with another extension, or in a subdirectory,
-	// so those are patterns.
-	defaultProtected = map[string][]string{
-		Go: {".factory.yml", ".factory/", "Taskfile.yml", ".golangci.yml"},
-		JavaScript: {".factory.yml", ".factory/", ".npmrc", ".yarnrc", ".yarnrc.yml", ".yarn/releases/", ".yarn/plugins/",
-			".pnpmfile.*", "pnpm-workspace.yaml",
-			"**/eslint.config.*", "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*", "**/vitest.workspace.*",
-			"**/vite.config.*", "**/jest.config.*", "**/.mocharc*",
-			// pnpm and Yarn may keep a committed tool where the checks run it.
-			"node_modules/"},
-	}
-	defaultLimits = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTurns: 200}
+	defaultLimits    = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	// defaultGateway is the bob profile with its own base. It is what a config
 	// that says nothing about a gateway uses.
 	defaultGateway = Gateway{Profile: "bob", Base: gatewayBase("bob")}
@@ -117,11 +88,13 @@ func gatewayBase(name string) string {
 }
 
 // raw mirrors the file. Limit fields are pointers or nodes, so an explicit
-// zero differs from absent.
+// zero differs from absent. Language and Checks are read only to say that
+// they are gone.
 type raw struct {
-	Language    string      `yaml:"language"`
+	Language    yaml.Node   `yaml:"language"`
 	Base        string      `yaml:"base"`
-	Checks      []string    `yaml:"checks"`
+	Checks      yaml.Node   `yaml:"checks"`
+	Gates       []string    `yaml:"gates"`
 	Reviewers   []string    `yaml:"reviewers"`
 	Protected   []string    `yaml:"protected"`
 	Gateway     *rawGateway `yaml:"gateway"`
@@ -137,10 +110,13 @@ type rawGateway struct {
 }
 
 type rawModels struct {
-	Builder    *string `yaml:"builder"`
-	Reviewer   *string `yaml:"reviewer"`
-	SpecWriter *string `yaml:"spec-writer"`
-	Tester     *string `yaml:"tester"`
+	Manager  *string `yaml:"manager"`
+	Worker   *string `yaml:"worker"`
+	Reviewer *string `yaml:"reviewer"`
+	// The roles of an older factory. They are read only to say so.
+	Builder    yaml.Node `yaml:"builder"`
+	SpecWriter yaml.Node `yaml:"spec-writer"`
+	Tester     yaml.Node `yaml:"tester"`
 }
 
 type rawLimits struct {
@@ -152,12 +128,6 @@ type rawLimits struct {
 	JobTokens  yaml.Node `yaml:"job-tokens"`
 	StepCost   yaml.Node `yaml:"step-cost"`
 	JobCost    yaml.Node `yaml:"job-cost"`
-}
-
-// DefaultProtected is what a config of the language protects if it does not
-// say. It is nil for a language that is not known.
-func DefaultProtected(language string) []string {
-	return append([]string(nil), defaultProtected[language]...)
 }
 
 // Parse decodes and validates a .factory.yml. Unknown keys are errors.
@@ -192,28 +162,22 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 		return Config{}, err, nil
 	}
 
-	if !Known(r.Language) {
-		what := "language is missing"
-		if r.Language != "" {
-			what = fmt.Sprintf("language: %q is not one the factory knows", r.Language)
-		}
-		return Config{}, nil, fmt.Errorf("%s: add language: %s or language: %s", what, Go, JavaScript)
+	if old := oldKeys(r); len(old) > 0 {
+		return Config{}, nil, errors.New("the config is from an older factory, change: " + strings.Join(old, "; "))
 	}
 	cfg = Config{
-		Language:  r.Language,
 		Base:      "main",
 		Reviewers: append([]string(nil), defaultReviewers...),
-		Protected: DefaultProtected(r.Language),
 		Gateway:   defaultGateway,
 		Limits:    defaultLimits,
 	}
 	if r.Base != "" {
 		cfg.Base = r.Base
 	}
-	if len(r.Checks) == 0 {
-		return Config{}, nil, errors.New("checks: at least one check is required")
+	if len(r.Gates) == 0 {
+		return Config{}, nil, errors.New("gates: at least one gate is required")
 	}
-	cfg.Checks = r.Checks
+	cfg.Gates = r.Gates
 
 	if r.Reviewers != nil {
 		if len(r.Reviewers) == 0 {
@@ -273,6 +237,53 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 	return cfg, nil, nil
 }
 
+// oldKeys says what to change for each key that an older factory wrote, in
+// the order the file would have them.
+func oldKeys(r raw) []string {
+	var out []string
+	for _, old := range []struct {
+		node yaml.Node
+		fix  string
+	}{
+		{r.Language, "language: remove it; the factory works on any repo"},
+		{r.Checks, "checks: rename it to gates"},
+	} {
+		if old.node.Kind != 0 {
+			out = append(out, old.fix)
+		}
+	}
+	if m := r.Models; m != nil {
+		for _, old := range []struct {
+			node yaml.Node
+			fix  string
+		}{
+			{m.Builder, "models.builder: rename it to models.worker"},
+			{m.SpecWriter, "models.spec-writer: remove it; plans and specs are written on models.manager"},
+			{m.Tester, "models.tester: remove it; failed gates are read on models.manager"},
+		} {
+			if old.node.Kind != 0 {
+				out = append(out, old.fix)
+			}
+		}
+	}
+	if l := r.Limits; l != nil {
+		for _, old := range []struct {
+			node yaml.Node
+			name string
+		}{
+			{l.StepTokens, "step-tokens"},
+			{l.JobTokens, "job-tokens"},
+			{l.StepCost, "step-cost"},
+			{l.JobCost, "job-cost"},
+		} {
+			if old.node.Kind != 0 {
+				out = append(out, "limits."+old.name+": remove it; the factory has no token limits")
+			}
+		}
+	}
+	return out
+}
+
 // applyGateway resolves the gateway block. A profile's own base is the
 // default; a profile without one, such as litellm, takes gateway.base or
 // BOB_GATEWAY_URL.
@@ -305,42 +316,23 @@ func applyGateway(g *Gateway, r *rawGateway) error {
 	return nil
 }
 
-// applyModels requires builder and reviewer, and defaults the other roles to
-// the reviewer's model.
+// applyModels requires manager and worker, and defaults the reviewer to the
+// manager's model.
 func applyModels(m *Models, r *rawModels) error {
-	if r == nil || r.Builder == nil || *r.Builder == "" || r.Reviewer == nil || *r.Reviewer == "" {
-		return errors.New("models.builder and models.reviewer: both are required")
+	if r == nil || r.Manager == nil || *r.Manager == "" || r.Worker == nil || *r.Worker == "" {
+		return errors.New("models.manager and models.worker: both are required")
 	}
-	*m = Models{Builder: *r.Builder, Reviewer: *r.Reviewer, SpecWriter: *r.Reviewer, Tester: *r.Reviewer}
-	if r.SpecWriter != nil {
-		if *r.SpecWriter == "" {
-			return errors.New("models.spec-writer: must not be empty")
+	*m = Models{Manager: *r.Manager, Worker: *r.Worker, Reviewer: *r.Manager}
+	if r.Reviewer != nil {
+		if *r.Reviewer == "" {
+			return errors.New("models.reviewer: must not be empty")
 		}
-		m.SpecWriter = *r.SpecWriter
-	}
-	if r.Tester != nil {
-		if *r.Tester == "" {
-			return errors.New("models.tester: must not be empty")
-		}
-		m.Tester = *r.Tester
+		m.Reviewer = *r.Reviewer
 	}
 	return nil
 }
 
 func applyLimits(l *Limits, r *rawLimits) error {
-	for _, gone := range []struct {
-		node yaml.Node
-		name string
-	}{
-		{r.StepTokens, "step-tokens"},
-		{r.JobTokens, "job-tokens"},
-		{r.StepCost, "step-cost"},
-		{r.JobCost, "job-cost"},
-	} {
-		if gone.node.Kind != 0 {
-			return fmt.Errorf("limits.%s: remove it; the factory has no token limits", gone.name)
-		}
-	}
 	if r.Rounds != nil {
 		if *r.Rounds < 0 {
 			return errors.New("limits.rounds: must not be negative")
@@ -391,7 +383,7 @@ func (c Config) ProtectedMatches(paths []string) []string {
 // WithAlwaysProtected returns protected with the paths that are protected
 // whatever the file says in front of them. The engine's check and the tools a
 // step runs use the same list, so a config that lists its own protected paths
-// cannot open .factory.yml or .factory/ to a builder.
+// cannot open .factory.yml, .factory/ or .github/workflows/ to a builder.
 func WithAlwaysProtected(protected []string) []string {
 	out := make([]string, 0, len(alwaysProtected)+len(protected))
 	out = append(out, alwaysProtected...)

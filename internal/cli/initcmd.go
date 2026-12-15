@@ -97,7 +97,7 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	cfg.Base = base
 	var commands, notes []string
 	var needsFirst func(string) bool
-	if language == config.JavaScript {
+	if language == languageJS {
 		if commands, notes, err = suggestJavaScript(owner.Dir); err != nil {
 			return err
 		}
@@ -202,15 +202,16 @@ func suggest(dir string) (taskfile string, commands []string, err error) {
 	return "", plainChecks, nil
 }
 
-// defaults is the config of a file in the language that has nothing but checks,
-// with every agent role on model.
+// defaults is the config of a file that has nothing but gates, with every
+// agent role on model. The language only picks what init suggests.
 func defaults(language, model string) (config.Config, error) {
-	return config.Parse([]byte("language: " + language + "\nchecks: [x]\nmodels: " + modelsBlock(model, model) + "\n"))
+	return config.Parse([]byte("gates: [x]\nmodels: " + modelsBlock(model) + "\n"))
 }
 
-// modelsBlock is the YAML of a models line with these models.
-func modelsBlock(builder, reviewer string) string {
-	return fmt.Sprintf("{ builder: %s, reviewer: %s }", yamlScalar(builder), yamlScalar(reviewer))
+// modelsBlock is the YAML of a models line with this model for the manager
+// and the worker. The reviewer takes the manager's.
+func modelsBlock(model string) string {
+	return fmt.Sprintf("{ manager: %s, worker: %s }", yamlScalar(model), yamlScalar(model))
 }
 
 // yamlScalar quotes s so that it reads as itself in YAML.
@@ -379,7 +380,7 @@ func starter(cfg config.Config, results []tried, header string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&b, "%slanguage: %s\nbase: %s", header, cfg.Language, base)
+	fmt.Fprintf(&b, "%sbase: %s", header, base)
 	b.WriteString("# These must pass before anyone sees a job. Each runs in a fresh checkout.\n")
 	if failed > untried {
 		b.WriteString("# Those that are commented out failed when `factory init` tried them.\n")
@@ -388,9 +389,9 @@ func starter(cfg config.Config, results []tried, header string) (string, error) 
 		b.WriteString("# Those not tried need the install, which failed.\n")
 	}
 	if passed == 0 {
-		b.WriteString("# There must be at least one.\nchecks: []\n")
+		b.WriteString("# There must be at least one.\ngates: []\n")
 	} else {
-		b.WriteString("checks:\n")
+		b.WriteString("gates:\n")
 	}
 	b.Write(checks.Bytes())
 	reviewers, err := inline(cfg.Reviewers)
@@ -408,7 +409,7 @@ func starter(cfg config.Config, results []tried, header string) (string, error) 
 		timeout += "m"
 	}
 	fmt.Fprintf(&b, "reviewers: %s\nmodels: %s\nlimits: { rounds: %d, step-timeout: %s, step-turns: %d }\nprotected: %s\n",
-		reviewers, modelsBlock(cfg.Models.Builder, cfg.Models.Reviewer), l.Rounds, timeout, l.StepTurns, protected)
+		reviewers, modelsBlock(cfg.Models.Manager), l.Rounds, timeout, l.StepTurns, protected)
 	return b.String(), nil
 }
 

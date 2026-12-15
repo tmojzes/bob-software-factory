@@ -198,7 +198,7 @@ func TestChecksSeeMergedBase(t *testing.T) {
 	if _, err := f.engine.loadConfig(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := f.engine.pinned(t.Context(), j.CheckedBase, "main"); err != nil || len(p.cfg.Checks) != 2 {
+	if p, err := f.engine.pinned(t.Context(), j.CheckedBase, "main"); err != nil || len(p.cfg.Gates) != 2 {
 		t.Errorf("cfg = %+v, %v", p.cfg, err)
 	}
 	if _, err := f.engine.pinned(t.Context(), j.CheckedBase, "develop"); err == nil {
@@ -249,7 +249,7 @@ func TestProtectedPath(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ sh, path string }{
 		"Taskfile":             {taskfile, "Taskfile.yml"},
-		"config":               {`printf 'language: go\nchecks: ["true"]\n' > .factory.yml && git commit --quiet -am weak`, ".factory.yml"},
+		"config":               {`printf 'gates: ["true"]\n' > .factory.yml && git commit --quiet -am weak`, ".factory.yml"},
 		"renamed over":         {"echo weak > w && git add w && git commit --quiet -m w && git mv -f w Taskfile.yml && git commit --quiet -m over", "Taskfile.yml"},
 		"new in the directory": {"mkdir -p .factory/reviewers && echo x > .factory/reviewers/spec.md && git add . && git commit --quiet -m new", ".factory/reviewers/spec.md"},
 		"record of base moved": {taskfile + " && git update-ref refs/factory/base HEAD && " + work, "Taskfile.yml"},
@@ -311,7 +311,7 @@ func TestJavaScriptToolConfigsProtected(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.upstream("vitest.config.js", "export default {}\n")
-			f.checks(`"touch ../checks-ran"`, "language: go", "language: javascript", "protected: [Taskfile.yml]\n", "")
+			f.checks(`"touch ../checks-ran"`, "protected: [Taskfile.yml]\n", "protected: ['.yarnrc', '.yarn/releases/', '.yarn/plugins/', '.pnpmfile.*', pnpm-workspace.yaml, '**/eslint.config.*', '**/.eslintrc*', '**/.eslintignore', '**/vitest.config.*', '**/vite.config.*', '**/.mocharc*']\n")
 			f.builder(answer{Sh: "mkdir -p \"$(dirname " + path + ")\" && echo weak > " + path + " && git add . && git commit --quiet -m weak"})
 			j := f.steps(f.building(specText("T")), job.Checking, job.Stuck)
 			if !strings.HasSuffix(j.StuckReason, ": "+path) || !strings.Contains(j.StuckReason, "protected") {
@@ -371,7 +371,7 @@ func TestProtectedPathUndoneAfterRework(t *testing.T) {
 }
 
 func TestWeakenedConfigOnBranch(t *testing.T) {
-	const weak = `printf 'language: go\nbase: main\nchecks: ["true"]\nprotected: []\n' > `
+	const weak = `printf 'base: main\ngates: ["true"]\nprotected: []\n' > `
 	for name, c := range map[string]struct{ sh, named string }{
 		"config":              {weak + ".factory.yml && git commit --quiet -am weak", ".factory.yml"},
 		"config renamed over": {weak + "w && git add w && git commit --quiet -m w && git mv -f w .factory.yml && git commit --quiet -m over", ".factory.yml"},
@@ -382,7 +382,7 @@ func TestWeakenedConfigOnBranch(t *testing.T) {
 			f.builder(answer{Sh: c.sh})
 			h := f.building(naming(c.named))
 			f.steps(h, job.Checking, job.Building)
-			contains(t, f.clone("show", "HEAD:.factory.yml"), `checks: ["true"]`)
+			contains(t, f.clone("show", "HEAD:.factory.yml"), `gates: ["true"]`)
 			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "the checks of base")
 		})
 	}
@@ -713,7 +713,7 @@ func TestChecksThatCannotRunHalt(t *testing.T) {
 		prepare func(f *fixture)
 		want    string
 	}{
-		"broken config": {func(f *fixture) { f.upstream(".factory.yml", "language: go\nbase: main\n") }, "at least one check"},
+		"broken config": {func(f *fixture) { f.upstream(".factory.yml", "base: main\n") }, "at least one gate"},
 		"no origin":     {func(f *fixture) { os.RemoveAll(f.origin) }, "git"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -780,7 +780,7 @@ func TestEarlierResultsStopCounting(t *testing.T) {
 		t.Errorf("after a build: job = %+v", j)
 	}
 	results(job.Checking)
-	f.upstream(".factory.yml", "language: go\nbase: main\n")
+	f.upstream(".factory.yml", "base: main\n")
 	if err := f.step(h); err == nil {
 		t.Fatal("no error")
 	}

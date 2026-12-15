@@ -52,10 +52,9 @@ const tokenScale = 1000
 // tokens is n old cost units in tokens.
 func tokens(n float64) int64 { return int64(math.Round(n * tokenScale)) }
 
-const testConfig = `language: go
-base: main
-checks: ["true"]
-models: { builder: builder-model, reviewer: reviewer-model }
+const testConfig = `base: main
+gates: ["true"]
+models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 auto-publish: true
 protected: [Taskfile.yml]
 limits: { rounds: 3, step-timeout: 30s, step-turns: 2 }
@@ -618,7 +617,7 @@ func (f *fixture) builder(responses ...answer) {
 	f.rules(rule{Match: "ROLE: builder", Responses: responses})
 }
 
-// checks replaces the checks of the base branch, and more of the config.
+// checks replaces the gates of the base branch, and more of the config.
 func (f *fixture) checks(list string, replace ...string) {
 	f.t.Helper()
 	text := strings.Replace(testConfig, `["true"]`, "["+list+"]", 1)

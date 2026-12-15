@@ -301,7 +301,7 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	if err := gitx.RemoveTree(dir); err != nil {
 		return verdict{}, err
 	}
-	outcomes, err := check.Run(ctx, repo.Dir, cfg.Checks, dir, e.path(j.ID, "checks"+pidSuffix), cfg.Limits.StepTimeout)
+	outcomes, err := check.Run(ctx, repo.Dir, cfg.Gates, dir, e.path(j.ID, "checks"+pidSuffix), cfg.Limits.StepTimeout)
 	if err != nil {
 		// A check can make it impossible to run the next one.
 		if _, gone := os.Stat(repo.Dir + "/."); ctx.Err() == nil && len(outcomes) > 0 && gone != nil {
@@ -315,7 +315,7 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	} else if hash != pinned.hash {
 		return verdict{stuck: e.configMoved(j.ID)}, nil
 	}
-	if err := allRan(outcomes, cfg.Checks); err != nil {
+	if err := allRan(outcomes, cfg.Gates); err != nil {
 		return verdict{}, err
 	}
 	findings, err := afterChecks(ctx, *j, repo, into, outcomes)
@@ -431,7 +431,7 @@ func (e *Engine) digest(ctx context.Context, h *job.Handle, cfg config.Config, r
 	dir := e.Store.RoundDir(j.ID, j.Round)
 	res, err := e.runStep(ctx, h, e.primed(*j, runtime.Request{
 		Agent:          runtime.Tester,
-		Model:          cfg.Models.Tester,
+		Model:          cfg.Models.Manager,
 		Dir:            repo.Dir,
 		ReadOnly:       true,
 		Prompt:         prompt.Tester(check.Report(outcomes)),

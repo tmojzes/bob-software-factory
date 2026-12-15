@@ -18,14 +18,20 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/config"
 )
 
+// The languages init picks suggestions for. The config does not name one.
+const (
+	languageGo = "go"
+	languageJS = "javascript"
+)
+
 // detectLanguage is the language of the repo at dir, if only one can be.
 func detectLanguage(dir string) (string, error) {
 	goMod, js := present(filepath.Join(dir, "go.mod")), present(filepath.Join(dir, "package.json"))
 	switch {
 	case goMod && !js:
-		return config.Go, nil
+		return languageGo, nil
 	case js && !goMod:
-		return config.JavaScript, nil
+		return languageJS, nil
 	case goMod:
 		return "", errors.New("the repo has a go.mod and a package.json: name its language with --language go or --language javascript")
 	}
@@ -277,7 +283,7 @@ func plugNPlay(dir string) (bool, error) {
 // checkLanguage refuses a --language that is not one the factory knows, if
 // it was given.
 func checkLanguage(language string, given bool) error {
-	if !given || config.Known(language) {
+	if !given || language == languageGo || language == languageJS {
 		return nil
 	}
 	return usageError(fmt.Sprintf("--language %q is not one the factory knows: use go or javascript", language))

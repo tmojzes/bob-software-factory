@@ -131,7 +131,7 @@ func TestReadOnlySet(t *testing.T) {
 
 func TestProtectedPaths(t *testing.T) {
 	dir := tree(t, map[string]string{
-		".factory.yml":        "language: go\n",
+		".factory.yml":        "",
 		".factory/state.json": "{}\n",
 		"Taskfile.yml":        "version: 3\n",
 	})

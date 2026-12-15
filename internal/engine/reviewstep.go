@@ -300,7 +300,7 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*re
 	if pinned.hash != j.ConfigHash {
 		return nil, errConfigChanged
 	}
-	loaded, err := review.Load(ctx, pinned.reviewers, pinned.cfg.Language, pinned.cfg.Reviewers)
+	loaded, err := review.Load(ctx, pinned.reviewers, pinned.cfg.Reviewers)
 	if err != nil {
 		return nil, err
 	}
@@ -366,9 +366,9 @@ func names(reviewers []*reviewing) string {
 	return strings.Join(list, ", ")
 }
 
-// ask runs Bob for all these reviewers at once. It waits for all of them, and records what each one
-// cost and said. One that fails does not stop the others, unless that is
-// because Bob is unavailable.
+// ask runs Bob for all these reviewers at once. It waits for all of them, and
+// records what each one cost and said. One that fails does not stop the
+// others, unless that is because Bob is unavailable.
 func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, asked []*reviewing, prompts []string) error {
 	common := withinLimits(runtime.Request{Dir: repo.Dir, ReadOnly: true}, cfg.Limits)
 	// The reviewers run at once, so they share the job's one channel: a note

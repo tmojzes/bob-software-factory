@@ -14,10 +14,9 @@ import (
 )
 
 // localConfig is a local factory.yml with one check and one reviewer.
-const localConfig = `language: go
-checks: ["echo local"]
+const localConfig = `gates: ["echo local"]
 reviewers: [security]
-models: { builder: builder-model, reviewer: reviewer-model }
+models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 auto-publish: true
 protected: [Taskfile.yml]
 limits: { rounds: 3, step-timeout: 30s, step-turns: 2 }
@@ -247,7 +246,7 @@ func TestBadLocalConfig(t *testing.T) {
 	for name, bad := range map[string]func(t *testing.T, path string) (named string){
 		"does not parse": func(t *testing.T, path string) string { writeFile(t, path, "checks: [\n"); return path },
 		"unknown key":    func(t *testing.T, path string) string { writeFile(t, path, localConfig+"bogus: 1\n"); return path },
-		"invalid":        func(t *testing.T, path string) string { writeFile(t, path, "language: go\nbase: main\n"); return path },
+		"invalid":        func(t *testing.T, path string) string { writeFile(t, path, "base: main\n"); return path },
 		"a directory": func(t *testing.T, path string) string {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)

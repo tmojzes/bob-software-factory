@@ -11,14 +11,14 @@ import (
 
 func TestParseFileNamesOnlyThePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "factory.yml")
-	for _, src := range []string{"checks: [\n", "language: go\nchecks: [x]\nbogus: 1\n", "language: go\nbase: main\n", "checks: [x]\n"} {
+	for _, src := range []string{"gates: [\n", "gates: [x]\nbogus: 1\n", "base: main\n", "gates: [x]\n"} {
 		_, err := ParseFile(path, []byte(src))
 		if err == nil || strings.Count(err.Error(), path) != 1 || strings.Contains(err.Error(), Filename) {
 			t.Errorf("ParseFile(%q): err = %v, want one naming %s once and not %s", src, err, path, Filename)
 		}
 	}
 	// The repo's file is named as before.
-	if _, err := Parse([]byte("checks: [\n")); err == nil || !strings.HasPrefix(err.Error(), Filename+": ") {
+	if _, err := Parse([]byte("gates: [\n")); err == nil || !strings.HasPrefix(err.Error(), Filename+": ") {
 		t.Errorf("Parse: err = %v", err)
 	}
 }

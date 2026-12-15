@@ -324,7 +324,7 @@ func (e *Engine) baseConfig(base string, data []byte, err error) (config.Config,
 	}
 	cfg, err := config.Parse(data)
 	if err != nil {
-		return config.Config{}, fmt.Errorf("%s on origin/%s: %w", config.Filename, base, badConfig{err})
+		return config.Config{}, fmt.Errorf("%s on origin/%s: %w", config.Filename, base, err)
 	}
 	if cfg.Base != base {
 		return config.Config{}, fmt.Errorf("the base branch is %s according to %s, but %s according to %s on origin/%s: make them agree",
@@ -332,12 +332,6 @@ func (e *Engine) baseConfig(base string, data []byte, err error) (config.Config,
 	}
 	return cfg, nil
 }
-
-// badConfig is a config of the repo that does not parse or is not valid.
-type badConfig struct{ err error }
-
-func (b badConfig) Error() string { return b.err.Error() }
-func (b badConfig) Unwrap() error { return b.err }
 
 // localBase is the local config that was read with err, if it is for base.
 func (e *Engine) localBase(cfg config.Config, base string, err error) (config.Config, error) {

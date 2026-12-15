@@ -8,11 +8,10 @@ import (
 )
 
 // gatedConfig is testConfig without auto-publish: the owner opens the PR.
-const gatedConfig = `language: go
-base: main
-checks: ["true"]
+const gatedConfig = `base: main
+gates: ["true"]
 gateway: { profile: litellm }
-models: { builder: builder-model, reviewer: reviewer-model }
+models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 limits: { rounds: 1, step-timeout: 60s }
 `
 

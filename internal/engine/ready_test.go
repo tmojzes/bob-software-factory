@@ -54,8 +54,8 @@ func TestRunStopsAtReady(t *testing.T) {
 }
 
 // TestReworkFromReady: the owner sending a ready job back starts it over with
-// the builder, with its rounds and token budget renewed and the note for the
-// builder. A new commit is checked and reviewed again.
+// the builder, with its rounds renewed and the note for the builder. A new
+// commit is checked and reviewed again.
 func TestReworkFromReady(t *testing.T) {
 	f := newFixture(t)
 	f.noAutoPublish()

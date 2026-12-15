@@ -198,7 +198,7 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 	dir := e.Store.RoundDir(j.ID, j.Round)
 	res, err := e.runStep(ctx, h, e.primed(h.Job, runtime.Request{
 		Agent:            runtime.Builder,
-		Model:            cfg.Models.Builder,
+		Model:            cfg.Models.Worker,
 		Dir:              clone.Dir,
 		Prompt:           text,
 		Protected:        config.WithAlwaysProtected(cfg.Protected),
