@@ -371,7 +371,7 @@ func TestProtectedPathUndoneAfterRework(t *testing.T) {
 }
 
 func TestWeakenedConfigOnBranch(t *testing.T) {
-	const weak = `printf 'language: go\nbase: main\nchecks: [\"true\"]\nprotected: []\n' > `
+	const weak = `printf 'language: go\nbase: main\nchecks: ["true"]\nprotected: []\n' > `
 	for name, c := range map[string]struct{ sh, named string }{
 		"config":              {weak + ".factory.yml && git commit --quiet -am weak", ".factory.yml"},
 		"config renamed over": {weak + "w && git add w && git commit --quiet -m w && git mv -f w .factory.yml && git commit --quiet -m over", ".factory.yml"},

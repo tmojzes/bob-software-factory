@@ -17,8 +17,8 @@ import (
 // runes, so the limit is applied to both: size is the larger of the two.
 const maxBody = 65_000
 
-// maxCommand is how much of a check's command the body shows
-// (the non-passing check lines and the details summaries).
+// maxCommand is how much of a check's command the non-passing check lines
+// show; the details summaries clip commands to 100 (see checkDetails).
 const maxCommand = 300
 
 // Evidence is what the owner reads to decide on a PR. Everything in it is
@@ -297,18 +297,23 @@ func (l *layout) checks() string {
 	}
 	var s string
 	if passed == len(l.e.Checks) {
-		s = fmt.Sprintf("All %d checks passed.\n", len(l.e.Checks))
+		s = fmt.Sprintf("All %d checks passed", len(l.e.Checks))
+		if omitted > 0 {
+			s += fmt.Sprintf(", %d not shown", omitted)
+		}
+		s += ".\n"
 	} else {
-		s = fmt.Sprintf("%d of %d checks passed:\n", passed, len(l.e.Checks))
+		s = fmt.Sprintf("%d of %d checks passed", passed, len(l.e.Checks))
+		if omitted > 0 {
+			s += fmt.Sprintf(", %d not shown", omitted)
+		}
+		s += ":\n"
 		for _, c := range rows {
 			if c.Passed() {
 				continue
 			}
 			s += "- " + cell(c.Command) + ": " + result(c) + "\n"
 		}
-	}
-	if omitted > 0 {
-		s += fmt.Sprintf("\n_%d more checks omitted._\n", omitted)
 	}
 	return s + l.checkDetails(rows)
 }
@@ -387,7 +392,7 @@ func longestRun(s string, ch rune) int {
 
 // cell shows a command as code.
 func cell(command string) string {
-	command = strings.ReplaceAll(defuse(clip(oneLine(command), maxCommand)), "|", `\|`)
+	command = defuse(clip(oneLine(command), maxCommand))
 	ticks := strings.Repeat("`", longestRun(command, '`')+1)
 	if strings.HasPrefix(command, "`") || strings.HasSuffix(command, "`") {
 		command = " " + command + " "

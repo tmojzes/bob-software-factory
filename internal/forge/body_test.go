@@ -293,11 +293,11 @@ func TestBodyShowsEachTailOnce(t *testing.T) {
 	}
 }
 
-func TestBodyEscapesCommandsInTheTable(t *testing.T) {
+func TestBodyEscapesCommandsInTheChecksLine(t *testing.T) {
 	cs := []check.Outcome{{Command: "echo a | wc -l\nmake `x`", ExitCode: 1}}
 	body := Body(Evidence{Checks: cs})
-	if !strings.Contains(body, "``echo a \\| wc -l make `x```") && !strings.Contains(body, "`` echo a \\| wc -l make `x` ``") {
-		t.Errorf("command is not safe in the checks line:\n%s", body)
+	if !strings.Contains(body, "``echo a | wc -l make `x```") && !strings.Contains(body, "`` echo a | wc -l make `x` ``") {
+		t.Errorf("command is not shown as it is in the checks line:\n%s", body)
 	}
 	if !strings.Contains(body, ": fail (exit 1)") {
 		t.Errorf("the failing check is not named:\n%s", body)

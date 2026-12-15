@@ -167,7 +167,6 @@ func TestApproveRenews(t *testing.T) {
 func TestReworkPR(t *testing.T) {
 	f := newFixture(t)
 	first := f.publishedJob()
-	bodyBefore := body(t)
 	p := f.pulls()
 	p.feedback = "### retry.go:3\n\nThis leaks."
 
@@ -190,8 +189,16 @@ func TestReworkPR(t *testing.T) {
 	if pushes := f.pushes(); !slices.Equal(pushes, []string{first.CheckedHead, j.CheckedHead}) {
 		t.Errorf("pushes = %v", pushes)
 	}
-	if after := body(t); after == bodyBefore || !strings.Contains(after, "Rounds: 2") {
-		t.Errorf("body:\n%s", after)
+	// The reworked PR carries the same spec, checks and verdicts here, so its
+	// body may read the same; what must happen is that it was sent again.
+	edited := false
+	for _, c := range fakebin.GHCalls(t) {
+		if slices.Contains(c.Args, "edit") && slices.Contains(c.Args, first.PRURL) {
+			edited = true
+		}
+	}
+	if !edited {
+		t.Errorf("the PR was not edited with the rebuilt body:\n%s\nbody:\n%s", f.out, body(t))
 	}
 }
 

@@ -60,7 +60,10 @@ func TestHappyPath(t *testing.T) {
 	if j := f.job(1); !near(j.Cost, 0.75) || j.Round != 1 || j.RoundsLeft != 3 {
 		t.Errorf("job = %+v", j)
 	}
-	contains(t, body(t), "## Spec", "## Checks", "## Review verdicts", "Rounds: 1", "Cost: $0.75")
+	contains(t, body(t), "Downloads are retried.", "All 1 checks passed.", "Reviews: ", "VERDICT: PASS")
+	if strings.Contains(body(t), "Rounds:") || strings.Contains(body(t), "Cost:") {
+		t.Errorf("body:\n%s", body(t))
+	}
 	for _, line := range []string{
 		"job 1 (retry downloads): building, round 0, cost 0.00\n",
 		"job 1 (retry downloads): checking, round 1, cost 0.50\n",
