@@ -573,6 +573,24 @@ func TestGroupIsOursReaper(t *testing.T) {
 			t.Error("a member with a living parent elsewhere was ours")
 		}
 	})
+
+	t.Run("unrelated long-lived parent is left alone", func(t *testing.T) {
+		// The parent started before the recorded window, which the rejected
+		// pre-window-parent rule treated as a reaper. It is not init, not the
+		// recorded reaper, and not in the group, so the member is left alone.
+		g := group{
+			PGID:          100,
+			Reaper:        subreaper.pid,
+			StartedAfter:  boot.Add(time.Minute),
+			StartedBefore: boot.Add(time.Minute + time.Second),
+		}
+		unrelated := process{pid: 400, ppid: 1, pgid: 1, started: boot}
+		m := member
+		m.ppid = unrelated.pid
+		if g.isOurs([]process{initProcess, subreaper, unrelated, m}) {
+			t.Error("a member with an unrelated long-lived parent was ours")
+		}
+	})
 }
 
 // A Bob session marks everything it runs, and bob refuses to start under
