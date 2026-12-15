@@ -1,0 +1,28 @@
+version: '3'
+
+tasks:
+  build:
+    desc: build every package
+    cmds: [go build ./...]
+
+  test:
+    desc: run the whole suite (the engine package alone can take minutes)
+    cmds: [go test ./... -count=1 -timeout 30m]
+
+  test:race:
+    desc: run the whole suite under the race detector, slower; the raised
+      timeout is not optional on a slow machine, the engine package runs
+      past Go's default ten minutes under -race there
+    cmds: [go test ./... -race -count=1 -timeout 30m]
+
+  vet:
+    desc: vet every package
+    cmds: [go vet ./...]
+
+  lint:
+    desc: golangci-lint, the configuration this repo carries (.golangci.yml)
+    cmds: [golangci-lint run]
+
+  vuln:
+    desc: govulncheck over every package
+    cmds: [govulncheck ./...]
