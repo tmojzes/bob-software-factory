@@ -54,7 +54,7 @@ You can also drive the factory from inside a Bob session; see
 
 The jobs in the state directory survive the move from `bob run`, but their
 cost figures do not: the old factory counted Bobcoins and this one counts
-tokens, so a job's recorded spend and budget are reset to zero when its
+tokens, so a job's recorded spend is reset to zero when its
 `job.json` is read. The job itself, its stage, spec and files are kept, and the
 next save rewrites `job.json` in the new shape. An existing `.factory.yml` with
 `step-cost` or `job-cost` is refused; see [.factory.yml](#factoryyml).
@@ -66,7 +66,7 @@ will do.
 
     factory init                 write a starter .factory.yml, once per repo
     factory init --local         or one of your own, outside the repo
-    factory init --model ID      the same, with every agent role on model ID
+    factory init --model ID      the same, with the manager and worker on model ID
     factory init --profile P     the same, for the gateway profile P (bob or litellm)
     factory add "<feature>"      queue a feature
     factory spec                 have the spec writer write the spec of every queued job
@@ -271,8 +271,9 @@ A config from an older factory is refused by `spec`, `approve`, `run`, `rework`,
   `limits.job-cost`: remove them. The factory has no token limits.
 
 For a repo file, the change must be committed and pushed to the base branch. A
-job that was checked under an older file is checked again before it is
-published.
+job that was checked under an older config, the repo's or your local one, is
+checked again before it is published, also when that config can no longer be
+read, as one in the old format.
 
 An entry of `protected` is an exact path, a directory if it ends in `/`, or a
 pattern if it has `*`, `?` or `[`. A `*` does not match `/`, and upper and lower
