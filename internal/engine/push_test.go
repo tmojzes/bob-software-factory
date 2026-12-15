@@ -145,9 +145,12 @@ func TestPushThatFailsAfterItArrived(t *testing.T) {
 func TestCleanupFailureAfterPush(t *testing.T) {
 	f := newFixture(t)
 	f.mergedJob()
-	trees := filepath.Join(f.owner, ".git", "worktrees")
-	t.Cleanup(func() { os.Chmod(trees, 0o700) })
-	f.prePush("chmod 500 '" + trees + "'\n")
+	// The push has its own worktree, and its cleanup reads the worktree's
+	// administrative entry in the owner's repository. A directory where git
+	// expects the entry's locked file makes that read fail, for root and
+	// anyone else. A read-only .git/worktrees would not stop root.
+	admin := filepath.Join(f.owner, ".git", "worktrees", "verify.push")
+	f.prePush("rm -rf '" + admin + "/locked' && mkdir '" + admin + "/locked'\n")
 	f.run()
 	f.published(1)
 	contains(t, f.out.String(), "origin has the commit", "worktree")

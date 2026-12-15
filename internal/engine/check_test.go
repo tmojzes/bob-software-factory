@@ -522,14 +522,13 @@ func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 		"no repository":  "rm -rf .git",
 		"bad config":     work + " && echo '[' > .git/config",
 		"no branch":      "git update-ref -d HEAD",
-		"unreadable":     work + " && chmod 000 .",
+		"unreadable":     work + ` && d=$PWD && cd .. && rm -rf "$d" && echo x > "$d"`,
 		"pipe":           work + " && rm .git/HEAD && mkfifo .git/HEAD",
 		"refs in tables": work + " && git refs migrate --ref-format=reftable",
 		"missing object": work + ` && o=$(git rev-parse 'HEAD^{tree}') && rm -f .git/objects/$(echo $o | cut -c1-2)/$(echo $o | cut -c3-)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			t.Cleanup(func() { os.Chmod(f.path(1, "clone"), 0o700) })
 			f.builder(answer{Sh: sh})
 			h := f.building(specText("T"))
 			if err := f.step(h); err != nil {
@@ -635,12 +634,11 @@ func TestChecksThatBreakTheirCheckout(t *testing.T) {
 		"orphan branch":    `"git checkout --quiet --orphan x"`,
 		"other worktree":   `"git config core.worktree /nonexistent"`,
 		"no directory":     `"rm -rf \"$PWD\""`,
-		"unreadable":       `"chmod 000 ."`,
+		"unreadable":       `"rm -rf .git && echo x > .git"`,
 		"and then another": `"rm -rf \"$PWD\"", "true"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			t.Cleanup(func() { os.Chmod(f.path(1, "verify"), 0o700) })
 			f.checks(checks)
 			f.builder(answer{Sh: work})
 			h := f.building(specText("T"))

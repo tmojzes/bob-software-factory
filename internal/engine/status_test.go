@@ -282,13 +282,17 @@ func TestSettleSavesBeforeItRemoves(t *testing.T) {
 	f.openJob()
 	f.fill(1)
 	p.states[prURL(1)], p.states[prURL(2)] = "MERGED", "MERGED"
-	dir := f.store.Dir(1)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	// An immutable job.json is replaced by neither root nor anyone else, so
+	// the save of job 1 fails on this machine as on the owner's. A read-only
+	// job directory would not stop root, and a directory in place of job.json
+	// would stop Store.List and Acquire from reading the job at all, before
+	// the save the test is about is reached.
+	makeImmutable(t, f.path(1, "job.json"))
+	t.Cleanup(func() { clearImmutable(t, f.path(1, "job.json")) })
 	err := f.engine.Settle(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "job 1") {
+	// job.json in the error tells that it is the save that failed, rather
+	// than the store being unreadable.
+	if err == nil || !strings.Contains(err.Error(), "job 1") || !strings.Contains(err.Error(), "job.json") {
 		t.Errorf("err = %v", err)
 	}
 	if f.job(1).Stage != job.PROpen || f.job(2).Stage != job.Done || !exists(f.path(1, "clone/dir/x")) {
