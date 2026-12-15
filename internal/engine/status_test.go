@@ -282,11 +282,14 @@ func TestSettleSavesBeforeItRemoves(t *testing.T) {
 	f.openJob()
 	f.fill(1)
 	p.states[prURL(1)], p.states[prURL(2)] = "MERGED", "MERGED"
-	// An immutable job.json is replaced by neither root nor anyone else, so
-	// the save of job 1 fails on this machine as on the owner's. A read-only
-	// job directory would not stop root, and a directory in place of job.json
-	// would stop Store.List and Acquire from reading the job at all, before
-	// the save the test is about is reached.
+	// The save of job 1 must fail mid-settle. An immutable job.json is
+	// replaced by neither root nor anyone else; without the capability to
+	// set that flag, a non-root owner makes the job's directory read-only
+	// instead, and root without the capability skips, since no pre-set
+	// failure reaches the save there. A read-only directory would not stop
+	// root, and a directory in place of job.json would stop Store.List and
+	// Acquire from reading the job at all, before the save the test is
+	// about is reached.
 	jobFile := f.path(1, "job.json")
 	if makeImmutable(t, jobFile) {
 		t.Cleanup(func() { clearImmutable(t, jobFile) })
