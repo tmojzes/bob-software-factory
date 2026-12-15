@@ -47,7 +47,11 @@ the gates. Tasks run in parallel, and so do the workers within a task.
 - Each task has a **manager**. It decides the split, the steps and the
   replanning, and checks the work for ways around the gates.
 - Tasks run in **parallel**. Within a task, **workers run in parallel, each in
-  its own git worktree**.
+  its own git checkout**: a clone per worker that shares objects with the
+  task's repository (`git clone --shared`), not a `git worktree`. The owner
+  chose this over worktrees because worktrees share config and hooks, which
+  would let a worker's settings run inside the factory's own git calls (see
+  [Worker clones](#worker-clones)).
 - **No token budgets.** `limits.step-tokens` and `limits.job-tokens` are
   removed, and nothing stops on tokens.
 - `factory init` has **a model propose the gates** by reading the repo.
@@ -255,8 +259,8 @@ is asked again once, with the parse error, as the spec writer is today.
    piece has a worker instruction and the files or area it expects to touch.
    At most `limits.workers`.
 2. **Work.** Each piece gets a worker: an agent step on `models.worker` with
-   today's builder tools, run in its own worktree (see
-   [Worktrees](#worktrees)) on its own branch, started from the task branch's
+   today's builder tools, run in its own clone (see
+   [Worker clones](#worker-clones)) on its own branch, started from the task branch's
    current head. Workers run in parallel and must commit their work. A worker
    may run the gates itself with its `bash` tool. That's for its own use and
    counts for nothing.
@@ -339,16 +343,27 @@ doesn't move.
 Tokens are still counted and shown (`status`, `tui`, per task and per
 worker), but nothing acts on them.
 
-### Worktrees
+### Worker clones
 
-*My call on where they live:* the task's clone in its state folder (today's
-`clone/`) becomes the manager's repository. Each worker gets
-`git worktree add <task>/workers/<n> -b worker/<n> <task-head>` from that
-clone. Worktrees share the clone's objects, so starting a worker is cheap. The
-owner's own repository, working tree and worktree list are never touched,
-keeping today's promise. Worker worktrees and branches are removed after
-their branch is merged or dropped. The fresh verify checkout stays separate,
-as today.
+The rule from `internal/engine/engine.go` holds: once an agent controls a
+repository, the factory runs none of its own git commands in it, so hooks,
+`core.fsmonitor`, filter and merge drivers an agent wrote never run inside a
+factory git call.
+
+- **The task repository** (`<task>/task/`, trusted): made and written only
+  by the factory. It holds the task branch. Merges of worker branches happen
+  here.
+- **Worker clones** (`<task>/workers/<n>/`, untrusted): made by the factory
+  with `git clone --shared` from the task repository, at the task head, on
+  branch `worker/<n>`. Objects aren't copied, so starting a worker is cheap.
+  After it is made, the factory runs no git in it.
+- **Taking a worker's work:** the task repository fetches `worker/<n>` from
+  the worker clone, the way `Checkout.FetchJob` takes the builder's branch
+  from today's job clone. Uncommitted work is found by looking at files, as
+  today.
+- Worker clones are removed after their branch is merged or dropped. The
+  fresh verify checkout stays separate, as today. The owner's own repository,
+  working tree, branches and worktree list are never touched.
 
 ### Parallel tasks
 
