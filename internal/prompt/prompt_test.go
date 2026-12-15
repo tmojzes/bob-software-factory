@@ -162,7 +162,7 @@ func TestSpecPromptNamesNoStack(t *testing.T) {
 	if strings.Contains(p, "go test") {
 		t.Error("spec-writer prompt names go test")
 	}
-	if !strings.Contains(p, "the test function to add and the command that runs it") {
+	if !strings.Contains(p, "the test function to add and the command that runs it, or the command that shows it") {
 		t.Error("spec-writer prompt lacks the neutral proof example")
 	}
 }
@@ -420,7 +420,8 @@ func TestGatesAsksAgainWithTheParseError(t *testing.T) {
 	}
 	fenced(t, Gates("no JSON object ```"), "no JSON object ```")
 	p := Gates("")
-	for _, want := range []string{"Taskfile", "Makefile", "justfile", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "README", "\"gates\"", "\"protected\"", "\"base\"", "./node_modules/.bin/eslint ."} {
+	for _, want := range []string{"Taskfile", "Makefile", "justfile", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "README", "\"gates\"", "\"protected\"", "\"base\"", "./node_modules/.bin/eslint .",
+		"and the configuration of any CI system other than GitHub Actions, such as .gitlab-ci.yml, .circleci/, Jenkinsfile, azure-pipelines.yml or .buildkite/ (.github/workflows/ is always protected)"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("no %q in:\n%s", want, p)
 		}

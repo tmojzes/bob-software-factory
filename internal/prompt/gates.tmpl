@@ -15,7 +15,7 @@ How to find the gates:
 - Propose the commands that show the repository is healthy: build, tests, lint, type checks and vulnerability scans, as the repository's CI and docs run them.
 - Prefer a direct tool command over a script that the repository defines in a file a change could edit. For example, propose `./node_modules/.bin/eslint .` rather than `npm run lint`. When a gate has to run such a script, list the file that defines it as protected.
 - Say for each gate where it came from: the file, and the job or the section in it, such as `.github/workflows/ci.yml, job "lint"`.
-- List as protected the files that the gates depend on: task runner files, and linter, test and build configuration. Give each one as an exact path from the top of the repository, or a directory ending in `/`, and say why.
+- List as protected the files that the gates depend on: task runner files, and linter, test and build configuration, and the configuration of any CI system other than GitHub Actions, such as .gitlab-ci.yml, .circleci/, Jenkinsfile, azure-pipelines.yml or .buildkite/ (.github/workflows/ is always protected). Give each one as an exact path from the top of the repository, or a directory ending in `/`, and say why.
 - Give a base only if the docs or the CI name a branch other than the default one that changes are made against. Otherwise leave it out.
 - If you find no command that shows the repository is healthy, give an empty list of gates. Do not make one up.
 
