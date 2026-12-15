@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,31 +17,28 @@ import (
 // runes, so the limit is applied to both: size is the larger of the two.
 const maxBody = 65_000
 
-// maxCommand is how much of a check's command the table shows.
+// maxCommand is how much of a check's command the non-passing check lines
+// show; the details summaries clip commands to 100 (see checkDetails).
 const maxCommand = 300
 
 // Evidence is what the owner reads to decide on a PR. Everything in it is
 // data: the spec, command output and Bob's words are shown, never obeyed.
 type Evidence struct {
-	SpecMD        string
-	ProtectedDiff string
-	Unproven      []string
-	Checks        []check.Outcome
+	SpecMD, Goal, ProtectedDiff string
+	Unproven                    []string
+	Checks                      []check.Outcome
 	// CheckTails holds the end of each check's output, by command.
 	CheckTails map[string]string
 	// Verdicts holds each reviewer's full message by reviewer name. The first
 	// line of a message is its verdict.
 	Verdicts map[string]string
-	Rounds   int
-	// Cost is the tokens the job used.
-	Cost     int64
 }
 
 // Body writes the PR description for e. It is at most 65,000 characters, by
 // Go's count and by GitHub's. When the evidence is longer, output tails are
 // cut first (largest first), then the spec, then the protected diff; each
-// says that it was cut. The check table, the verdicts, the unproven behaviour,
-// rounds and cost stay, unless they alone are too long, and then verdicts
+// says that it was cut. The checks line, the verdicts, the unproven behaviour
+// and the goal stay, unless they alone are too long, and then verdicts
 // shrink to their first line, and after that the lists say how many items
 // they leave out.
 func Body(e Evidence) string {
@@ -131,7 +127,7 @@ func (c *cut) note(dropped int) string {
 	if c.fromEnd {
 		end = "start"
 	}
-	return fmt.Sprintf("_%s cut: %d characters omitted from the %s. The full text is in the job folder._\n", c.what, dropped, end)
+	return fmt.Sprintf("_%s cut: %d characters omitted from the %s._\n", c.what, dropped, end)
 }
 
 // layout is the body, with what has been cut so far.
@@ -220,7 +216,7 @@ func (l *layout) largestFit(shown *int, max int) int {
 }
 
 func hardCut(s string) string {
-	const note = "\n\n_The rest was cut to fit the limit. The full text is in the job folder._\n"
+	const note = "\n\n_The rest was cut to fit the limit._\n"
 	r := []rune(s)
 	for len(r) > 0 && size(string(r))+size(note) > maxBody {
 		r = r[:len(r)-max(1, (size(string(r))+size(note)-maxBody)/2)]
@@ -234,6 +230,12 @@ func hardCut(s string) string {
 
 func (l *layout) render() string {
 	var sections []string
+	if goal := inline(clip(l.e.Goal, 1000)); goal != "" {
+		sections = append(sections, goal+"\n")
+	}
+	if s := l.unproven(); s != "" {
+		sections = append(sections, s)
+	}
 	if len(l.diff.text) > 0 {
 		kept, dropped := l.diff.kept()
 		s := "## Protected files changed\n\nThe build changed files the factory protects. Read this diff first.\n\n"
@@ -242,25 +244,29 @@ func (l *layout) render() string {
 		}
 		sections = append(sections, s+l.diff.note(dropped))
 	}
-	sections = append(sections, l.unproven())
+	if s := l.checks(); s != "" {
+		sections = append(sections, s)
+	}
+	if s := l.verdicts(); s != "" {
+		sections = append(sections, s)
+	}
 	if len(l.spec.text) > 0 {
 		kept, dropped := l.spec.kept()
-		s := "## Spec\n\n"
+		s := "<details>\n<summary>The full spec</summary>\n\n"
 		if kept != "" {
 			s += fenced(kept, "")
 		}
-		sections = append(sections, s+l.spec.note(dropped))
+		sections = append(sections, s+l.spec.note(dropped)+"\n</details>\n")
 	}
-	sections = append(sections, l.checks(), l.verdicts(), l.roundsAndCost())
 	return strings.Join(sections, "\n")
 }
 
 func (l *layout) unproven() string {
+	if len(l.e.Unproven) == 0 {
+		return ""
+	}
 	s := "## Unproven behaviour\n\n"
 	items := l.e.Unproven
-	if len(items) == 0 {
-		return s + "None reported.\n"
-	}
 	omitted := 0
 	if l.unprovenShown >= 0 && l.unprovenShown < len(items) {
 		items, omitted = items[:l.unprovenShown], len(items)-l.unprovenShown
@@ -269,28 +275,53 @@ func (l *layout) unproven() string {
 		s += "- " + inline(clip(item, 2000)) + "\n"
 	}
 	if omitted > 0 {
-		s += fmt.Sprintf("\n_%d more items omitted. The full list is in the job folder._\n", omitted)
+		s += fmt.Sprintf("\n_%d more items omitted._\n", omitted)
 	}
 	return s
 }
 
 func (l *layout) checks() string {
-	s := "## Checks\n\n"
 	if len(l.e.Checks) == 0 {
-		return s + "No checks ran.\n"
+		return ""
 	}
 	rows := l.e.Checks
 	omitted := 0
 	if l.checksShown >= 0 && l.checksShown < len(rows) {
 		rows, omitted = rows[:l.checksShown], len(rows)-l.checksShown
 	}
-	s += "| Command | Result | Time |\n|---|---|---|\n"
-	for _, c := range rows {
-		s += fmt.Sprintf("| %s | %s | %s |\n", cell(c.Command), result(c), c.Duration.Round(100*time.Millisecond))
+	passed := 0
+	for _, c := range l.e.Checks {
+		if c.Passed() {
+			passed++
+		}
 	}
-	if omitted > 0 {
-		s += fmt.Sprintf("\n_%d more checks omitted. They are in the job folder._\n", omitted)
+	var s string
+	if passed == len(l.e.Checks) {
+		s = fmt.Sprintf("All %d checks passed", len(l.e.Checks))
+		if omitted > 0 {
+			s += fmt.Sprintf(", %d not shown", omitted)
+		}
+		s += ".\n"
+	} else {
+		s = fmt.Sprintf("%d of %d checks passed", passed, len(l.e.Checks))
+		if omitted > 0 {
+			s += fmt.Sprintf(", %d not shown", omitted)
+		}
+		s += ":\n"
+		for _, c := range rows {
+			if c.Passed() {
+				continue
+			}
+			s += "- " + cell(c.Command) + ": " + result(c) + "\n"
+		}
 	}
+	return s + l.checkDetails(rows)
+}
+
+// checkDetails gives the output of each check that has a tail, in a block of
+// its own.
+func (l *layout) checkDetails(rows []check.Outcome) string {
+	s := ""
 	for i, c := range rows {
 		tail, ok := l.tails[i]
 		if !ok {
@@ -317,30 +348,26 @@ func result(c check.Outcome) string {
 }
 
 func (l *layout) verdicts() string {
-	s := "## Review verdicts\n\n"
 	if len(l.e.Verdicts) == 0 {
-		return s + "No reviewer gave a verdict.\n"
+		return ""
 	}
 	names := make([]string, 0, len(l.e.Verdicts))
 	for name := range l.e.Verdicts {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	for i, name := range names {
+	line := make([]string, 0, len(names))
+	blocks := make([]string, 0, len(names))
+	for _, name := range names {
 		verdict, rest, _ := strings.Cut(strings.TrimSpace(l.e.Verdicts[name]), "\n")
-		if i > 0 {
-			s += "\n"
-		}
-		s += "### " + inline(name) + "\n\n" + inline(clip(verdict, 1000)) + "\n"
+		line = append(line, inline(name)+": "+inline(clip(verdict, 200)))
+		block := "<details>\n<summary>" + inline(name) + "</summary>\n\n" + inline(clip(verdict, 1000)) + "\n"
 		if rest = strings.TrimSpace(rest); rest != "" && !l.verdictsShort {
-			s += "\n" + fenced(rest, "")
+			block += "\n" + fenced(rest, "")
 		}
+		blocks = append(blocks, block+"\n</details>\n")
 	}
-	return s
-}
-
-func (l *layout) roundsAndCost() string {
-	return fmt.Sprintf("## Rounds and tokens\n\n- Rounds: %d\n- Tokens: %d\n", l.e.Rounds, l.e.Cost)
+	return "Reviews: " + strings.Join(line, " · ") + "\n\n" + strings.Join(blocks, "\n")
 }
 
 // fenced puts text in a code fence longer than any run of backticks in it, so
@@ -363,9 +390,9 @@ func longestRun(s string, ch rune) int {
 	return longest
 }
 
-// cell shows a command as code inside a table cell.
+// cell shows a command as code.
 func cell(command string) string {
-	command = strings.ReplaceAll(defuse(clip(oneLine(command), maxCommand)), "|", `\|`)
+	command = defuse(clip(oneLine(command), maxCommand))
 	ticks := strings.Repeat("`", longestRun(command, '`')+1)
 	if strings.HasPrefix(command, "`") || strings.HasSuffix(command, "`") {
 		command = " " + command + " "
@@ -398,10 +425,11 @@ func oneLine(s string) string {
 const zeroWidthSpace = "\u200b"
 
 var (
-	ghRef      = regexp.MustCompile(`(?i)(GH-)([0-9])`)
-	closesLink = regexp.MustCompile(`(?i)\b([cfr])(lose[sd]?|ix(?:e[sd])?|esolve[sd]?)\b(:?\s+<?https?://)`)
-	listMarker = regexp.MustCompile(`^([0-9]{1,9})([.)])`)
-	htmlEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;")
+	ghRef       = regexp.MustCompile(`(?i)(GH-)([0-9])`)
+	closesLink  = regexp.MustCompile(`(?i)\b([cfr])(lose[sd]?|ix(?:e[sd])?|esolve[sd]?)\b(:?\s+<?https?://)`)
+	listMarker  = regexp.MustCompile(`^([0-9]{1,9})([.)])`)
+	htmlEscape  = strings.NewReplacer("&", "&amp;", "<", "&lt;")
+	inlineMarks = strings.NewReplacer("[", `\[`, "*", `\*`, "(", `\(`, ")", `\)`)
 )
 
 // defuse puts a zero-width space after every @ and #, after GH- before a
@@ -416,10 +444,10 @@ func defuse(s string) string {
 
 // inline is how text that Bob or a command produced appears outside a code
 // fence: one line, with HTML, links, mentions, references and anything that
-// would start a Markdown block escaped, so that it can only be text.
+// would render as Markdown escaped, so that it can only be text.
 func inline(s string) string {
 	s = defuse(htmlEscape.Replace(oneLine(s)))
-	s = strings.ReplaceAll(s, "[", `\[`)
+	s = inlineMarks.Replace(s)
 	switch {
 	case s == "":
 	case strings.ContainsRune("-+*_>|=`~", rune(s[0])):

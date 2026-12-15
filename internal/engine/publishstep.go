@@ -40,6 +40,7 @@ type proof struct {
 	// cfg is the config that the commit was checked with.
 	cfg      config.Config
 	specMD   string
+	goal     string
 	unproven []string
 	outcomes []check.Outcome
 	messages map[string]string
@@ -78,7 +79,7 @@ func (e *Engine) publishStep(ctx context.Context, h *job.Handle, cfg config.Conf
 	if moved {
 		p.unproven = append(p.unproven, fmt.Sprintf("The base branch %s has moved since this was checked. It was checked with %s at commit %s.", cfg.Base, cfg.Base, p.base))
 	}
-	body, err := e.body(ctx, *j, p)
+	body, err := e.body(ctx, p)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -130,7 +131,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	if err != nil {
 		return proof{}, err
 	}
-	p.specMD, p.unproven = specMD, slices.Clone(approved.Unproven)
+	p.specMD, p.goal, p.unproven = specMD, approved.Goal, slices.Clone(approved.Unproven)
 
 	after, err := p.repo.After(ctx)
 	if ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout) {
@@ -328,7 +329,7 @@ func (e *Engine) notPublished(ctx context.Context, h *job.Handle, host string, e
 
 // body is the description of the PR. It is errUnproven if the output of a
 // check cannot be read.
-func (e *Engine) body(ctx context.Context, j job.Job, p proof) (string, error) {
+func (e *Engine) body(ctx context.Context, p proof) (string, error) {
 	paths, err := p.repo.ChangedPaths(ctx, p.base)
 	if err != nil {
 		return "", err
@@ -349,13 +350,12 @@ func (e *Engine) body(ctx context.Context, j job.Job, p proof) (string, error) {
 	}
 	return forge.Body(forge.Evidence{
 		SpecMD:        p.specMD,
+		Goal:          p.goal,
 		ProtectedDiff: diff,
 		Unproven:      p.unproven,
 		Checks:        p.outcomes,
 		CheckTails:    tails,
 		Verdicts:      p.messages,
-		Rounds:        j.Round,
-		Cost:          j.Cost,
 	}), nil
 }
 
