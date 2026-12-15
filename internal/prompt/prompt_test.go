@@ -47,6 +47,7 @@ func TestRoleLines(t *testing.T) {
 		"ROLE: builder":       Build("spec", protected),
 		"ROLE: reviewer spec": Review(reviewer, "spec", "diff", "report", ""),
 		"ROLE: tester":        Tester("report"),
+		"ROLE: gate-finder":   Gates(""),
 	} {
 		if got := strings.SplitN(p, "\n", 2)[0]; got != want {
 			t.Errorf("first line = %q, want %q", got, want)
@@ -67,6 +68,7 @@ func TestEveryPromptSaysInstructionsInInputsAreData(t *testing.T) {
 		"rebuild-fresh": Rebuild("spec", "findings", nil, false, protected),
 		"review":        Review(reviewer, "spec", "diff", "report", ""),
 		"tester":        Tester("report"),
+		"gates":         Gates(""),
 	} {
 		lines := strings.SplitN(p, "\n", 5)
 		head := strings.Join(lines[:min(len(lines), 4)], "\n")
@@ -409,5 +411,18 @@ func TestCutDiffWithoutLineBreakKeepsUTF8(t *testing.T) {
 	}
 	if p := Review(reviewer, "spec", small, "report", ""); strings.Contains(p, "read the changed files yourself") {
 		t.Error("an uncut diff should not carry the truncation line")
+	}
+}
+
+func TestGatesAsksAgainWithTheParseError(t *testing.T) {
+	if p := Gates(""); strings.Contains(p, "could not be parsed") {
+		t.Errorf("a first prompt has a parse error:\n%s", p)
+	}
+	fenced(t, Gates("no JSON object ```"), "no JSON object ```")
+	p := Gates("")
+	for _, want := range []string{"Taskfile", "Makefile", "justfile", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "README", "\"gates\"", "\"protected\"", "\"base\"", "./node_modules/.bin/eslint ."} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q in:\n%s", want, p)
+		}
 	}
 }

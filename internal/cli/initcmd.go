@@ -1,24 +1,18 @@
 package cli
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
-	"time"
 
-	"go.yaml.in/yaml/v3"
-
-	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
+	"github.com/tmojzes/bob-software-factory/internal/prompt"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 // defaultModel is the model of every agent role that the starter config names,
@@ -26,37 +20,17 @@ import (
 // the gateway is known to serve.
 const defaultModel = "premium-shell"
 
-var (
-	// taskfiles are the names that a Taskfile may have.
-	taskfiles = []string{"Taskfile.yml", "Taskfile.yaml", "taskfile.yml"}
-	// usefulTasks are the tasks that are suggested as checks, in this order.
-	usefulTasks = []string{"build", "test", "lint", "vuln"}
-	// linterConfigs are the names that a golangci-lint configuration may have.
-	linterConfigs = []string{".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"}
-	// plainChecks are suggested if there are no such tasks.
-	plainChecks = []string{"go build ./...", "go test -race ./...", "go vet ./..."}
-)
+// gateAttempts is how many times the gate finder is asked: once more if its
+// reply could not be read.
+const gateAttempts = 2
 
-const (
-	// maxReason is how many characters of why a check fails are shown.
-	maxReason = 200
-	// maxLastLine is how much of the end of a check's output is read for that.
-	maxLastLine = 8 << 10
-)
-
-// tried is a suggested check, and how it fails, or "": status for the file,
-// and failure, with the last line of the output, for the terminal only, since
-// that line may hold a path of the owner's or a secret. untried is a check
-// that was not run, since one it needs failed.
-type tried struct {
-	command, status, failure string
-	untried                  bool
-}
-
-// init writes a .factory.yml with the checks that pass today, or with --local
-// the owner's own config for the repo. It only writes that file, and commits
-// nothing. What the checks change is told.
+// init writes a .factory.yml with the gates that a model proposes from
+// reading the repo, or with --local the owner's own config for the repo. It
+// runs none of them, only writes that file, and commits nothing.
 func (a *app) init(ctx context.Context, _ []string) error {
+	if err := checkKey(); err != nil {
+		return err
+	}
 	owner, err := here(ctx)
 	if err != nil {
 		return err
@@ -73,8 +47,8 @@ func (a *app) init(ctx context.Context, _ []string) error {
 			return err
 		}
 		path, header, mode = filepath.Join(dir, config.LocalFile), localHeader, 0o600
-		a.stopped = fmt.Sprintf("stopped: no local config was written to %s", path)
 	}
+	a.stopped = fmt.Sprintf("stopped: no config was written to %s", path)
 	if _, err := os.Lstat(path); err == nil {
 		return alreadyThere(path)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -84,46 +58,26 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	if err != nil {
 		return err
 	}
-	language := a.language
-	if language == "" {
-		if language, err = detectLanguage(owner.Dir); err != nil {
-			return err
-		}
-	}
-	cfg, err := defaults(language, cmp.Or(a.model, defaultModel))
+	defaults, err := initDefaults(a.profile)
 	if err != nil {
 		return err
 	}
-	cfg.Base = base
-	var commands, notes []string
-	var needsFirst func(string) bool
-	if language == languageJS {
-		if commands, notes, err = suggestJavaScript(owner.Dir); err != nil {
-			return err
-		}
-		needsFirst = needsInstall
-	} else {
-		taskfile, suggested, err := suggest(owner.Dir)
-		if err != nil {
-			return err
-		}
-		commands = suggested
-		cfg.Protected = append(cfg.Protected, unprotected(owner.Dir, taskfile, cfg)...)
-	}
-	for _, note := range notes {
-		a.stdout.printf("%s\n", note)
-	}
-
-	results, err := a.try(ctx, owner, commands, cfg.Limits.StepTimeout, needsFirst)
+	runner, err := newRunner(defaults.Gateway)
 	if err != nil {
 		return err
 	}
-	passed := slices.DeleteFunc(slices.Clone(results), func(t tried) bool { return t.failure != "" })
-	text, err := starter(cfg, results, header)
+	model := cmp.Or(a.model, defaultModel)
+	a.stdout.printf("%s reads the repo to propose its gates\n", model)
+	p, unread, err := proposeGates(ctx, runner, owner.Dir, model, defaults.Limits)
 	if err != nil {
 		return err
 	}
-	if len(passed) > 0 {
+	base = cmp.Or(p.Base, base)
+	text, err := starter(p, base, model, a.profile, header)
+	if err != nil {
+		return err
+	}
+	if len(p.Gates) > 0 {
 		if _, err := config.Parse([]byte(text)); err != nil {
 			return fmt.Errorf("%s would not be valid: %w", path, err)
 		}
@@ -147,10 +101,60 @@ func (a *app) init(ctx context.Context, _ []string) error {
 			a.stdout.printf("%s is used instead, while it exists.\n", local)
 		}
 	}
-	if len(passed) == 0 {
-		return fmt.Errorf("no check passes today, so the list in %s is empty and `factory run` would refuse it: make one pass and add it", path)
+	none := fmt.Errorf("no gates were found, so the list in %s is empty and `factory run` would refuse it: add at least one", path)
+	switch {
+	case unread != nil:
+		return fmt.Errorf("the model's reply could not be read (%w), so %w", unread, none)
+	case len(p.Gates) == 0:
+		return none
 	}
+	a.stdout.printf("The gates are a model's proposal, and were not run: try each one before you rely on it.\n")
 	return nil
+}
+
+// initDefaults is the config that init's file has but for its gates, with the
+// gateway of the profile resolved as the config resolves it.
+func initDefaults(profile string) (config.Config, error) {
+	cfg, err := config.Parse([]byte("gates: [x]\nmodels: { manager: m, worker: m }\ngateway: { profile: " + yamlScalar(profile) + " }\n"))
+	if err != nil {
+		return config.Config{}, fmt.Errorf("--profile %s: %w", profile, err)
+	}
+	return cfg, nil
+}
+
+// proposeGates runs the gate finder in dir, which reads the repo and runs
+// nothing, and asks once more if its reply could not be read. unread is why
+// the last reply could not be.
+func proposeGates(ctx context.Context, runner *runtime.Runner, dir, model string, limits config.Limits) (p proposal, unread, err error) {
+	logs, err := os.MkdirTemp("", "factory-init-")
+	if err != nil {
+		return proposal{}, nil, err
+	}
+	defer func() { _ = os.RemoveAll(logs) }()
+	parseError := ""
+	for i := range gateAttempts {
+		res, err := runner.Run(ctx, runtime.Request{
+			Agent:          runtime.GateFinder,
+			Model:          model,
+			Dir:            dir,
+			Prompt:         prompt.Gates(parseError),
+			ReadOnly:       true,
+			MaxTurns:       limits.StepTurns,
+			Timeout:        limits.StepTimeout,
+			TranscriptPath: filepath.Join(logs, fmt.Sprintf("gates-%d.jsonl", i+1)),
+		})
+		if ctx.Err() != nil {
+			return proposal{}, nil, ctx.Err()
+		}
+		if err != nil {
+			return proposal{}, nil, stepError(err, "init")
+		}
+		if p, unread = parseProposal(res.Final); unread == nil {
+			return p, nil, nil
+		}
+		parseError = unread.Error()
+	}
+	return proposal{}, unread, nil
 }
 
 // localConfigPath is the owner's local config for the repo, if there is one.
@@ -172,258 +176,6 @@ func localConfigPath(ctx context.Context, owner gitx.Owner) string {
 
 func alreadyThere(path string) error {
 	return fmt.Errorf("%s exists already, and is not overwritten", path)
-}
-
-// suggest returns the checks to try, and the Taskfile of the repo, if any.
-func suggest(dir string) (taskfile string, commands []string, err error) {
-	for _, name := range taskfiles {
-		path := filepath.Join(dir, name)
-		data, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		var file struct{ Tasks map[string]yaml.Node }
-		if err := yaml.Unmarshal(data, &file); err != nil {
-			return "", nil, fmt.Errorf("%s: %w", path, err)
-		}
-		for _, task := range usefulTasks {
-			if _, ok := file.Tasks[task]; ok {
-				commands = append(commands, "task "+task)
-			}
-		}
-		if len(commands) == 0 {
-			commands = plainChecks
-		}
-		return name, commands, nil
-	}
-	return "", plainChecks, nil
-}
-
-// defaults is the config of a file that has nothing but gates, with every
-// agent role on model. The language only picks what init suggests.
-func defaults(language, model string) (config.Config, error) {
-	return config.Parse([]byte("gates: [x]\nmodels: " + modelsBlock(model) + "\n"))
-}
-
-// modelsBlock is the YAML of a models line with this model for the manager
-// and the worker. The reviewer takes the manager's.
-func modelsBlock(model string) string {
-	return fmt.Sprintf("{ manager: %s, worker: %s }", yamlScalar(model), yamlScalar(model))
-}
-
-// yamlScalar quotes s so that it reads as itself in YAML.
-func yamlScalar(s string) string {
-	b, err := yaml.Marshal(s)
-	if err != nil {
-		return fmt.Sprintf("%q", s)
-	}
-	return strings.TrimSpace(string(b))
-}
-
-// unprotected are files of the repo that decide what its checks do, under names
-// that are not among the protected ones.
-func unprotected(dir, taskfile string, cfg config.Config) (names []string) {
-	for _, name := range slices.Concat([]string{taskfile}, linterConfigs) {
-		if _, err := os.Stat(filepath.Join(dir, name)); name != "" && err == nil && len(cfg.ProtectedMatches([]string{name})) == 0 {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// try runs each check once in the owner's working tree, as the factory would.
-// If the first check fails, those that needsFirst says need it are not run:
-// with what an earlier install left, they could pass here and fail in every
-// fresh checkout.
-func (a *app) try(ctx context.Context, owner gitx.Owner, commands []string, timeout time.Duration, needsFirst func(string) bool) (results []tried, err error) {
-	before, err := owner.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// Also if it was cancelled.
-	defer func() { err = errors.Join(err, a.tellChanges(context.WithoutCancel(ctx), owner, before)) }()
-	logs, err := os.MkdirTemp("", "factory-init-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(logs) }()
-
-	for i, command := range commands {
-		if i > 0 && needsFirst != nil && results[0].failure != "" && needsFirst(command) {
-			results = append(results, tried{command: command, status: "not tried: needs the install", failure: "not tried", untried: true})
-			a.stdout.printf("%s: not tried\n", command)
-			continue
-		}
-		a.stdout.printf("trying %s\n", command)
-		outcomes, err := check.Run(ctx, owner.Dir, []string{command}, logs, "", timeout)
-		if err != nil {
-			return nil, err
-		}
-		t := tried{command: command}
-		for _, o := range outcomes {
-			if !o.Passed() {
-				t.status, t.failure = status(o), failure(o)
-			}
-		}
-		results = append(results, t)
-		if t.failure == "" {
-			a.stdout.printf("%s: passes\n", command)
-		} else {
-			a.stdout.printf("%s: fails: %s\n", command, t.failure)
-			if i == 0 && needsFirst != nil && slices.ContainsFunc(commands[1:], needsFirst) {
-				a.stdout.printf("Since the install failed, the checks that need it are not tried, and are commented out: with the node_modules there is, they could pass here and fail in every fresh checkout.\n")
-			}
-		}
-	}
-	return results, nil
-}
-
-// status is how a check that failed has ended.
-func status(o check.Outcome) string {
-	switch {
-	case o.TimedOut:
-		return "timed out"
-	case o.ExitCode < 0:
-		return "killed by a signal"
-	}
-	return fmt.Sprintf("exit status %d", o.ExitCode)
-}
-
-// failure is why a check has failed, on one line.
-func failure(o check.Outcome) string {
-	why := status(o)
-	if last := lastLine(o.OutputPath); last != "" {
-		why += ": " + last
-	}
-	return clip(why, maxReason)
-}
-
-// lastLine is the last line of a file that has something to show.
-func lastLine(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return ""
-	}
-	start := max(0, info.Size()-maxLastLine)
-	text, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
-	if err != nil {
-		return ""
-	}
-	lines := strings.Split(strings.ToValidUTF8(string(text), ""), "\n")
-	for _, line := range slices.Backward(lines) {
-		if line = plainLine(line); line != "" {
-			return line
-		}
-	}
-	return ""
-}
-
-// tellChanges says what the checks have changed in the working tree.
-func (a *app) tellChanges(ctx context.Context, owner gitx.Owner, before string) error {
-	after, err := owner.Status(ctx)
-	if err != nil || after == before {
-		return err
-	}
-	a.stdout.printf("The checks have changed the working tree. `git status --porcelain` differs in:\n")
-	was, is := strings.Split(before, "\n"), strings.Split(after, "\n")
-	for _, line := range is {
-		if line != "" && !slices.Contains(was, line) {
-			a.stdout.printf("    %s\n", line)
-		}
-	}
-	for _, line := range was {
-		if line != "" && !slices.Contains(is, line) {
-			a.stdout.printf("    no longer: %s\n", line)
-		}
-	}
-	return nil
-}
-
-// The first line of the file, which says where it counts.
-const (
-	repoHeader  = "# For the factory. It counts once it is on the base branch at origin.\n"
-	localHeader = "# For the factory: your own config for this repo, which it reads instead of the repo's .factory.yml.\n"
-)
-
-// starter is the text of the file, after its header. The checks that fail are
-// comments, with how they ended and nothing of what they printed.
-func starter(cfg config.Config, results []tried, header string) (string, error) {
-	var b bytes.Buffer
-	var checks bytes.Buffer
-	passed, failed, untried := 0, 0, 0
-	for _, t := range results {
-		if t.untried {
-			untried++
-		}
-		if t.failure != "" {
-			failed++
-			fmt.Fprintf(&checks, "  # - %s  # %s\n", t.command, t.status)
-			continue
-		}
-		value, err := yaml.Marshal(t.command)
-		if err != nil {
-			return "", err
-		}
-		passed++
-		fmt.Fprintf(&checks, "  - %s", value)
-	}
-
-	base, err := yaml.Marshal(cfg.Base)
-	if err != nil {
-		return "", err
-	}
-	fmt.Fprintf(&b, "%sbase: %s", header, base)
-	b.WriteString("# These must pass before anyone sees a job. Each runs in a fresh checkout.\n")
-	if failed > untried {
-		b.WriteString("# Those that are commented out failed when `factory init` tried them.\n")
-	}
-	if untried > 0 {
-		b.WriteString("# Those not tried need the install, which failed.\n")
-	}
-	if passed == 0 {
-		b.WriteString("# There must be at least one.\ngates: []\n")
-	} else {
-		b.WriteString("gates:\n")
-	}
-	b.Write(checks.Bytes())
-	reviewers, err := inline(cfg.Reviewers)
-	if err != nil {
-		return "", err
-	}
-	protected, err := inline(cfg.Protected)
-	if err != nil {
-		return "", err
-	}
-	l := cfg.Limits
-	// 45m0s is 45m.
-	timeout := strings.TrimSuffix(l.StepTimeout.String(), "m0s")
-	if timeout != l.StepTimeout.String() {
-		timeout += "m"
-	}
-	fmt.Fprintf(&b, "reviewers: %s\nmodels: %s\nlimits: { rounds: %d, step-timeout: %s, step-turns: %d }\nprotected: %s\n",
-		reviewers, modelsBlock(cfg.Models.Manager), l.Rounds, timeout, l.StepTurns, protected)
-	return b.String(), nil
-}
-
-// inline is a YAML list on one line.
-func inline(values []string) (string, error) {
-	items := make([]string, len(values))
-	for i, v := range values {
-		text, err := yaml.Marshal([]string{v})
-		if err != nil {
-			return "", err
-		}
-		items[i] = strings.TrimPrefix(strings.TrimSpace(string(text)), "- ")
-	}
-	return "[" + strings.Join(items, ", ") + "]", nil
 }
 
 // writeNew writes a file that must not be there, nor a link instead of it.

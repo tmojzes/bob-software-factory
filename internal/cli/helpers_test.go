@@ -415,17 +415,6 @@ func (f *fixture) pushed() []string {
 	return strings.Fields(git(f.t, f.origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/factory/"))
 }
 
-// tool puts a script on PATH in front of everything else.
-func (f *fixture) tool(name, script string) {
-	f.t.Helper()
-	dir := f.t.TempDir()
-	writeFile(f.t, filepath.Join(dir, name), "#!/bin/sh\n"+script)
-	if err := os.Chmod(filepath.Join(dir, name), 0o700); err != nil {
-		f.t.Fatal(err)
-	}
-	f.t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
 // waitFor returns the content of a file once it is a whole line.
 func waitFor(t *testing.T, path string) string {
 	t.Helper()

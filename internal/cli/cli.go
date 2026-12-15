@@ -59,14 +59,14 @@ type command struct {
 	run   func(a *app, ctx context.Context, args []string) error
 	// stopped is what to say if it was cancelled, if not the usual.
 	stopped string
-	// local means that it takes --local and --language.
+	// local means that it takes --local and --profile.
 	local bool
 	// takesModel means that it takes --model.
 	takesModel bool
 }
 
 var commands = []command{
-	{name: "init", args: "[--local] [--language L] [--model ID]", help: "write a starter .factory.yml (or with --local one outside the repo); L is go or javascript; ID is the model of every agent role", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true, takesModel: true},
+	{name: "init", args: "[--local] [--model ID] [--profile P]", help: "write a starter .factory.yml (or with --local one outside the repo); a model reads the repo and proposes the gates; ID is the model of every agent role; P is bob or litellm", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true, takesModel: true},
 	{name: "skill", help: "install the Bob skill that drives the factory", run: (*app).skill, stopped: "stopped: no SKILL.md was written"},
 	{name: "add", args: `"<feature>"`, help: "queue a feature", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added"},
 	{name: "spec", help: "write specs for every queued job", run: (*app).spec},
@@ -103,10 +103,10 @@ func usage() string {
 // app is one run of the program.
 type app struct {
 	stdout, stderr *cleaner
-	// local is --local, language --language, and model --model.
-	local    bool
-	language string
-	model    string
+	// local is --local, profile --profile, and model --model.
+	local   bool
+	profile string
+	model   string
 	// stopped is what to say if the command was cancelled, if it knows better
 	// than its entry in commands.
 	stopped string
@@ -141,13 +141,13 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 // parse returns the arguments of a command. Its only flags, but for help, are
-// --local and --language, if it takes those.
+// --local, --profile and --model, if it takes those.
 func (c command) parse(args []string, a *app) ([]string, error) {
 	flags := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	if c.local {
 		flags.BoolVar(&a.local, "local", false, "")
-		flags.StringVar(&a.language, "language", "", "")
+		flags.StringVar(&a.profile, "profile", "bob", "")
 	}
 	if c.takesModel {
 		flags.StringVar(&a.model, "model", "", "")
@@ -158,10 +158,8 @@ func (c command) parse(args []string, a *app) ([]string, error) {
 		return nil, usageError(err.Error() + "; put -- before text that starts with -")
 	}
 	args = flags.Args()
-	given := false
-	flags.Visit(func(f *flag.Flag) { given = given || f.Name == "language" })
-	if err := checkLanguage(a.language, given); err != nil {
-		return nil, err
+	if _, known := gateway.ProfileByName(a.profile); c.local && !known {
+		return nil, usageError(fmt.Sprintf("--profile %q is not one the factory knows: use bob or litellm", a.profile))
 	}
 	switch least, most := c.takes[0], c.takes[1]; {
 	case len(args) < least:
@@ -290,16 +288,36 @@ func (a *app) gateway(ctx context.Context, e *engine.Engine) (config.Config, err
 	if err != nil {
 		return config.Config{}, err
 	}
-	p, ok := gateway.ProfileByName(cfg.Gateway.Profile)
-	if !ok {
-		return config.Config{}, fmt.Errorf("gateway.profile: %q is not one the factory knows", cfg.Gateway.Profile)
+	runner, err := newRunner(cfg.Gateway)
+	if err != nil {
+		return config.Config{}, err
 	}
-	p.Base = cfg.Gateway.Base
-	if cfg.Gateway.UserAgent != "" {
-		p.UserAgent = cfg.Gateway.UserAgent
-	}
-	e.Runner = runtime.NewRunner(p, os.Getenv(proc.KeyVariable))
+	e.Runner = runner
 	return cfg, nil
+}
+
+// newRunner is the runner of a gateway that a config has resolved, with the
+// key in the environment.
+func newRunner(g config.Gateway) (*runtime.Runner, error) {
+	p, ok := gateway.ProfileByName(g.Profile)
+	if !ok {
+		return nil, fmt.Errorf("gateway.profile: %q is not one the factory knows", g.Profile)
+	}
+	p.Base = g.Base
+	if g.UserAgent != "" {
+		p.UserAgent = g.UserAgent
+	}
+	return runtime.NewRunner(p, os.Getenv(proc.KeyVariable)), nil
+}
+
+// stepError is the error of a step that failed, with what to do about it
+// before the command is used again.
+func stepError(err error, command string) error {
+	todo := "fix that"
+	if errors.Is(err, runtime.ErrUnavailable) {
+		todo = "check " + proc.KeyVariable + ", the credit for the gateway and the network"
+	}
+	return fmt.Errorf("%s; %s, then use `factory %s` again", clip(oneLine(err.Error()), maxCause), todo, command)
 }
 
 // checkKey is for the commands that start the agents. It comes before all
@@ -355,11 +373,7 @@ func (a *app) spec(ctx context.Context, _ []string) error {
 	if err == nil {
 		return nil
 	}
-	todo := "fix that"
-	if errors.Is(err, runtime.ErrUnavailable) {
-		todo = "check " + proc.KeyVariable + ", the credit for the gateway and the network"
-	}
-	return fmt.Errorf("%s; %s, then use `factory spec` again", clip(oneLine(err.Error()), maxCause), todo)
+	return stepError(err, "spec")
 }
 
 func (a *app) approve(ctx context.Context, args []string) error {

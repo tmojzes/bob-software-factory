@@ -19,6 +19,8 @@ const (
 	SpecWriter Agent = "spec-writer"
 	Builder    Agent = "builder"
 	Tester     Agent = "tester"
+	// GateFinder reads a repo for `factory init` and proposes its gates.
+	GateFinder Agent = "gate-finder"
 )
 
 // Reviewer is the agent that reviews the named aspect of a change.

@@ -107,6 +107,13 @@ func Tester(report string) string {
 	return render("tester.tmpl", struct{ Report string }{report})
 }
 
+// Gates asks Bob to read the repository and propose its gates, for
+// `factory init`. parseError is empty on a first attempt; it says why the last
+// reply did not parse.
+func Gates(parseError string) string {
+	return render("gates.tmpl", struct{ ParseError string }{parseError})
+}
+
 // cutDiff keeps at most maxDiff bytes of diff, ending at a line boundary. A
 // first line longer than that is cut at a character boundary instead.
 func cutDiff(diff string) string {

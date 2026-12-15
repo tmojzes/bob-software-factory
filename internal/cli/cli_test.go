@@ -18,14 +18,14 @@ import (
 
 func TestCommands(t *testing.T) {
 	t.Run("init", func(t *testing.T) {
-		t.Skip("init is rewritten in task 4")
 		f := newFixture(t)
-		f.tool("go", "exit 0\n")
+		t.Setenv("BOB_API_KEY", testKey)
+		f.rules(rule{Match: "ROLE: gate-finder", Responses: []answer{{Final: `{"gates":[{"command":"go build ./...","source":"go.mod"}]}`}}})
 		if err := os.Remove(filepath.Join(f.owner, ".factory.yml")); err != nil {
 			t.Fatal(err)
 		}
-		f.want(0, "init")
-		contains(t, readFile(t, filepath.Join(f.owner, ".factory.yml")), "go build ./...")
+		f.want(0, "init", "--profile", "litellm")
+		contains(t, readFile(t, filepath.Join(f.owner, ".factory.yml")), "  # from go.mod\n  - go build ./...\n")
 	})
 	t.Run("add", func(t *testing.T) {
 		f := newFixture(t)
@@ -189,6 +189,7 @@ func TestWrongArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{}, {"unknown"}, {"-x"}, {""},
 		{"init", "x"}, {"init", "-x"}, {"init", "--bogus"}, {"init", "--local", "extra"},
+		{"init", "--language", "go"}, {"init", "--profile", "x"}, {"init", "--profile", ""},
 		{"skill", "x"},
 		{"add"}, {"add", ""}, {"add", " \n"}, {"add", "two", "words"}, {"add", "-x"},
 		{"spec", "1"}, {"run", "1"}, {"status", "1"}, {"run", "-v"},
@@ -268,6 +269,9 @@ func TestOutsideARepo(t *testing.T) {
 	}
 	if exists(filepath.Join(f.state, "factory")) {
 		t.Error("there is a job store")
+	}
+	if n := len(f.gw.Calls()); n != 0 {
+		t.Errorf("%d gateway calls", n)
 	}
 }
 
