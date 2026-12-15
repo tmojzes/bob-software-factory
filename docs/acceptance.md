@@ -87,9 +87,10 @@ fixed in the spec before the run.
   Bob to restate the rules in the criteria after the answers are in.
 - **Re-approving.** An approved job whose spec is edited cannot be approved
   again until a `run` has moved it back to `spec-ready`.
-- **Limits.** No step came near its cost or turn limit. The most expensive job
-  cost 1.84 of its budget of 20, so the defaults can stay until bigger jobs
-  show otherwise.
+- **Limits.** No step came near its turn limit. The most expensive job cost
+  1.84 Bobcoins, which the old factory limited; token and cost limits are gone
+  now, and the turn, time and round defaults can stay until bigger jobs show
+  otherwise.
 
 ## Verdict
 

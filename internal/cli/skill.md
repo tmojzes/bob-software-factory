@@ -38,10 +38,10 @@ so it is not for the command tool.
 - Before `factory approve`, always show the spec — its path, what gets
   built, the open questions — and run approve only when the user said so in
   this conversation. The same for `publish`, rework notes and `drop`.
-- A job at `ready` has passed its checks and every reviewer, and waits for
+- A job at `ready` has passed its gates and every reviewer, and waits for
   the user to open its PR. Show the diff summary — the changed files (`git -C
   <job dir>/verify diff --stat <CheckedBase>`; `factory show` prints `<job
-  dir>`, and `job.json` there has `CheckedBase`) and the reviews and checks
+  dir>`, and `job.json` there has `CheckedBase`) and the reviews and gates
   that `factory show` prints — then offer `factory publish <id>`, and run it
   only when the user said so in this conversation.
 - Start `run`, `spec` and `init` detached, never as one blocking call: a
@@ -62,7 +62,8 @@ so it is not for the command tool.
   limit.
 - Retry `approve` and `rework` that answer "try again later": the run holds
   that job for at most one step.
-- If `spec`, `run` or `tui` says the key is missing, say that `BOB_API_KEY`,
-  the key for the gateway, must be set in the environment.
+- If `init`, `spec`, `run` or `tui` says the key is missing, say that
+  `BOB_API_KEY`, the key for the gateway, must be set in the environment.
+  `init` needs it too: a model reads the repo to propose the gates.
 - Do not edit a spec, `.factory.yml`, or anything under `.factory/` unless
   the user asks for exactly that.
