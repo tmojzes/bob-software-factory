@@ -257,7 +257,7 @@ func TestPublishFailsLocally(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFile(t, trees, "")
-			repair := func() { os.Remove(trees) }
+			repair := func() { os.RemoveAll(trees) }
 			t.Cleanup(repair)
 			return repair
 		}},

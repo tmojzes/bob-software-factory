@@ -287,8 +287,22 @@ func TestSettleSavesBeforeItRemoves(t *testing.T) {
 	// job directory would not stop root, and a directory in place of job.json
 	// would stop Store.List and Acquire from reading the job at all, before
 	// the save the test is about is reached.
-	makeImmutable(t, f.path(1, "job.json"))
-	t.Cleanup(func() { clearImmutable(t, f.path(1, "job.json")) })
+	jobFile := f.path(1, "job.json")
+	if makeImmutable(t, jobFile) {
+		t.Cleanup(func() { clearImmutable(t, jobFile) })
+	} else if os.Geteuid() != 0 {
+		// The flag needs a capability that ordinary users do not have. A
+		// non-root owner can still make the job's directory read-only, which
+		// fails the save at the temporary file's creation, as it always did
+		// on the owner's machine.
+		dir := f.store.Dir(1)
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	} else {
+		t.Skipf("job.json cannot be made immutable here, and root writes a read-only directory: no pre-set failure reaches the save")
+	}
 	err := f.engine.Settle(t.Context())
 	// job.json in the error tells that it is the save that failed, rather
 	// than the store being unreadable.
