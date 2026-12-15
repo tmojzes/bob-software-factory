@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,11 +111,17 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 		})
 	}
 
+	// Discover the reaper before the command starts, so the record is
+	// written as soon as it does.
+	reaper := 0
+	if c.PIDFile != "" {
+		reaper = reaperPID()
+	}
 	begin := time.Now()
 	if err := cmd.Start(); err != nil {
 		return Result{}, err
 	}
-	g := group{PGID: cmd.Process.Pid, StartedAfter: begin, StartedBefore: time.Now()}
+	g := group{PGID: cmd.Process.Pid, Reaper: reaper, StartedAfter: begin, StartedBefore: time.Now()}
 	var stop error
 	if c.PIDFile != "" {
 		if stop = g.write(c.PIDFile); stop == nil {
@@ -234,9 +241,82 @@ func (o *output) result() (string, error) {
 // those is immediate, unlike asking ps, and leaves no time in which the
 // command runs unrecorded.
 type group struct {
-	PGID          int       `json:"pgid"`
+	PGID int `json:"pgid"`
+	// Reaper is the process that orphans of this group are reparented to
+	// when their parent dies: 1 on a normal system, the container's
+	// subreaper otherwise. A record written before this field existed has
+	// zero here, which means 1, the behavior at that time.
+	Reaper        int       `json:"reaper,omitempty"`
 	StartedAfter  time.Time `json:"startedAfter"`
 	StartedBefore time.Time `json:"startedBefore"`
+}
+
+// reaper is Reaper, with the zero value of an older record meaning init.
+func (g group) reaper() int {
+	if g.Reaper == 0 {
+		return 1
+	}
+	return g.Reaper
+}
+
+// reaperPID returns the process that orphans of this factory's subtree are
+// reparented to. It is discovered once, lazily; see findReaper. A sync.Once
+// in a function, rather than sync.OnceValue, keeps the package's
+// initialization from cycling through Run.
+func reaperPID() int {
+	reaperOnce.Do(func() { reaperValue = findReaper() })
+	return reaperValue
+}
+
+var (
+	reaperOnce  sync.Once
+	reaperValue int
+)
+
+// findReaper discovers the process that orphans of this factory's subtree are
+// reparented to, and returns 1 if it cannot. The canary is a shell that forks
+// a sleep and exits. The orphaned sleep is reparented to the nearest subreaper
+// of its ancestry, exactly as an orphan in a group Run starts is: both
+// descend from this factory process, and reparenting goes to the nearest
+// subreaper of the orphan's ancestry.
+func findReaper() int {
+	dir, err := os.MkdirTemp("", "factory-reaper")
+	if err != nil {
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	child := filepath.Join(dir, "child")
+	// POSIX: fork a background sleep, record its PID, and exit at once. No
+	// job control or setsid is involved; the kernel does the reparenting.
+	// This is not run through Run, whose group kill would end the canary
+	// before its parent can be read.
+	cmd := exec.Command("sh", "-c", `sleep 60 & echo $! >"$1"`, "sh", child)
+	if err := cmd.Start(); err != nil {
+		return 1
+	}
+	_ = cmd.Wait()
+	b, err := os.ReadFile(child)
+	if err != nil {
+		return 1
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 1 {
+		return 1
+	}
+	reaper := 0
+	if procs, err := processes(); err == nil {
+		for _, p := range procs {
+			if p.pid == pid {
+				reaper = p.ppid
+				break
+			}
+		}
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if reaper <= 0 {
+		return 1
+	}
+	return reaper
 }
 
 func (g group) write(path string) error {
@@ -340,11 +420,14 @@ func (g group) isOurs(procs []process) bool {
 	// but this group may have ended and another may have had the ID since.
 	// The members of ours started after it, in the same boot, and were
 	// orphaned when the factory died; a shell's pipeline still has the shell.
+	// An orphan's parent is init, or the container's reaper that took it in
+	// init's place.
+	reaper := g.reaper()
 	if len(members) == 0 || booted.After(latest) {
 		return false
 	}
 	for _, p := range members {
-		if p.started.Before(earliest) || (p.ppid != 1 && !inGroup[p.ppid]) {
+		if p.started.Before(earliest) || (p.ppid != 1 && p.ppid != reaper && !inGroup[p.ppid]) {
 			return false
 		}
 	}

@@ -336,6 +336,9 @@ func TestRunPIDFile(t *testing.T) {
 	if strconv.Itoa(g.PGID) != pid {
 		t.Errorf("recorded group %d, process %s", g.PGID, pid)
 	}
+	if g.reaper() != reaperPID() {
+		t.Errorf("recorded reaper %d, want %d", g.reaper(), reaperPID())
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Errorf("left behind %v, %v", entries, err)
@@ -361,7 +364,7 @@ func orphan(t *testing.T, script string, args ...string) group {
 	argv := shell(script, args...)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	g := group{StartedAfter: time.Now()}
+	g := group{Reaper: reaperPID(), StartedAfter: time.Now()}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -518,6 +521,57 @@ func TestKillStale(t *testing.T) {
 	// Reaching the end of this test is the proof.
 	t.Run("own group", func(t *testing.T) {
 		killStale(t, group{PGID: syscall.Getpgrp(), StartedAfter: time.Unix(0, 0), StartedBefore: time.Now()})
+	})
+}
+
+// A record written before the Reaper field existed has none, so its orphans
+// went to init. A record with one accepts the process the environment
+// actually reparents orphans to.
+func TestGroupIsOursReaper(t *testing.T) {
+	boot := time.Now().Add(-time.Hour)
+	initProcess := process{pid: 1, ppid: 0, pgid: 1, started: boot}
+	subreaper := process{pid: 896, ppid: 1, pgid: 1, started: boot}
+	parent := process{pid: 300, ppid: 1, pgid: 1, started: boot.Add(time.Minute + time.Millisecond)}
+	member := process{pid: 200, ppid: 1, pgid: 100, started: boot.Add(time.Minute + time.Millisecond)}
+
+	t.Run("old record means init", func(t *testing.T) {
+		// Exactly a record written before the field existed.
+		var g group
+		raw := fmt.Sprintf(`{"pgid":100,"startedAfter":%q,"startedBefore":%q}`,
+			boot.Add(time.Minute).Format(time.RFC3339Nano),
+			boot.Add(time.Minute+time.Second).Format(time.RFC3339Nano))
+		if err := json.Unmarshal([]byte(raw), &g); err != nil {
+			t.Fatal(err)
+		}
+		if g.Reaper != 0 || g.reaper() != 1 {
+			t.Fatalf("old record has reaper %d/%d, want 0/1", g.Reaper, g.reaper())
+		}
+		if !g.isOurs([]process{initProcess, member}) {
+			t.Error("an orphan reparented to init was not ours")
+		}
+		m := member
+		m.ppid = parent.pid
+		if g.isOurs([]process{initProcess, parent, m}) {
+			t.Error("a member with a living parent elsewhere was ours")
+		}
+	})
+
+	t.Run("record carries the reaper", func(t *testing.T) {
+		g := group{
+			PGID:          100,
+			Reaper:        subreaper.pid,
+			StartedAfter:  boot.Add(time.Minute),
+			StartedBefore: boot.Add(time.Minute + time.Second),
+		}
+		m := member
+		m.ppid = subreaper.pid
+		if !g.isOurs([]process{initProcess, subreaper, m}) {
+			t.Error("an orphan reparented to the recorded reaper was not ours")
+		}
+		m.ppid = parent.pid
+		if g.isOurs([]process{initProcess, subreaper, parent, m}) {
+			t.Error("a member with a living parent elsewhere was ours")
+		}
 	})
 }
 
