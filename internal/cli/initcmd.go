@@ -37,7 +37,6 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	}
 	path, header, mode := filepath.Join(owner.Dir, config.Filename), repoHeader, fs.FileMode(0o644)
 	if a.local {
-		a.stopped = "stopped: no local config was written"
 		id, err := owner.RepoID(ctx)
 		if err != nil {
 			return err
@@ -111,12 +110,12 @@ func (a *app) init(ctx context.Context, _ []string) error {
 			a.stdout.printf("%s is used instead, while it exists.\n", local)
 		}
 	}
-	none := fmt.Errorf("no gates were found, so the list in %s is empty and `factory run` would refuse it: add at least one", path)
+	empty := fmt.Sprintf("The list in %s is empty, and `factory run` would refuse it: add at least one", path)
 	switch {
 	case unread != nil:
-		return fmt.Errorf("the model's reply could not be read (%w), so %w", unread, none)
+		return fmt.Errorf("the model's reply could not be read: %w. No gates were found. %s", unread, empty)
 	case len(p.Gates) == 0:
-		return none
+		return fmt.Errorf("no gates were found. %s", empty)
 	}
 	a.stdout.printf("The gates are a model's proposal, and were not run: try each one before you rely on it.\n")
 	return nil

@@ -140,7 +140,10 @@ func TestInitTwoBadReplies(t *testing.T) {
 	}
 	text := readFile(t, initFile)
 	contains(t, text, "gates: []\n", "# No gates were found.")
-	oneLineWith(t, r.stderr, "no JSON object", "no gates were found", filepath.Join(f.owner, initFile))
+	oneLineWith(t, r.stderr, "the model's reply could not be read: the reply has no JSON object", ". No gates were found. The list in "+filepath.Join(f.owner, initFile)+" is empty, and `factory run` would refuse it: add at least one")
+	if strings.Count(r.stderr, " so ") != 0 {
+		t.Errorf("stderr = %q", r.stderr)
+	}
 }
 
 func TestInitNoGatesFound(t *testing.T) {
@@ -156,7 +159,7 @@ func TestInitNoGatesFound(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 	contains(t, r.stdout, "wrote "+filepath.Join(f.owner, initFile))
-	oneLineWith(t, r.stderr, "no gates were found", filepath.Join(f.owner, initFile), "`factory run` would refuse it", "add at least one")
+	oneLineWith(t, r.stderr, "no gates were found. The list in "+filepath.Join(f.owner, initFile)+" is empty, and `factory run` would refuse it: add at least one")
 }
 
 func TestInitNeverOverwrites(t *testing.T) {

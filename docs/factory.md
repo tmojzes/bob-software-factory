@@ -59,6 +59,11 @@ tokens, so a job's recorded spend is reset to zero when its
 next save rewrites `job.json` in the new shape. An existing `.factory.yml` with
 `step-cost` or `job-cost` is refused; see [.factory.yml](#factoryyml).
 
+The built-in reviewers' instructions have changed, and a review counts only for
+the instructions it was given. So a job at `ready`, or one that a built-in
+reviewer passed before the upgrade, is reviewed again. One at `ready` goes back
+to its gates first, when it is published. That costs tokens.
+
 ## The daily loop
 
 Start `factory` in the repo to work on. Any directory or linked worktree of it
@@ -307,9 +312,11 @@ that only read: they can read the repo, but not edit it or run commands.
 
 A new repo needs a remote named `origin` and one gate that can run. Run
 `factory init`, then commit and push. A gate that is red today is allowed: the
-repo may not build yet. Setting up the rest can be an ordinary job: its spec
-names the task runner and linter configuration it adds under its protected paths,
-with a reason for each. Update `gates` afterwards.
+repo may not build yet. But every job must make every gate pass, so until that
+gate is green, a job about something else gets stuck on it. A later version
+lets a task's plan leave a red gate aside. Setting up the rest can be an
+ordinary job: its spec names the task runner and linter configuration it adds
+under its protected paths, with a reason for each. Update `gates` afterwards.
 
 ## Repos you cannot add files to
 
@@ -335,8 +342,8 @@ not built in needs its file in the local `reviewers/`. A command that uses the
 file says `using config <path>` once, before the first thing it reports on
 standard output. A command that reports nothing does not say it.
 `factory show <id>` ends with the config that jobs use now, or with
-`config: unknown (<why>)` if that cannot be told. `.factory.yml` and `.factory/`
-stay protected paths in the repo.
+`config: unknown (<why>)` if that cannot be told. `.factory.yml`, `.factory/` and
+`.github/workflows/` stay protected paths in the repo.
 
 An edit counts at once, without a commit. A job whose gates passed with another
 version of the file, or of a reviewer file that the file lists, goes back to its gates
@@ -437,7 +444,7 @@ because the gateway failed, since that may not be because of them.
 | 0 | success; that a job got stuck is no error of `run` or `spec` |
 | 1 | error, or you stopped the command |
 | 2 | wrong arguments |
-| 3 | `spec`, `run` or `tui` without `BOB_API_KEY`, or a command that halted; one line says what to fix |
+| 3 | `init`, `spec`, `run` or `tui` without `BOB_API_KEY`, or a command that halted; one line says what to fix |
 
 ## Where files are
 
