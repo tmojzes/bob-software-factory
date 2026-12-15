@@ -254,9 +254,22 @@ func contentOf(t *testing.T, dir string) map[string]string {
 	return files
 }
 
+// refStorageURI tells whether the git here accepts extensions.refStorage as a
+// files:// URI, which git 2.54 added. On an older git every command in such a
+// repository refuses the config, so the clone cannot be used at all.
+func refStorageURI(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	git(t, dir, "init", "--quiet")
+	git(t, dir, "config", "core.repositoryFormatVersion", "1")
+	git(t, dir, "config", "extensions.refStorage", "files://"+filepath.Join(dir, ".git"))
+	return exec.Command("git", "-C", dir, "rev-parse", "--show-ref-format").Run() == nil
+}
+
 // What the program does in a clone must stay in there, wherever the clone's
 // repository says its parts are.
 func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
+	uriRefStorage := refStorageURI(t)
 	for name, c := range map[string]struct {
 		sh   string
 		want job.Stage
@@ -313,7 +326,18 @@ func TestNothingIsWrittenToAnotherRepository(t *testing.T) {
 				}
 			}
 			unchanged("check")
-			if j := f.job(1); j.Stage != c.want || (j.CheckedHead != "") != exists(f.path(1, "verify/work.txt")) {
+			// Before git 2.54 the URI is not a valid extension, so the clone
+			// cannot be used and the job correctly ends stuck. The victim is
+			// unchanged either way, which is what the test is for.
+			want := c.want
+			if name == "ref storage" && !uriRefStorage {
+				want = job.Stuck
+			}
+			j := f.job(1)
+			if j.Stage != want || (j.Stage != job.Stuck && (j.CheckedHead != "") != exists(f.path(1, "verify/work.txt"))) {
+				t.Errorf("job = %+v", j)
+			}
+			if name == "ref storage" && !uriRefStorage && (j.Next != job.Building || !strings.Contains(j.StuckReason, "clone cannot be used")) {
 				t.Errorf("job = %+v", j)
 			}
 		})
