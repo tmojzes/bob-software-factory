@@ -115,7 +115,7 @@ func (e *Engine) draftSpec(ctx context.Context, h *job.Handle, cfg config.Config
 			Agent:          runtime.SpecWriter,
 			Model:          cfg.Models.Manager,
 			Dir:            dir,
-			Prompt:         prompt.Spec(h.Job.Feature, spec.Template(), h.Job.RejectReason, parseError, cfg.Protected),
+			Prompt:         prompt.Spec(h.Job.Feature, spec.Template(), h.Job.RejectReason, parseError, config.WithAlwaysProtected(cfg.Protected)),
 			TranscriptPath: e.path(h.Job.ID, "spec-events.jsonl"),
 			ReadOnly:       true,
 		}), cfg)

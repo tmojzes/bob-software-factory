@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
@@ -31,7 +32,7 @@ func TestBuildPassesToChecks(t *testing.T) {
 	contains(t, readFile(t, f.path(1, "rounds/1/build.jsonl")), `"kind":"final"`)
 
 	c := calls(t)[0]
-	if want := prompt.Build(specText("T"), []string{"Taskfile.yml"}); c.Prompt != want {
+	if want := prompt.Build(specText("T"), config.WithAlwaysProtected([]string{"Taskfile.yml"})); c.Prompt != want {
 		t.Errorf("prompt = %q", c.Prompt)
 	}
 	if c.Agent != runtime.Builder || c.Model != "builder-model" || c.Dir == "" || c.ReadOnly ||
@@ -80,7 +81,7 @@ func TestSecondRoundResumes(t *testing.T) {
 	}
 	findings := readFile(t, f.path(1, "rounds/1/findings.md"))
 	contains(t, findings, "test -f second.txt")
-	if want := prompt.Rebuild(specText("T"), findings, nil, false, []string{"Taskfile.yml"}); c.Prompt != want {
+	if want := prompt.Rebuild(specText("T"), findings, nil, false, config.WithAlwaysProtected([]string{"Taskfile.yml"})); c.Prompt != want {
 		t.Errorf("prompt = %q", c.Prompt)
 	}
 	if j.Cost != tokens(0.75) || j.Round != 2 {

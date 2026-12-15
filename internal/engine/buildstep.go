@@ -186,9 +186,9 @@ func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, specMD, find
 		notes = append(notes, wrongBranch(branch, j.Branch))
 	}
 	if findings == "" && len(notes) == 0 && !begun {
-		return prompt.Build(specMD, cfg.Protected), nil
+		return prompt.Build(specMD, config.WithAlwaysProtected(cfg.Protected)), nil
 	}
-	return prompt.Rebuild(specMD, findings, notes, resumed, cfg.Protected), nil
+	return prompt.Rebuild(specMD, findings, notes, resumed, config.WithAlwaysProtected(cfg.Protected)), nil
 }
 
 // callBuilder runs the builder in the clone, resuming the transcript of an

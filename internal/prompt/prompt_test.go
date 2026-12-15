@@ -2,10 +2,12 @@ package prompt
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
@@ -264,20 +266,29 @@ func TestPromptsNameTheProtectedPaths(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fenced(t, p, list)
-			if !strings.Contains(p, "`.factory.yml` and everything in `.factory/` are always protected") {
-				t.Errorf("prompt does not name what is always protected:\n%s", p)
-			}
 		})
 	}
-	// A repository may protect nothing more.
+}
+
+// A config with no protected list still protects what is always protected,
+// and the prompts name every one of those, from the list of the config.
+func TestPromptsNameWhatIsAlwaysProtected(t *testing.T) {
+	always := config.WithAlwaysProtected(nil)
+	if !slices.Contains(always, ".github/workflows/") {
+		t.Fatalf("always protected = %q, want .github/workflows/ among them", always)
+	}
 	for name, p := range map[string]string{
-		"spec":    Spec("feature", "template", "", "", nil),
-		"build":   Build("spec", nil),
-		"rebuild": Rebuild("spec", "findings", nil, true, nil),
+		"spec":          Spec("feature", "template", "", "", always),
+		"build":         Build("spec", always),
+		"rebuild":       Rebuild("spec", "findings", nil, true, always),
+		"rebuild-fresh": Rebuild("spec", "findings", nil, false, always),
 	} {
-		if strings.Contains(p, "also protects") || !strings.Contains(p, "always protected") {
-			t.Errorf("%s prompt without configured paths:\n%s", name, p)
-		}
+		t.Run(name, func(t *testing.T) {
+			fenced(t, p, strings.Join(always, "\n"))
+			if !strings.Contains(p, ".github/workflows/") {
+				t.Errorf("prompt does not name .github/workflows/:\n%s", p)
+			}
+		})
 	}
 }
 

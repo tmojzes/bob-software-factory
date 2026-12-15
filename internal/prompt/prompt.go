@@ -58,8 +58,9 @@ func render(name string, data any) string {
 
 // Spec asks Bob to fill in tmpl for feature. rejectReason and parseError
 // are empty on a first attempt; they carry the owner's reason for rejecting
-// the last spec, or why the last reply did not parse. protected is the
-// repository's configured list, so that Bob can name the paths a job must
+// the last spec, or why the last reply did not parse. protected is every path
+// the repository protects, those that are always protected too
+// (config.WithAlwaysProtected), so that Bob can name the paths a job must
 // change.
 func Spec(feature, tmpl, rejectReason, parseError string, protected []string) string {
 	return render("spec.tmpl", struct{ Feature, Template, Reject, ParseError, Protected string }{
@@ -68,7 +69,7 @@ func Spec(feature, tmpl, rejectReason, parseError string, protected []string) st
 }
 
 // Build asks Bob to implement specMD on the branch that is checked out.
-// protected is the repository's configured list.
+// protected is every path the repository protects, as for Spec.
 func Build(specMD string, protected []string) string {
 	return render("build.tmpl", struct{ Spec, Protected string }{specMD, lines(protected)})
 }
@@ -77,7 +78,7 @@ func Build(specMD string, protected []string) string {
 // round failed, such as a merge conflict, failed checks or the reviewers'
 // messages, and notes anything else to fix. resumed says whether Bob continues the task that
 // made the earlier work. If not, the prompt tells it to read that work first.
-// protected is the repository's configured list.
+// protected is every path the repository protects, as for Spec.
 func Rebuild(specMD, findings string, notes []string, resumed bool, protected []string) string {
 	return render("rebuild.tmpl", struct {
 		Spec, Findings string

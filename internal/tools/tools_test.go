@@ -131,7 +131,7 @@ func TestReadOnlySet(t *testing.T) {
 
 func TestProtectedPaths(t *testing.T) {
 	dir := tree(t, map[string]string{
-		".factory.yml":        "",
+		".factory.yml":        "gates: [go]\n",
 		".factory/state.json": "{}\n",
 		"Taskfile.yml":        "version: 3\n",
 	})
@@ -158,8 +158,13 @@ func TestProtectedPaths(t *testing.T) {
 	}
 
 	// An edit of a protected file is refused as well.
-	if got, err := s.Execute(context.Background(), "edit_file", `{"path":".factory.yml","old":"go","new":"javascript"}`); err != nil || !strings.HasPrefix(got, "ERROR:") {
-		t.Errorf("edit_file(.factory.yml) = %q, %v; want an ERROR result", got, err)
+	// The old text is in the file, so the protection is the only reason to
+	// refuse.
+	if got, err := s.Execute(context.Background(), "edit_file", `{"path":".factory.yml","old":"go","new":"javascript"}`); err != nil || !strings.HasPrefix(got, "ERROR:") || !strings.Contains(got, "is protected") {
+		t.Errorf("edit_file(.factory.yml) = %q, %v; want an ERROR result saying it is protected", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, ".factory.yml")); err != nil || string(got) != "gates: [go]\n" {
+		t.Errorf(".factory.yml = %q, %v; want it unchanged", got, err)
 	}
 
 	// A spec that names the path makes it writable.

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
@@ -230,7 +231,7 @@ func TestRoundsExhausted(t *testing.T) {
 	j = f.steps(h, job.Checking)
 	findings := readFile(t, f.path(1, "rounds/3/findings.md"))
 	builders := callsTo(t, "builder")
-	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); builders[3].Prompt != want {
+	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, false, config.WithAlwaysProtected([]string{"Taskfile.yml"})); builders[3].Prompt != want {
 		t.Errorf("prompt = %q", builders[3].Prompt)
 	}
 	if j.Round != 4 || j.RoundsLeft != 2 || len(j.Notes) != 0 {
