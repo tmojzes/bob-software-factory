@@ -1066,12 +1066,16 @@ func TestFailedPushLeavesNothing(t *testing.T) {
 func TestPushFailsLocally(t *testing.T) {
 	for name, damage := range map[string]func(t *testing.T, f *fixture, c *Clone){
 		"worktree": func(t *testing.T, f *fixture, c *Clone) {
-			// Nothing can be made beside the clone.
-			parent := filepath.Dir(c.Dir)
-			if err := os.Chmod(parent, 0o500); err != nil {
+			// Git keeps the push worktree's administrative entry under the
+			// owner's .git/worktrees. A regular file there makes git worktree
+			// add fail for root and anyone else, where a read-only parent
+			// would stop only the latter.
+			trees := filepath.Join(f.owner.Dir, ".git", "worktrees")
+			if err := os.RemoveAll(trees); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { os.Chmod(parent, 0o700) })
+			writeFile(t, trees, "")
+			t.Cleanup(func() { os.RemoveAll(trees) })
 		},
 		"fetch": func(t *testing.T, f *fixture, c *Clone) {
 			// As a git that was killed leaves it.

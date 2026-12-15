@@ -248,14 +248,16 @@ func TestPublishFailsLocally(t *testing.T) {
 		pushed bool
 	}{
 		"push worktree": {damage: func(t *testing.T, f *fixture) func() {
+			// Git keeps the push worktree's administrative entry under
+			// .git/worktrees. A regular file there makes git worktree add
+			// fail for root and anyone else, where a read-only directory
+			// would stop only the latter.
 			trees := filepath.Join(f.owner, ".git", "worktrees")
-			if err := os.MkdirAll(trees, 0o700); err != nil {
+			if err := os.RemoveAll(trees); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(trees, 0o500); err != nil {
-				t.Fatal(err)
-			}
-			repair := func() { os.Chmod(trees, 0o700) }
+			writeFile(t, trees, "")
+			repair := func() { os.Remove(trees) }
 			t.Cleanup(repair)
 			return repair
 		}},
