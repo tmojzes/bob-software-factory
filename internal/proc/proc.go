@@ -29,6 +29,10 @@ var killDelay = 10 * time.Second
 
 const pollInterval = 10 * time.Millisecond
 
+// canaryTimeout bounds the reaper canary, which normally returns in
+// milliseconds.
+const canaryTimeout = 5 * time.Second
+
 // KeyVariable is the environment variable with the key for Bob. Commands do
 // not inherit it: only one whose Env has it gets it.
 const KeyVariable = "BOB_API_KEY"
@@ -37,6 +41,14 @@ const KeyVariable = "BOB_API_KEY"
 // bob refuses to start under it, so it is stripped like the key: the factory
 // must work when a Bob session runs it.
 const sessionVariable = "BOB_SESSION"
+
+// scrubEnv removes the variables a command must not inherit, whatever started
+// it.
+func scrubEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(v string) bool {
+		return strings.HasPrefix(v, KeyVariable+"=") || strings.HasPrefix(v, sessionVariable+"=")
+	})
+}
 
 // Cmd is a command to run.
 type Cmd struct {
@@ -76,10 +88,7 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 
 	cmd := exec.Command(c.Args[0], c.Args[1:]...)
 	cmd.Dir = c.Dir
-	inherited := slices.DeleteFunc(cmd.Environ(), func(v string) bool {
-		return strings.HasPrefix(v, KeyVariable+"=") || strings.HasPrefix(v, sessionVariable+"=")
-	})
-	cmd.Env = append(inherited, c.Env...)
+	cmd.Env = append(scrubEnv(cmd.Environ()), c.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	// exec.Cmd's own copying would make Wait wait for every process that
@@ -112,7 +121,8 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 
 	// Discover the reaper before the command starts, so the record is
-	// written as soon as it does.
+	// written as soon as it does. The first discovery is bounded by
+	// canaryTimeout and sits outside the command's timeout.
 	reaper := 0
 	if c.PIDFile != "" {
 		reaper = reaperPID()
@@ -244,8 +254,9 @@ type group struct {
 	PGID int `json:"pgid"`
 	// Reaper is the process that orphans of this group are reparented to
 	// when their parent dies: 1 on a normal system, the container's
-	// subreaper otherwise. A record written before this field existed has
-	// zero here, which means 1, the behavior at that time.
+	// subreaper otherwise. A record from an older factory has no field and
+	// decodes to zero, which is treated as 1; a new record always carries
+	// the discovered value.
 	Reaper        int       `json:"reaper,omitempty"`
 	StartedAfter  time.Time `json:"startedAfter"`
 	StartedBefore time.Time `json:"startedBefore"`
@@ -290,11 +301,20 @@ func findReaper() int {
 	// job control or setsid is involved; the kernel does the reparenting.
 	// This is not run through Run, whose group kill would end the canary
 	// before its parent can be read.
-	cmd := exec.Command("sh", "-c", `sleep 60 & echo $! >"$1"`, "sh", child)
+	ctx, cancel := context.WithTimeout(context.Background(), canaryTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", `sleep 60 & echo $! >"$1"`, "sh", child)
+	// The canary must not see the key or the session marker, like any other
+	// command.
+	cmd.Env = scrubEnv(os.Environ())
 	if err := cmd.Start(); err != nil {
 		return 1
 	}
-	_ = cmd.Wait()
+	if err := cmd.Wait(); err != nil || ctx.Err() != nil {
+		// The shell did not finish in time; its sleep, if it started,
+		// exits on its own within a minute.
+		return 1
+	}
 	b, err := os.ReadFile(child)
 	if err != nil {
 		return 1
@@ -303,17 +323,25 @@ func findReaper() int {
 	if err != nil || pid <= 1 {
 		return 1
 	}
+	found := false
 	reaper := 0
 	if procs, err := processes(); err == nil {
 		for _, p := range procs {
 			if p.pid == pid {
+				found = true
 				reaper = p.ppid
 				break
 			}
 		}
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	if reaper <= 0 {
+	// Signal only a PID the snapshot verified. A failed or incomplete scan
+	// must not become a kill of a reused or otherwise unverified PID; then
+	// it is better to leave the canary sleep, which exits on its own, than
+	// to signal a target that was never seen.
+	if found {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if !found || reaper <= 0 {
 		return 1
 	}
 	return reaper
@@ -422,6 +450,13 @@ func (g group) isOurs(procs []process) bool {
 	// orphaned when the factory died; a shell's pipeline still has the shell.
 	// An orphan's parent is init, or the container's reaper that took it in
 	// init's place.
+	//
+	// This parent test is the ownership proof the record can express. If the
+	// ID was recycled by a group whose own leader also died, its orphans
+	// reparent to the same boot-time reaper and cannot be told from ours, so
+	// they are killed. That is the accepted residual: macOS had the same
+	// exposure through ppid == 1 before the reaper was recorded, and a
+	// stronger proof would need cgroup-style ownership.
 	reaper := g.reaper()
 	if len(members) == 0 || booted.After(latest) {
 		return false
