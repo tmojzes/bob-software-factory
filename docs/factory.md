@@ -267,8 +267,16 @@ A config from an older factory is refused by `spec`, `approve`, `run`, `rework`,
 - `models.builder`: rename it to `models.worker`.
 - `models.spec-writer` and `models.tester`: remove them. The manager's model
   does their work.
+- `models.manager`: add it, if the file has none. It writes the specs and reads
+  the gates that failed, which `models.reviewer`'s model did before, unless
+  `models.spec-writer` or `models.tester` named another.
 - `limits.step-tokens`, `limits.job-tokens`, `limits.step-cost` and
   `limits.job-cost`: remove them. The factory has no token limits.
+- `protected`: if the file has `language` and no `protected`, add the list that
+  the message gives. It is what that language protected before, but for
+  `.factory.yml` and `.factory/`: `[Taskfile.yml, .golangci.yml]` for Go, and the
+  package manager, linter and test runner files for JavaScript. Without it,
+  those files are no longer protected.
 
 For a repo file, the change must be committed and pushed to the base branch. A
 job that was checked under an older config, the repo's or your local one, is

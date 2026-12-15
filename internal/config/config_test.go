@@ -2,9 +2,13 @@ package config
 
 import (
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -333,32 +337,180 @@ func TestParseNeedsGatesAndModels(t *testing.T) {
 }
 
 func TestParseOldConfigListsEveryChange(t *testing.T) {
-	old := "language: go\nchecks: [task test]\nmodels: { builder: b, reviewer: r, spec-writer: s, tester: t }\nlimits: { step-tokens: 5, job-tokens: 9 }\n"
+	old := "language: go\nchecks: [task test]\nmodels: { builder: b, reviewer: r, spec-writer: s, tester: t }\n" +
+		"limits: { step-tokens: 5, job-tokens: 9, step-cost: 1, job-cost: 2 }\n"
 	_, err := Parse([]byte(old))
-	if err == nil {
-		t.Fatal("an old config parsed")
+	if err == nil || !strings.HasPrefix(err.Error(), "the config is from an older factory, change: ") {
+		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{
-		"the config is from an older factory",
+	// In the order the file would have them.
+	want := []string{
 		"language: remove it; the factory works on any repo",
 		"checks: rename it to gates",
 		"models.builder: rename it to models.worker",
 		"models.spec-writer: remove it; plans and specs are written on models.manager",
 		"models.tester: remove it; failed gates are read on models.manager",
+		"models.manager: add it; it writes the specs and reads failed gates (models.reviewer's model did that before, unless models.spec-writer or models.tester named another)",
 		"limits.step-tokens: remove it; the factory has no token limits",
 		"limits.job-tokens: remove it; the factory has no token limits",
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("err = %q, want it to contain %q", err, want)
-		}
+		"limits.step-cost: remove it; the factory has no token limits",
+		"limits.job-cost: remove it; the factory has no token limits",
+		"protected: add [Taskfile.yml, .golangci.yml] to keep what language: go protected",
+	}
+	if got := changes(t, old); !reflect.DeepEqual(got, want) {
+		t.Errorf("changes =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	mustParse(t, upgrade(t, old))
+	// A config whose only old key is a limit is told of the manager, too.
+	if got := changes(t, "gates: [x]\nmodels: { worker: w }\nlimits: { step-tokens: 5 }\n"); len(got) != 2 || !strings.HasPrefix(got[0], "models.manager: add it") {
+		t.Errorf("changes = %q", got)
 	}
 	// Each of the token limits is named when it is the only change.
 	for _, key := range []string{"step-tokens: 5", "job-tokens: unlimited", "step-cost: 1", "job-cost: 1"} {
 		_, err := Parse([]byte("gates: [x]\n" + modelsBlock + "limits: { " + key + " }\n"))
-		if err == nil || !strings.Contains(err.Error(), "the factory has no token limits") {
+		if err == nil || !strings.Contains(err.Error(), "the factory has no token limits") || strings.Contains(err.Error(), "models.manager") {
 			t.Errorf("%s: err = %v", key, err)
 		}
 	}
+}
+
+// oldGoInit is what init wrote for a Go repo before.
+const oldGoInit = `# For the factory. It counts once it is on the base branch at origin.
+language: go
+base: main
+# These must pass before anyone sees a job. Each runs in a fresh checkout.
+checks:
+  - task build
+  - task test
+reviewers: [spec, concurrency, security]
+models: { builder: premium-shell, reviewer: premium-shell }
+limits: { rounds: 2, step-timeout: 45m, step-tokens: 400000, step-turns: 200, job-tokens: 2000000 }
+protected: [.factory.yml, .factory/, Taskfile.yml, .golangci.yml]
+`
+
+// A config that the old init wrote, changed as its one error says, is valid.
+func TestParseOldInitConfigUpgrades(t *testing.T) {
+	want := []string{
+		"language: remove it; the factory works on any repo",
+		"checks: rename it to gates",
+		"models.builder: rename it to models.worker",
+		"models.manager: add it; it writes the specs and reads failed gates (models.reviewer's model did that before, unless models.spec-writer or models.tester named another)",
+		"limits.step-tokens: remove it; the factory has no token limits",
+		"limits.job-tokens: remove it; the factory has no token limits",
+	}
+	if got := changes(t, oldGoInit); !reflect.DeepEqual(got, want) {
+		t.Errorf("changes =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	cfg := mustParse(t, upgrade(t, oldGoInit))
+	if !reflect.DeepEqual(cfg.Gates, []string{"task build", "task test"}) || cfg.Models != (Models{Manager: "premium-shell", Worker: "premium-shell", Reviewer: "premium-shell"}) {
+		t.Errorf("config = %+v", cfg)
+	}
+}
+
+// A config that relied on its language for its protected paths is told what
+// they were, in YAML that can be pasted.
+func TestParseOldLanguageKeepsItsProtectedPaths(t *testing.T) {
+	for lang, paths := range map[string][]string{
+		"go":         {"Taskfile.yml", ".golangci.yml"},
+		"javascript": {"node_modules/x", "src/eslint.config.js", ".npmrc", ".yarn/releases/yarn.cjs", "pnpm-workspace.yaml", "a/b/.eslintrc.json"},
+	} {
+		old := "language: " + lang + "\nchecks: [task test]\nmodels: { builder: b, reviewer: r }\n"
+		_, err := Parse([]byte(old))
+		if err == nil || !strings.Contains(err.Error(), "protected: add [") || !strings.Contains(err.Error(), "to keep what language: "+lang+" protected") {
+			t.Errorf("%s: err = %v", lang, err)
+			continue
+		}
+		cfg := mustParse(t, upgrade(t, old))
+		if got := cfg.ProtectedMatches(paths); !reflect.DeepEqual(got, paths) {
+			t.Errorf("%s: protected %q of %q", lang, got, paths)
+		}
+		if got := cfg.ProtectedMatches([]string{"main.go", "src/index.js"}); len(got) != 0 {
+			t.Errorf("%s: protected %q", lang, got)
+		}
+		// A config with its own list is not told.
+		_, err = Parse([]byte(old + "protected: []\n"))
+		if err == nil || strings.Contains(err.Error(), "protected:") {
+			t.Errorf("%s: err = %v", lang, err)
+		}
+	}
+}
+
+// changes is the list of changes that Parse's error says src needs.
+func changes(t *testing.T, src string) []string {
+	t.Helper()
+	_, err := Parse([]byte(src))
+	if err == nil {
+		t.Fatalf("it parsed:\n%s", src)
+	}
+	text, ok := strings.CutPrefix(err.Error(), "the config is from an older factory, change: ")
+	if !ok {
+		t.Fatalf("err = %v", err)
+	}
+	// A change may have "; " in it too, but not before a key.
+	key := regexp.MustCompile(`^[a-z][a-z-]*(\.[a-z-]+)?: `)
+	var out []string
+	for _, part := range strings.Split(text, "; ") {
+		if len(out) > 0 && !key.MatchString(part) {
+			out[len(out)-1] += "; " + part
+			continue
+		}
+		out = append(out, part)
+	}
+	return out
+}
+
+// upgrade makes every change that Parse's error lists, as it says, and
+// returns the config that gives.
+func upgrade(t *testing.T, src string) string {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
+		t.Fatal(err)
+	}
+	root := doc.Content[0]
+	for _, change := range changes(t, src) {
+		key, do, _ := strings.Cut(change, ": ")
+		parent, name := root, key
+		if outer, inner, ok := strings.Cut(key, "."); ok {
+			parent, name = mapValue(t, root, outer), inner
+		}
+		i := slices.IndexFunc(parent.Content, func(n *yaml.Node) bool { return n.Value == name })
+		switch {
+		case strings.HasPrefix(do, "remove it"):
+			parent.Content = slices.Delete(parent.Content, i, i+2)
+		case strings.HasPrefix(do, "rename it to "):
+			to := strings.TrimPrefix(do, "rename it to ")
+			parent.Content[i].Value = to[strings.LastIndex(to, ".")+1:]
+		case key == "models.manager" && strings.HasPrefix(do, "add it"):
+			model := *mapValue(t, parent, "reviewer")
+			parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: name}, &model)
+		case strings.HasPrefix(do, "add ["):
+			var list yaml.Node
+			if err := yaml.Unmarshal([]byte(do[len("add "):strings.Index(do, "]")+1]), &list); err != nil {
+				t.Fatalf("%s: %v", change, err)
+			}
+			parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: name}, list.Content[0])
+		default:
+			t.Fatalf("no way to make the change %q", change)
+		}
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// mapValue is the value of a key of a mapping.
+func mapValue(t *testing.T, m *yaml.Node, key string) *yaml.Node {
+	t.Helper()
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	t.Fatalf("no %s", key)
+	return nil
 }
 
 func TestAlwaysProtectedIsAddedTo(t *testing.T) {

@@ -238,7 +238,8 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 }
 
 // oldKeys says what to change for each key that an older factory wrote, in
-// the order the file would have them.
+// the order the file would have them. Made as they say, the changes give a
+// config that is valid, or one that is refused for another reason.
 func oldKeys(r raw) []string {
 	var out []string
 	for _, old := range []struct {
@@ -266,6 +267,7 @@ func oldKeys(r raw) []string {
 			}
 		}
 	}
+	var limits []string
 	if l := r.Limits; l != nil {
 		for _, old := range []struct {
 			node yaml.Node
@@ -277,11 +279,45 @@ func oldKeys(r raw) []string {
 			{l.JobCost, "job-cost"},
 		} {
 			if old.node.Kind != 0 {
-				out = append(out, "limits."+old.name+": remove it; the factory has no token limits")
+				limits = append(limits, "limits."+old.name+": remove it; the factory has no token limits")
 			}
 		}
 	}
+	// An older factory had no manager.
+	if len(out)+len(limits) > 0 && (r.Models == nil || r.Models.Manager == nil) {
+		out = append(out, "models.manager: add it; it writes the specs and reads failed gates "+
+			"(models.reviewer's model did that before, unless models.spec-writer or models.tester named another)")
+	}
+	out = append(out, limits...)
+	if paths := oldProtected[r.Language.Value]; r.Language.Kind == yaml.ScalarNode && paths != nil && r.Protected == nil {
+		out = append(out, fmt.Sprintf("protected: add %s to keep what language: %s protected", flowList(paths), r.Language.Value))
+	}
 	return out
+}
+
+// oldProtected is what an older factory protected for a language, when the
+// config had no protected list, but for what is always protected. It is
+// only for saying so.
+var oldProtected = map[string][]string{
+	"go": {"Taskfile.yml", ".golangci.yml"},
+	"javascript": {".npmrc", ".yarnrc", ".yarnrc.yml", ".yarn/releases/", ".yarn/plugins/",
+		".pnpmfile.*", "pnpm-workspace.yaml",
+		"**/eslint.config.*", "**/.eslintrc*", "**/.eslintignore", "**/vitest.config.*", "**/vitest.workspace.*",
+		"**/vite.config.*", "**/jest.config.*", "**/.mocharc*",
+		"node_modules/"},
+}
+
+// flowList is a YAML list on one line, each entry quoted if it has to be.
+func flowList(values []string) string {
+	items := make([]string, len(values))
+	for i, v := range values {
+		text, err := yaml.Marshal([]string{v})
+		if err != nil {
+			text = []byte(fmt.Sprintf("- %q", v))
+		}
+		items[i] = strings.TrimPrefix(strings.TrimSpace(string(text)), "- ")
+	}
+	return "[" + strings.Join(items, ", ") + "]"
 }
 
 // applyGateway resolves the gateway block. A profile's own base is the
