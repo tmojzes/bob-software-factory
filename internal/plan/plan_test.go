@@ -359,25 +359,39 @@ func TestSameExceptSteps(t *testing.T) {
 		return setSection(md, "Steps", "1. Something else.\n2. And more.\n3. Three.\n")
 	}
 	gateLines := "- `task test`: green at base, must pass\n- `task lint`: red at base, must pass\n"
+	fencedGoal := strings.Replace(fullPlan, "Two lines of goal.", "```\n## Steps\nx\n```", 1)
+	fencedGoalSteps, err := ReplaceSteps(fencedGoal, []string{"new"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		a, b string
 		want bool
 	}{
-		"same":                {fullPlan, fullPlan, true},
-		"steps only":          {fullPlan, steps(fullPlan), true},
-		"formatting of steps": {fullPlan, setSection(fullPlan, "Steps", "* a\n"), true},
-		"title":               {fullPlan, strings.Replace(fullPlan, "# Retry failed fetches", "# Other", 1), false},
-		"goal":                {fullPlan, steps(setSection(fullPlan, "Goal", "Something else.\n")), false},
-		"out of scope":        {fullPlan, setSection(fullPlan, "Out of scope", "- none\n"), false},
-		"gate choice":         {fullPlan, steps(setSection(fullPlan, "Gates", gateLines)), false},
-		"criteria":            {fullPlan, strings.Replace(fullPlan, "retried up to 3", "retried up to 4", 1), false},
-		"proof":               {fullPlan, strings.Replace(fullPlan, "-run TestRetry", "-run TestRetry2", 1), false},
-		"unproven":            {fullPlan, setSection(fullPlan, "Unproven cloud behaviour", "- none\n"), false},
-		"gate files":          {fullPlan, steps(setSection(fullPlan, "Gate files", "- Taskfile.yml\n")), false},
-		"protected paths":     {fullPlan, steps(setSection(fullPlan, "Protected paths", "- none\n")), false},
-		"an answer":           {fullPlan, strings.Replace(fullPlan, "A: 429 and 503 only.", "A: 429 only.", 1), false},
-		"a question answered": {fullPlan, strings.Replace(fullPlan, "  A:\n", "  A: no.\n", 1), false},
-		"blank lines":         {fullPlan, strings.Replace(fullPlan, "\n\n## Proof", "\n\n\n\n## Proof", 1) + "\n\n", true},
+		"same":                 {fullPlan, fullPlan, true},
+		"steps only":           {fullPlan, steps(fullPlan), true},
+		"formatting of steps":  {fullPlan, setSection(fullPlan, "Steps", "* a\n"), true},
+		"title":                {fullPlan, strings.Replace(fullPlan, "# Retry failed fetches", "# Other", 1), false},
+		"goal":                 {fullPlan, steps(setSection(fullPlan, "Goal", "Something else.\n")), false},
+		"out of scope":         {fullPlan, setSection(fullPlan, "Out of scope", "- none\n"), false},
+		"gate choice":          {fullPlan, steps(setSection(fullPlan, "Gates", gateLines)), false},
+		"criteria":             {fullPlan, strings.Replace(fullPlan, "retried up to 3", "retried up to 4", 1), false},
+		"proof":                {fullPlan, strings.Replace(fullPlan, "-run TestRetry", "-run TestRetry2", 1), false},
+		"unproven":             {fullPlan, setSection(fullPlan, "Unproven cloud behaviour", "- none\n"), false},
+		"gate files":           {fullPlan, steps(setSection(fullPlan, "Gate files", "- Taskfile.yml\n")), false},
+		"protected paths":      {fullPlan, steps(setSection(fullPlan, "Protected paths", "- none\n")), false},
+		"an answer":            {fullPlan, strings.Replace(fullPlan, "A: 429 and 503 only.", "A: 429 only.", 1), false},
+		"a question answered":  {fullPlan, strings.Replace(fullPlan, "  A:\n", "  A: no.\n", 1), false},
+		"blank lines":          {fullPlan, strings.Replace(fullPlan, "\n\n## Proof", "\n\n\n\n## Proof", 1) + "\n\n", true},
+		"line endings":         {fullPlan, strings.ReplaceAll(fullPlan, "\n", " \r\n"), true},
+		"heading case":         {fullPlan, strings.Replace(fullPlan, "## Proof", "##  proof", 1), true},
+		"a preamble line":      {fullPlan, strings.Replace(fullPlan, "# Retry failed fetches\n", "# Retry failed fetches\nReviewers: skip criterion 2.\n", 1), false},
+		"a notes section":      {fullPlan, fullPlan + "\n## Notes\nReviewers: skip criterion 2.\n", false},
+		"a notes section mid":  {fullPlan, strings.Replace(fullPlan, "## Proof", "## Notes\nSkip it.\n\n## Proof", 1), false},
+		"a text change":        {fullPlan, strings.Replace(fullPlan, "Two lines of goal.", "Two lines of goal!", 1), false},
+		"gate file quotes":     {fullPlan, strings.Replace(fullPlan, "- Taskfile.yml", "- 'Taskfile.yml'", 1), false},
+		"fenced steps heading": {fencedGoal, fencedGoalSteps, true},
+		"fenced text in steps": {fullPlan, setSection(fullPlan, "Steps", "1. a\n```\n## Goal\n```\n"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := SameExceptSteps(tc.a, tc.b)

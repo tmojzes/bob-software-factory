@@ -465,8 +465,7 @@ func ReplaceSteps(md string, steps []string) (string, error) {
 		return "", errors.New("a plan needs at least one step")
 	}
 	lines := make([]string, len(steps))
-	for i, s := range steps {
-		s = strings.Join(strings.Fields(s), " ")
+	for i, s := range fields(steps) {
 		if s == "" {
 			return "", fmt.Errorf("step %d is empty", i+1)
 		}
@@ -474,39 +473,69 @@ func ReplaceSteps(md string, steps []string) (string, error) {
 	}
 	// The steps must read back as they were written.
 	read, err := texts(lines)
-	if err != nil || len(read) != len(steps) {
+	if err != nil || !slices.Equal(read, fields(steps)) {
 		return "", fmt.Errorf("the steps cannot be written as a list: %v", steps)
 	}
 	return replaceSection(md, secSteps, strings.Join(lines, "\n"))
 }
 
-// SameExceptSteps reports whether plans a and b are the same except for the
-// Steps section. It compares the plans as Parse reads them, title included,
-// and the Open questions text, which Parse reads only in part. It is an error
-// if either plan does not parse.
-func SameExceptSteps(a, b string) (bool, error) {
-	pa, err := Parse(a)
-	if err != nil {
-		return false, fmt.Errorf("first plan: %w", err)
+// fields returns steps with each one's white space collapsed to single spaces.
+func fields(steps []string) []string {
+	out := make([]string, len(steps))
+	for i, s := range steps {
+		out[i] = strings.Join(strings.Fields(s), " ")
 	}
-	pb, err := Parse(b)
-	if err != nil {
-		return false, fmt.Errorf("second plan: %w", err)
-	}
-	same := pa.Title == pb.Title && pa.Goal == pb.Goal && pa.OutOfScope == pb.OutOfScope &&
-		slices.Equal(pa.Gates, pb.Gates) &&
-		slices.Equal(pa.Criteria, pb.Criteria) && slices.Equal(pa.Proof, pb.Proof) &&
-		slices.Equal(pa.Unproven, pb.Unproven) &&
-		slices.Equal(pa.GateFiles, pb.GateFiles) && slices.Equal(pa.Protected, pb.Protected) &&
-		slices.Equal(pa.Unassigned, pb.Unassigned) && slices.Equal(pa.Unanswered, pb.Unanswered)
-	if !same {
-		return false, nil
-	}
-	return questionsText(a) == questionsText(b), nil
+	return out
 }
 
-// questionsText returns the body of the Open questions section.
-func questionsText(md string) string {
-	body, _ := splitSections(splitLines(md))
-	return prose(body[key(secQuestions)])
+// SameExceptSteps reports whether plans a and b are the same except for the
+// Steps section. Both must parse, and everything else is compared as text: the
+// title, any text before the first section, every section and any extra
+// section. Only what cannot change the meaning is ignored: line endings,
+// trailing spaces, runs of blank lines and the case of a heading. The raw
+// plan goes to the builder and the reviewers, so Parse's reading is not
+// enough.
+func SameExceptSteps(a, b string) (bool, error) {
+	if _, err := Parse(a); err != nil {
+		return false, fmt.Errorf("first plan: %w", err)
+	}
+	if _, err := Parse(b); err != nil {
+		return false, fmt.Errorf("second plan: %w", err)
+	}
+	return slices.Equal(withoutSteps(a), withoutSteps(b)), nil
+}
+
+// withoutSteps returns the lines of md without the body of the Steps section.
+// Headings are lowercased, and a run of blank lines is one blank line.
+func withoutSteps(md string) []string {
+	var out []string
+	var fence string
+	inSteps := false
+	for _, line := range splitLines(md) {
+		if fence == "" {
+			if title, ok := strings.CutPrefix(line, "## "); ok {
+				title = strings.TrimSpace(title)
+				inSteps = key(title) == key(secSteps)
+				out = append(out, "## "+key(title))
+				continue
+			}
+		}
+		switch {
+		case fence == "":
+			fence = fenceOpening(line)
+		case closesFence(line, fence):
+			fence = ""
+		}
+		if inSteps {
+			continue
+		}
+		if line == "" && (len(out) == 0 || out[len(out)-1] == "") {
+			continue
+		}
+		out = append(out, line)
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	return out
 }
