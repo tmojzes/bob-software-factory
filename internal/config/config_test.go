@@ -521,3 +521,34 @@ func TestAlwaysProtectedIsAddedTo(t *testing.T) {
 		t.Errorf("ProtectedMatches = %q, want %q", got, want)
 	}
 }
+
+// CheckProtectedEntry gives the verdicts and messages that Parse gives for
+// each entry of protected.
+func TestCheckProtectedEntry(t *testing.T) {
+	for _, entry := range []string{"Taskfile.yml", ".factory/", "docs/*.md", "**/eslint.config.*", "./**/eslint.config.*", "**/Makefile"} {
+		if err := CheckProtectedEntry(entry); err != nil {
+			t.Errorf("CheckProtectedEntry(%q) = %v, want nil", entry, err)
+		}
+	}
+	for _, tc := range []struct{ entry, want string }{
+		{"[", "is not a valid pattern"},
+		{"docs/*/", "glob ending in /"},
+		{"**/[", "is not a valid pattern"},
+		{"**/", "must be **/ and a file name"},
+		{"**/a/b.js", "must be **/ and a file name"},
+		{"./**/a/b.js", "must be **/ and a file name"},
+		{"src/**/x.js", "has ** where only **/ at the start"},
+		{"**", "has ** where only **/ at the start"},
+		{"**/a**", "has ** where only **/ at the start"},
+	} {
+		err := CheckProtectedEntry(tc.entry)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.entry) {
+			t.Errorf("CheckProtectedEntry(%q) = %v, want an error naming the entry and %q", tc.entry, err, tc.want)
+		}
+		if _, perr := Parse([]byte("gates: [x]\n" + modelsBlock + "protected: [" + yamlQuote(tc.entry) + "]\n")); perr == nil || perr.Error() != err.Error() {
+			t.Errorf("Parse(%q) = %v, want the message %v", tc.entry, perr, err)
+		}
+	}
+}
+
+func yamlQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

@@ -515,13 +515,22 @@ Downloads are retried.
 ## Out of scope
 - none
 
+## Gates
+- ` + "`true`" + `: green at base, must pass
+
 ## Acceptance criteria
 1. A failed download is retried.
 
 ## Proof
 1. go test ./... -run TestRetry
 
+## Steps
+1. Retry a failed download.
+
 ## Unproven cloud behaviour
+- none
+
+## Gate files
 - none
 
 ## Protected paths

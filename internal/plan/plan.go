@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/tmojzes/bob-software-factory/internal/config"
 )
 
 //go:embed template.md
@@ -21,14 +23,20 @@ var templateText string
 const (
 	secGoal       = "Goal"
 	secOutOfScope = "Out of scope"
+	secGates      = "Gates"
 	secCriteria   = "Acceptance criteria"
 	secProof      = "Proof"
+	secSteps      = "Steps"
 	secUnproven   = "Unproven cloud behaviour"
+	secGateFiles  = "Gate files"
 	secProtected  = "Protected paths"
 	secQuestions  = "Open questions"
 )
 
-var required = []string{secGoal, secOutOfScope, secCriteria, secProof, secUnproven, secProtected, secQuestions}
+var required = []string{
+	secGoal, secOutOfScope, secGates, secCriteria, secProof, secSteps,
+	secUnproven, secGateFiles, secProtected, secQuestions,
+}
 
 // bullet matches a list item: "- ", "* ", "1. " or "1) ", then the text.
 var bullet = regexp.MustCompile(`^(?:[-*]|\d+[.)])\s+(.*)$`)
@@ -41,9 +49,17 @@ type ProtectedPath struct {
 // Plan is a structurally valid plan.md.
 type Plan struct {
 	Title, Goal, OutOfScope string
-	Criteria, Proof         []string
-	Unproven                []string
-	Protected               []ProtectedPath
+	// Gates has one entry per line of the Gates section, in the plan's order.
+	Gates           []Gate
+	Criteria, Proof []string
+	Steps           []string
+	Unproven        []string
+	// GateFiles are the entries of the Gate files section. They protect the
+	// files the gates depend on, with the syntax of the config's protected.
+	GateFiles []string
+	Protected []ProtectedPath
+	// Unassigned holds the commands of red gates that have no choice yet.
+	Unassigned []string
 	// Unanswered holds the questions whose A: line is empty.
 	Unanswered []string
 }
@@ -73,7 +89,8 @@ func Extract(message string) string {
 }
 
 // Parse reads a plan.md. It reports missing or duplicate sections, an empty
-// goal, criteria without matching proofs and unsafe protected paths. Open
+// goal, malformed gate lines, criteria without matching proofs, no steps,
+// invalid gate files and unsafe protected paths. Open
 // questions without answers are not an error here; see Approvable.
 func Parse(md string) (Plan, error) {
 	lines := splitLines(md)
@@ -107,6 +124,10 @@ func Parse(md string) (Plan, error) {
 		p.OutOfScope = prose(section(secOutOfScope))
 	}
 
+	if p.Gates, p.Unassigned, err = gates(section(secGates)); err != nil {
+		return Plan{}, fmt.Errorf("%q: %w", heading(secGates), err)
+	}
+
 	if p.Criteria, err = texts(section(secCriteria)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secCriteria), err)
 	}
@@ -125,8 +146,18 @@ func Parse(md string) (Plan, error) {
 		return Plan{}, fmt.Errorf("proof %d has no criterion", len(p.Criteria)+1)
 	}
 
+	if p.Steps, err = texts(section(secSteps)); err != nil {
+		return Plan{}, fmt.Errorf("%q: %w", heading(secSteps), err)
+	}
+	if len(p.Steps) == 0 {
+		return Plan{}, fmt.Errorf("%q has no steps", heading(secSteps))
+	}
+
 	if p.Unproven, err = texts(section(secUnproven)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secUnproven), err)
+	}
+	if p.GateFiles, err = gateFiles(section(secGateFiles)); err != nil {
+		return Plan{}, fmt.Errorf("%q: %w", heading(secGateFiles), err)
 	}
 	if p.Protected, err = protected(section(secProtected)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secProtected), err)
@@ -137,12 +168,16 @@ func Parse(md string) (Plan, error) {
 	return p, nil
 }
 
-// Approvable reports an error while any open question still lacks an answer.
+// Approvable reports an error while a red gate has no choice or an open
+// question lacks an answer.
 func (p Plan) Approvable() error {
-	if len(p.Unanswered) == 0 {
-		return nil
+	if len(p.Unassigned) > 0 {
+		return fmt.Errorf("gates need a choice before approval: %s", strings.Join(p.Unassigned, "; "))
 	}
-	return fmt.Errorf("open questions need answers before approval: %s", strings.Join(p.Unanswered, "; "))
+	if len(p.Unanswered) > 0 {
+		return fmt.Errorf("open questions need answers before approval: %s", strings.Join(p.Unanswered, "; "))
+	}
+	return nil
 }
 
 func heading(name string) string { return "## " + name }
@@ -301,6 +336,28 @@ func protected(lines []string) ([]ProtectedPath, error) {
 		out = append(out, ProtectedPath{Path: p, Reason: reason})
 	}
 	return out, nil
+}
+
+// gateFiles reads the Gate files section: one config protected entry per
+// item. YAML-style quotes around an entry are dropped, so that '**/x' works.
+func gateFiles(lines []string) ([]string, error) {
+	entries, err := texts(lines)
+	if err != nil {
+		return nil, err
+	}
+	for i, e := range entries {
+		if len(e) >= 2 && strings.ContainsRune(`'"`+"`", rune(e[0])) && e[len(e)-1] == e[0] {
+			e = e[1 : len(e)-1]
+		}
+		if e == "" {
+			return nil, errors.New("a gate file entry is empty")
+		}
+		if err := config.CheckProtectedEntry(e); err != nil {
+			return nil, err
+		}
+		entries[i] = e
+	}
+	return entries, nil
 }
 
 // checkProtectedPath accepts an exact repo-relative path, or a directory

@@ -186,6 +186,8 @@ func TestFilledTemplateParses(t *testing.T) {
 			line = "# Retry downloads"
 		case line == "1. <criterion>":
 			line = "1. A failed download is retried three times."
+		case line == "1. <step>":
+			line = "1. Retry a failed download."
 		case line == "1. <proof>":
 			line = "1. `go test ./... -run TestRetry`"
 		case guidance && (section == "## Goal" || section == "## Out of scope"):

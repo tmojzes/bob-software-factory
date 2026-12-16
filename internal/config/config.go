@@ -193,28 +193,8 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 
 	if r.Protected != nil {
 		for _, entry := range r.Protected {
-			// As protects reads it.
-			trimmed := strings.TrimPrefix(entry, "./")
-			name, ok := strings.CutPrefix(trimmed, anyDepth)
-			if strings.Contains(name, "**") {
-				return Config{}, nil, fmt.Errorf("protected: %q has ** where only %s at the start means any depth", entry, anyDepth)
-			}
-			if ok {
-				if name == "" || strings.Contains(name, "/") {
-					return Config{}, nil, fmt.Errorf("protected: %q must be %s and a file name, which is matched at any depth", entry, anyDepth)
-				}
-				if _, err := path.Match(strings.ToLower(name), ""); err != nil {
-					return Config{}, nil, fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
-				}
-				continue
-			}
-			if isGlob(entry) {
-				if strings.HasSuffix(entry, "/") {
-					return Config{}, nil, fmt.Errorf("protected: %q is a glob ending in /, which cannot match; use a directory name or a file glob", entry)
-				}
-				if _, err := path.Match(strings.ToLower(entry), ""); err != nil {
-					return Config{}, nil, fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
-				}
+			if err := CheckProtectedEntry(entry); err != nil {
+				return Config{}, nil, err
 			}
 		}
 		cfg.Protected = r.Protected
@@ -235,6 +215,36 @@ func parse(data []byte) (cfg Config, decodeErr, err error) {
 		return Config{}, nil, err
 	}
 	return cfg, nil, nil
+}
+
+// CheckProtectedEntry reports why entry is not a valid protected entry: an
+// exact path, a directory, a glob, or a name at any depth with **/ before it.
+// A plan's Gate files use the same entries.
+func CheckProtectedEntry(entry string) error {
+	// As protects reads it.
+	trimmed := strings.TrimPrefix(entry, "./")
+	name, ok := strings.CutPrefix(trimmed, anyDepth)
+	if strings.Contains(name, "**") {
+		return fmt.Errorf("protected: %q has ** where only %s at the start means any depth", entry, anyDepth)
+	}
+	if ok {
+		if name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("protected: %q must be %s and a file name, which is matched at any depth", entry, anyDepth)
+		}
+		if _, err := path.Match(strings.ToLower(name), ""); err != nil {
+			return fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
+		}
+		return nil
+	}
+	if isGlob(entry) {
+		if strings.HasSuffix(entry, "/") {
+			return fmt.Errorf("protected: %q is a glob ending in /, which cannot match; use a directory name or a file glob", entry)
+		}
+		if _, err := path.Match(strings.ToLower(entry), ""); err != nil {
+			return fmt.Errorf("protected: %q is not a valid pattern: %w", entry, err)
+		}
+	}
+	return nil
 }
 
 // oldKeys says what to change for each key that an older factory wrote, in

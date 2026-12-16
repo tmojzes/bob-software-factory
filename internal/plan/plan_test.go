@@ -6,7 +6,8 @@ import (
 	"testing"
 )
 
-const fullPlan = `# Retry failed fetches
+// fullPlan writes ¬ where a backtick goes, which a raw string cannot hold.
+var fullPlan = strings.ReplaceAll(`# Retry failed fetches
 
 ## Goal
 Make the fetcher retry transient errors.
@@ -14,6 +15,10 @@ Two lines of goal.
 
 ## Out of scope
 - Changing the cache.
+
+## Gates
+- ¬task test¬: green at base, must pass
+- ¬task lint¬: red at base, not this task: lint debt is fixed separately
 
 ## Acceptance criteria
 1. Transient errors are retried up to 3 times.
@@ -23,8 +28,16 @@ Two lines of goal.
 1. go test ./internal/fetch -run TestRetry
 2) go test ./internal/fetch -run TestPermanent
 
+## Steps
+1. Add the retry loop.
+2. Test it.
+
 ## Unproven cloud behaviour
 - Rate limits reset within a minute.
+
+## Gate files
+- Taskfile.yml
+- '**/eslint.config.*'
 
 ## Protected paths
 - internal/plan/: owned by the plan package
@@ -35,12 +48,12 @@ Two lines of goal.
   A: 429 and 503 only.
 - Q: Should the cache be warmed?
   A:
-`
+`, "¬", "`")
 
 // sections are the required headings, in template order.
 var sections = []string{
-	"Goal", "Out of scope", "Acceptance criteria", "Proof",
-	"Unproven cloud behaviour", "Protected paths", "Open questions",
+	"Goal", "Out of scope", "Gates", "Acceptance criteria", "Proof", "Steps",
+	"Unproven cloud behaviour", "Gate files", "Protected paths", "Open questions",
 }
 
 // setSection replaces the body of heading in md with body.
@@ -87,6 +100,12 @@ func TestParseFull(t *testing.T) {
 		Title:      "Retry failed fetches",
 		Goal:       "Make the fetcher retry transient errors.\nTwo lines of goal.",
 		OutOfScope: "- Changing the cache.",
+		Gates: []Gate{
+			{Command: "task test", MustPass: true},
+			{Command: "task lint", RedAtBase: true, Reason: "lint debt is fixed separately"},
+		},
+		Steps:     []string{"Add the retry loop.", "Test it."},
+		GateFiles: []string{"Taskfile.yml", "**/eslint.config.*"},
 		Criteria: []string{
 			"Transient errors are retried up to 3 times.",
 			"Permanent errors fail at once.",
@@ -144,6 +163,7 @@ func TestNoneIsEmpty(t *testing.T) {
 	md = setSection(md, "Unproven cloud behaviour", "- none")
 	md = setSection(md, "Protected paths", "- none")
 	md = setSection(md, "Open questions", "- none")
+	md = setSection(md, "Gate files", "- none")
 	got, err := Parse(md)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -151,7 +171,7 @@ func TestNoneIsEmpty(t *testing.T) {
 	if got.OutOfScope != "" {
 		t.Errorf("OutOfScope = %q, want empty", got.OutOfScope)
 	}
-	if len(got.Unproven) != 0 || len(got.Protected) != 0 || len(got.Unanswered) != 0 {
+	if len(got.Unproven) != 0 || len(got.Protected) != 0 || len(got.GateFiles) != 0 || len(got.Unanswered) != 0 {
 		t.Errorf("lists not empty: %+v", got)
 	}
 }
