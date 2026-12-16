@@ -27,6 +27,9 @@ type Evidence struct {
 	PlanMD, Goal, ProtectedDiff string
 	Unproven                    []string
 	Checks                      []check.Outcome
+	// NotThisTask holds, by command, the gates the plan lets the job leave
+	// failing. The body marks them.
+	NotThisTask map[string]bool
 	// CheckTails holds the end of each gate's output, by command.
 	CheckTails map[string]string
 	// Verdicts holds each reviewer's full message by reviewer name. The first
@@ -312,7 +315,11 @@ func (l *layout) checks() string {
 			if c.Passed() {
 				continue
 			}
-			s += "- " + cell(c.Command) + ": " + result(c) + "\n"
+			s += "- " + cell(c.Command) + ": " + result(c)
+			if l.e.NotThisTask[c.Command] {
+				s += " (not this task)"
+			}
+			s += "\n"
 		}
 	}
 	return s + l.checkDetails(rows)

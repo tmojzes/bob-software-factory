@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +15,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
 
 // maxShown is how many bytes of a file are shown: its end, if it has more.
@@ -36,7 +39,11 @@ func (a *app) show(ctx context.Context, args []string) error {
 			return fmt.Errorf("job %d: %w", id, err)
 		}
 		for _, path := range files {
-			if err := a.print(path); err != nil {
+			intro := ""
+			if path == filepath.Join(dir, "plan.md") {
+				intro = gatesTable(dir, j.GatesBase)
+			}
+			if err := a.print(path, intro); err != nil {
 				return fmt.Errorf("job %d: %w", id, err)
 			}
 		}
@@ -53,6 +60,94 @@ func (a *app) show(ctx context.Context, args []string) error {
 		}
 		return nil
 	})
+}
+
+// gatesTable tells, for each gate of the plan in dir, how it is on the base
+// commit gatesBase, what the plan chose for it, and how it did in the newest
+// round that ran the gates. It is "" if the plan cannot be read.
+func gatesTable(dir, gatesBase string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "plan.md"))
+	if err != nil {
+		return ""
+	}
+	p, err := plan.Parse(string(data))
+	if err != nil {
+		return ""
+	}
+	atBase := "at base"
+	if gatesBase != "" {
+		atBase = fmt.Sprintf("at base (%.12s)", gatesBase)
+	}
+	last := lastRun(dir)
+	rows := [][]string{{"gate", atBase, "choice", "last run"}}
+	for _, g := range p.Gates {
+		state, choice, run := "green", "must pass", "-"
+		if g.RedAtBase {
+			state = "red"
+		}
+		switch {
+		case g.MustPass:
+		case g.Reason != "":
+			choice = "not this task: " + g.Reason
+		default:
+			choice = "none yet"
+		}
+		if passed, ran := last[g.Command]; ran && passed {
+			run = "passed"
+		} else if ran {
+			run = "failed"
+		}
+		rows = append(rows, []string{"`" + plainLine(g.Command) + "`", state, plainLine(choice), run})
+	}
+	return columns(rows, " | ")
+}
+
+// lastRun tells, by command, whether each gate passed in the newest round
+// that ran the gates. It is empty if none did, or that round's results
+// cannot be read.
+func lastRun(dir string) map[string]bool {
+	rounds, err := list(filepath.Join(dir, "rounds"), "*")
+	if err != nil {
+		return nil
+	}
+	for _, round := range slices.Backward(rounds) {
+		data, err := os.ReadFile(filepath.Join(round, "checks", "checks.json"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		var outcomes []check.Outcome
+		if err != nil || json.Unmarshal(data, &outcomes) != nil {
+			return nil
+		}
+		passed := map[string]bool{}
+		for _, o := range outcomes {
+			passed[o.Command] = o.Passed()
+		}
+		return passed
+	}
+	return nil
+}
+
+// columns lines up the cells of rows, with sep between them.
+func columns(rows [][]string, sep string) string {
+	var widths []int
+	for _, row := range rows {
+		for i, cell := range row {
+			if i == len(widths) {
+				widths = append(widths, 0)
+			}
+			widths[i] = max(widths[i], utf8.RuneCountInString(cell))
+		}
+	}
+	var b strings.Builder
+	for _, row := range rows {
+		cells := make([]string, len(row))
+		for i, cell := range row {
+			cells[i] = cell + strings.Repeat(" ", widths[i]-utf8.RuneCountInString(cell))
+		}
+		b.WriteString(strings.TrimRight(strings.Join(cells, sep), " ") + "\n")
+	}
+	return b.String()
 }
 
 // readable are the files of a job that are made to be read: the plan, why it
@@ -104,8 +199,9 @@ func digits(name string) string {
 	return name[:len(name)-len(strings.TrimLeft(name, "0123456789"))]
 }
 
-// print prints a file under its path, if there is such a file.
-func (a *app) print(path string) error {
+// print prints a file under its path, if there is such a file, with intro
+// between them.
+func (a *app) print(path, intro string) error {
 	// Opening a pipe would wait for who writes to it.
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
@@ -134,6 +230,9 @@ func (a *app) print(path string) error {
 	if start > 0 {
 		text = fromLineStart(text)
 		a.stdout.printf("(only the end: the last %d of %d bytes. All of it is in %s)\n", len(text), info.Size(), path)
+	}
+	if intro != "" {
+		a.stdout.printf("\n%s", intro)
 	}
 	a.stdout.printf("\n%s\n\n", bytes.TrimRight(text, "\n"))
 	return nil

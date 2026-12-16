@@ -193,7 +193,11 @@ func save(path string, outcomes []Outcome) error {
 
 // Report describes outcomes in Markdown: a line per gate, then the last
 // lines of the output of each one that failed.
-func Report(outcomes []Outcome) string {
+func Report(outcomes []Outcome) string { return ReportAside(outcomes, nil) }
+
+// ReportAside is Report for a job that need not pass the gates in aside, by
+// command. Their lines say "not this task", and their output is left out.
+func ReportAside(outcomes []Outcome, aside map[string]bool) string {
 	if len(outcomes) == 0 {
 		return "No gates ran.\n"
 	}
@@ -210,10 +214,14 @@ func Report(outcomes []Outcome) string {
 		case o.ExitCode < 0:
 			how = "killed by a signal"
 		}
-		fmt.Fprintf(&b, "- %s %s (%s, %s)\n", status, codeSpan(oneLine(o.Command)), how, o.Duration.Round(time.Millisecond))
+		mark := ""
+		if aside[o.Command] {
+			mark = ", not this task"
+		}
+		fmt.Fprintf(&b, "- %s %s (%s, %s)%s\n", status, codeSpan(oneLine(o.Command)), how, o.Duration.Round(time.Millisecond), mark)
 	}
 	for _, o := range outcomes {
-		if o.Passed() {
+		if o.Passed() || aside[o.Command] {
 			continue
 		}
 		fmt.Fprintf(&b, "\n### Failed: %s\n\n", codeSpan(oneLine(o.Command)))

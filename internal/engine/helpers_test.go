@@ -633,18 +633,78 @@ func (f *fixture) checks(list string, replace ...string) {
 }
 
 // building adds a job whose plan is approved and that is about to be built.
+// As approval would, it holds the plan to the gates of the config on the base
+// as it is now: see withConfigGates.
 func (f *fixture) building(planMD string) *job.Handle {
 	f.t.Helper()
+	cfg := f.config()
+	planMD = withConfigGates(f.t, planMD, cfg.Gates)
 	j := f.planReady(planMD)
 	h := f.acquire(j.ID)
-	cfg := f.config()
 	f.giveClone(j)
 	h.Job.Stage, h.Job.PlanHash = job.Building, plan.Hash([]byte(planMD))
+	h.Job.GatesBase = f.base()
 	h.Job.RoundsLeft = cfg.Limits.Rounds
 	if err := h.Save(); err != nil {
 		f.t.Fatal(err)
 	}
 	return h
+}
+
+// withConfigGates is planMD with a Gates section for gates, the config's. A
+// gate that planMD has keeps its line. Any other is red at the base and must
+// pass, which is what a test that sets the gates means: they hold the job, as
+// all gates did before plans had a choice. They are not run on the base.
+func withConfigGates(t *testing.T, planMD string, gates []string) string {
+	t.Helper()
+	p, err := plan.Parse(planMD)
+	if err != nil || slices.Equal(planGates(p), gates) {
+		return planMD
+	}
+	states := make([]plan.GateState, len(gates))
+	kept := make([]plan.Gate, len(gates))
+	for i, command := range gates {
+		states[i], kept[i] = plan.GateState{Command: command}, plan.Gate{Command: command, RedAtBase: true, MustPass: true}
+		for _, g := range p.Gates {
+			if g.Command == command {
+				states[i].Green, kept[i] = !g.RedAtBase, g
+			}
+		}
+	}
+	md, err := plan.ReplaceGates(planMD, plan.GatesSection(states, kept))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return md
+}
+
+// holdGates holds the job's plan to the gates that the config has now, as an
+// owner who approved them would: see withConfigGates. A plan that has them
+// already is left as it is.
+func (f *fixture) holdGates(h *job.Handle) {
+	f.t.Helper()
+	f.cfg = nil
+	path := f.path(h.Job.ID, "plan.md")
+	before := readFile(f.t, path)
+	md := withConfigGates(f.t, before, f.config().Gates)
+	if md == before {
+		return
+	}
+	writeFile(f.t, path, md)
+	f.set(h, func(j *job.Job) { j.PlanHash, j.GatesBase = hashOf(md), f.base() })
+}
+
+// base is the commit of the base branch at the origin.
+func (f *fixture) base() string {
+	f.t.Helper()
+	if err := f.engine.Owner.Fetch(f.t.Context(), "main"); err != nil {
+		f.t.Fatal(err)
+	}
+	commit, err := f.engine.Owner.BaseCommit(f.t.Context(), "main")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return commit
 }
 
 // giveClone gives the job its clone. Making one takes many git commands, so

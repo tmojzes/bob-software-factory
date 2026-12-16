@@ -80,7 +80,7 @@ func TestSecondRoundResumes(t *testing.T) {
 	}
 	findings := readFile(t, f.path(1, "rounds/1/findings.md"))
 	contains(t, findings, "test -f second.txt")
-	if want := prompt.Rebuild(planText("T"), findings, nil, false, []string{"Taskfile.yml"}); c.Prompt != want {
+	if want := prompt.Rebuild(readFile(t, f.path(1, "plan.md")), findings, nil, false, []string{"Taskfile.yml"}); c.Prompt != want {
 		t.Errorf("prompt = %q", c.Prompt)
 	}
 	if j.Cost != tokens(0.75) || j.Round != 2 {

@@ -65,7 +65,7 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 		resume := resumed && failed == nil
 		// begun is the job's own record that the builder may have worked
 		// before; resume is strictly whether this attempt replays a transcript.
-		text, err := builderPrompt(h.Job, cfg, clone, planMD, findings, h.Job.BuilderBegun, resume)
+		text, err := builderPrompt(h.Job, protectedOf(cfg, approved), clone, planMD, findings, h.Job.BuilderBegun, resume)
 		if err != nil {
 			return e.giveUp(ctx, h, err)
 		}
@@ -174,9 +174,10 @@ func (e *Engine) roundOver(j job.Job) (bool, error) {
 	return false, nil
 }
 
-// builderPrompt is what the builder is told. begun says whether there may be
-// earlier work, and resumed whether it continues its earlier task.
-func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, planMD, findings string, begun, resumed bool) (string, error) {
+// builderPrompt is what the builder is told. protected is what protectedOf
+// gives. begun says whether there may be earlier work, and resumed whether it
+// continues its earlier task.
+func builderPrompt(j job.Job, protected []string, clone *gitx.Clone, planMD, findings string, begun, resumed bool) (string, error) {
 	branch, err := clone.Branch()
 	if err != nil {
 		return "", err
@@ -186,9 +187,9 @@ func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, planMD, find
 		notes = append(notes, wrongBranch(branch, j.Branch))
 	}
 	if findings == "" && len(notes) == 0 && !begun {
-		return prompt.Build(planMD, cfg.Protected), nil
+		return prompt.Build(planMD, protected), nil
 	}
-	return prompt.Rebuild(planMD, findings, notes, resumed, cfg.Protected), nil
+	return prompt.Rebuild(planMD, findings, notes, resumed, protected), nil
 }
 
 // callBuilder runs the builder in the clone, resuming the transcript of an
@@ -201,7 +202,7 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 		Model:            cfg.Models.Worker,
 		Dir:              clone.Dir,
 		Prompt:           text,
-		Protected:        config.WithAlwaysProtected(cfg.Protected),
+		Protected:        config.WithAlwaysProtected(protectedOf(cfg, approved)),
 		AllowedProtected: namedPaths(approved),
 		TranscriptPath:   filepath.Join(dir, buildLog),
 		Resume:           resume,
@@ -211,6 +212,13 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 		err = withSaveError(err, writeAtomic(filepath.Join(dir, buildMessage), res.Final))
 	}
 	return res, err
+}
+
+// protectedOf is what the job may change only where its plan names it: the
+// protected paths of the config, and the plan's gate files. Naming a gate
+// file does not unlock it. What is always protected is added where it is used.
+func protectedOf(cfg config.Config, approved plan.Plan) []string {
+	return slices.Concat(cfg.Protected, approved.GateFiles)
 }
 
 // namedPaths are the protected paths that the approved plan says the job may

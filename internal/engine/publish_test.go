@@ -395,3 +395,17 @@ func TestPushedHeadIsSavedBeforeThePR(t *testing.T) {
 	}}
 	f.steps(h, job.PROpen)
 }
+
+func TestPublishNeedsOnlyMustPass(t *testing.T) {
+	f := newFixture(t)
+	f.forge()
+	f.checks(`"true", "false"`)
+	f.bobs(works, nil)
+	h := f.building(withGates("- `true`: green at base, must pass", "- `false`: red at base, not this task: it fails on main"))
+	f.steps(h, job.Checking, job.Reviewing, job.Publishing, job.PROpen)
+	f.published(1)
+	contains(t, body(t), "1 of 2 gates passed", "`false`: fail (exit 1) (not this task)")
+	if strings.Contains(body(t), "`true`: pass") {
+		t.Errorf("body:\n%s", body(t))
+	}
+}

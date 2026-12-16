@@ -491,3 +491,13 @@ func TestBodyNeverExceedsTheLimit(t *testing.T) {
 	fits(t, body)
 	inert(t, body)
 }
+
+func TestBodyMarksGatesThatAreNotThisTask(t *testing.T) {
+	cs := []check.Outcome{{Command: "make lint", ExitCode: 1}, {Command: "make test", ExitCode: 2}, {Command: "make build"}}
+	body := Body(Evidence{Checks: cs, NotThisTask: map[string]bool{"make lint": true, "make build": true}})
+	for _, want := range []string{"1 of 3 gates passed:", "- `make lint`: fail (exit 1) (not this task)\n", "- `make test`: fail (exit 2)\n"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+}

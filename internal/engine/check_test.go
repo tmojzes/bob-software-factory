@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -131,6 +132,7 @@ func TestRoundFailures(t *testing.T) {
 			if c.upstream != nil {
 				c.upstream(f)
 			}
+			f.holdGates(h)
 			j := f.steps(h, job.Building)
 			if j.Round != 2 || j.RoundsLeft != 2 || j.CheckedHead != "" || j.StuckReason != "" {
 				t.Errorf("job = %+v", j)
@@ -177,6 +179,7 @@ func TestChecksSeeMergedBase(t *testing.T) {
 	stale := f.config()
 	f.upstream("theirs.txt", "x")
 	f.checks(`"test -f theirs.txt", "test -f work.txt"`)
+	f.holdGates(h)
 	if err := f.engine.checkStep(t.Context(), h, stale); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +233,7 @@ func TestRoundsExhausted(t *testing.T) {
 	j = f.steps(h, job.Checking)
 	findings := readFile(t, f.path(1, "rounds/3/findings.md"))
 	builders := callsTo(t, "builder")
-	if want := prompt.Rebuild(planText("T"), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); builders[3].Prompt != want {
+	if want := prompt.Rebuild(readFile(t, f.path(1, "plan.md")), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); builders[3].Prompt != want {
 		t.Errorf("prompt = %q", builders[3].Prompt)
 	}
 	if j.Round != 4 || j.RoundsLeft != 2 || len(j.Notes) != 0 {
@@ -835,5 +838,143 @@ func TestFindingsAreBounded(t *testing.T) {
 	}
 	if !slices.Equal(quoted([]string{"plain ü.txt", `odd"`}), []string{"plain ü.txt", `"odd\""`}) {
 		t.Error("quoted is wrong")
+	}
+}
+
+// withGates is planText("T") with these lines as its Gates section.
+func withGates(lines ...string) string {
+	return strings.Replace(planText("T"), "## Gates\n- `true`: green at base, must pass\n", "## Gates\n"+strings.Join(lines, "\n")+"\n", 1)
+}
+
+// withGateFiles is planMD with these entries as its Gate files section.
+func withGateFiles(planMD string, files ...string) string {
+	return strings.Replace(planMD, "## Gate files\n- none\n", "## Gate files\n- "+strings.Join(files, "\n- ")+"\n", 1)
+}
+
+// outcomesOf reads the outcomes of a round's gates.
+func outcomesOf(t *testing.T, f *fixture, round int) []check.Outcome {
+	t.Helper()
+	var outcomes []check.Outcome
+	if err := json.Unmarshal([]byte(readFile(t, f.path(1, fmt.Sprintf("rounds/%d/checks/checks.json", round)))), &outcomes); err != nil {
+		t.Fatal(err)
+	}
+	return outcomes
+}
+
+func TestNotThisTaskGateDoesNotFailTheRound(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true", "false"`)
+	f.builder(answer{Sh: work})
+	h := f.building(withGates("- `true`: green at base, must pass", "- `false`: red at base, not this task: it fails on main"))
+	j := f.steps(h, job.Checking, job.Reviewing)
+	if j.CheckedHead == "" || j.Round != 1 || j.RoundsLeft != 3 {
+		t.Errorf("job = %+v", j)
+	}
+	outcomes := outcomesOf(t, f, 1)
+	if len(outcomes) != 2 || outcomes[0].Command != "true" || !outcomes[0].Passed() || outcomes[1].Command != "false" || outcomes[1].Passed() {
+		t.Errorf("outcomes = %+v", outcomes)
+	}
+	if exists(f.path(1, "rounds/1/findings.md")) || len(callsTo(t, "tester")) != 0 {
+		t.Error("the round has findings")
+	}
+}
+
+func TestMustPassRedGateFailsTheRound(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true", "false", "exit 7"`)
+	f.rules(
+		rule{Match: "ROLE: builder", Responses: []answer{{Sh: work}}},
+		rule{Match: "ROLE: tester", Responses: []answer{{Final: digestText}}},
+	)
+	h := f.building(withGates("- `true`: green at base, must pass", "- `false`: red at base, must pass",
+		"- `exit 7`: red at base, not this task: it fails on main"))
+	j := f.steps(h, job.Checking, job.Building)
+	if j.Round != 2 || j.CheckedHead != "" {
+		t.Errorf("job = %+v", j)
+	}
+	findings := readFile(t, f.path(1, "rounds/1/findings.md"))
+	contains(t, findings, "### Failed: `false`", "`exit 7`", "not this task", digestText)
+	if strings.Contains(findings, "Failed: `exit 7`") {
+		t.Errorf("the findings tell the builder to fix a gate that is not this task:\n%s", findings)
+	}
+	testers := callsTo(t, "tester")
+	if len(testers) != 1 {
+		t.Fatalf("%d tester calls, want 1", len(testers))
+	}
+	contains(t, testers[0].Prompt, "`false`")
+	if strings.Contains(testers[0].Prompt, "exit 7") {
+		t.Errorf("the tester is told about a gate that is not this task:\n%s", testers[0].Prompt)
+	}
+}
+
+func TestGateFilesAreProtected(t *testing.T) {
+	for name, c := range map[string]struct {
+		planMD string
+		want   job.Stage
+	}{
+		"gate file":                     {withGateFiles(planText("T"), "Makefile"), job.Stuck},
+		"gate file the plan may change": {withGateFiles(naming("Makefile"), "Makefile"), job.Reviewing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.upstream("Makefile", "all:\n")
+			f.builder(answer{Sh: "echo weak > Makefile && git commit --quiet -am weak"})
+			h := f.building(c.planMD)
+			j := f.steps(h, job.Checking, c.want)
+			if c.want == job.Stuck && (!strings.HasSuffix(j.StuckReason, ": Makefile") || !strings.Contains(j.StuckReason, "protected")) {
+				t.Errorf("reason %q", j.StuckReason)
+			}
+			builders := callsTo(t, "builder")
+			if len(builders) != 1 || !slices.Contains(builders[0].Protected, "Makefile") || !slices.Contains(builders[0].Protected, "Taskfile.yml") {
+				t.Fatalf("builder requests = %+v", builders)
+			}
+			if named := slices.Contains(builders[0].AllowedProtected, "Makefile"); named != (c.want == job.Reviewing) {
+				t.Errorf("allowed = %q", builders[0].AllowedProtected)
+			}
+		})
+	}
+}
+
+func TestBaseMovedDuringChecksBrokeAGate(t *testing.T) {
+	f := newFixture(t)
+	f.upstream("ok", "good\n")
+	f.checks(`"true", "grep -q good ok"`)
+	f.bobs(works, nil)
+	h := f.building(withGates("- `true`: green at base, must pass", "- `grep -q good ok`: green at base, must pass"))
+	f.steps(h, job.Checking)
+	f.upstream("ok", "bad\n")
+	j := f.steps(h, job.PlanReady)
+	if j.CheckedHead != "" || j.ReviewedHead != "" {
+		t.Errorf("job = %+v", j)
+	}
+	contains(t, readFile(t, f.path(1, "plan.md")), "- `grep -q good ok`: red at base, <must pass | not this task: reason>")
+	contains(t, f.out.String(), "`grep -q good ok`", "factory approve 1")
+	if n := len(callsTo(t, "reviewer")); n != 0 {
+		t.Errorf("%d reviewer calls", n)
+	}
+	if exists(f.path(1, "rounds/1/checks")) {
+		t.Error("the gates ran on the job")
+	}
+}
+
+func TestBaseMovedDuringChecksPromotesAGate(t *testing.T) {
+	const gate = "test -f ok && test ! -f broke"
+	f := newFixture(t)
+	f.checks(`"true", "` + gate + `"`)
+	f.builder(answer{Sh: "touch broke && git add broke && " + work})
+	h := f.building(withGates("- `true`: green at base, must pass", "- `"+gate+"`: red at base, not this task: ok is not there yet"))
+	f.steps(h, job.Checking)
+	f.upstream("ok", "x\n")
+	j := f.steps(h, job.Building)
+	md := readFile(t, f.path(1, "plan.md"))
+	contains(t, md, "- `"+gate+"`: green at base, must pass")
+	contains(t, f.out.String(), "is green on the base now, so it must pass")
+	// The plan as rewritten is the approved one, so the job goes on.
+	if j.PlanHash != hashOf(md) {
+		t.Errorf("PlanHash %s, plan.md hashes to %s", j.PlanHash, hashOf(md))
+	}
+	contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "### Failed: `"+gate+"`")
+	if j = f.steps(h, job.Checking); j.Round != 2 {
+		t.Errorf("job = %+v", j)
 	}
 }

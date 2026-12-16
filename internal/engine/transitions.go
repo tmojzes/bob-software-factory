@@ -53,7 +53,8 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	if err != nil {
 		return err
 	}
-	md, unassigned, err := e.reconcileBase(ctx, h, cfg, base)
+	// The hash below is of the plan as reconciled, changed or not.
+	md, _, unassigned, err := e.reconcileBase(ctx, h, cfg, base)
 	if err != nil {
 		return fmt.Errorf("job %d: %s: %w", id, path, err)
 	}
@@ -128,7 +129,7 @@ func (e *Engine) Publish(ctx context.Context, id int) error {
 	case errors.Is(err, errPlanChanged):
 		// The plan is not the approved one any more: it goes back to the
 		// owner, as it does in a run, so that `factory approve` is next.
-		return e.toPlanReady(h)
+		return e.toPlanReady(h, errPlanChanged.Error())
 	case err != nil && j.Stage == job.Publishing:
 		// The step changed nothing, so try again from where it was.
 		j.Stage = job.Ready

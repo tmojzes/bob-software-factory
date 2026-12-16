@@ -539,6 +539,63 @@ func TestShow(t *testing.T) {
 	}
 }
 
+// After the plan's path, show tells how each gate of the plan is at the base,
+// what the plan chose for it, and how it did in the last run.
+func TestShowPrintsTheGates(t *testing.T) {
+	f := newFixture(t)
+	const base = "0123456789abcdef0123456789abcdef01234567"
+	gates := "## Gates\n- `true`: green at base, must pass\n- `false`: red at base, not this task: it fails on main\n"
+	planMD := strings.Replace(planText("retry downloads"), "## Gates\n- `true`: green at base, must pass\n", gates, 1)
+	f.add("retry downloads", job.Building, func(j *job.Job) { j.GatesBase = base })
+	writeFile(t, f.path(1, "plan.md"), planMD)
+	writeFile(t, f.path(1, "rounds/1/checks/checks.json"), `[{"command":"true","exitCode":0},{"command":"false","exitCode":1}]`)
+	// The newest round has not run its gates yet.
+	writeFile(t, f.path(1, "rounds/2/build.md"), "built again")
+
+	// The rows of the table, which is between the plan's path and its text.
+	table := func() [][]string {
+		t.Helper()
+		got := f.want(0, "show", "1").stdout
+		start := strings.Index(got, "==> "+f.path(1, "plan.md")+"\n")
+		end := strings.Index(got, "# retry downloads")
+		if start < 0 || end < start {
+			t.Fatalf("no plan in:\n%s", got)
+		}
+		var rows [][]string
+		for line := range strings.Lines(got[start:end]) {
+			if !strings.Contains(line, " | ") {
+				continue
+			}
+			cells := strings.Split(line, " | ")
+			for i := range cells {
+				cells[i] = strings.TrimSpace(cells[i])
+			}
+			rows = append(rows, cells)
+		}
+		return rows
+	}
+	header := []string{"gate", "at base (" + base[:12] + ")", "choice", "last run"}
+	want := [][]string{header,
+		{"`true`", "green", "must pass", "passed"},
+		{"`false`", "red", "not this task: it fails on main", "failed"},
+	}
+	if got := table(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+
+	// Before any gate has run, the last run is not known.
+	if err := os.RemoveAll(f.path(1, "rounds")); err != nil {
+		t.Fatal(err)
+	}
+	want = [][]string{header,
+		{"`true`", "green", "must pass", "-"},
+		{"`false`", "red", "not this task: it fails on main", "-"},
+	}
+	if got := table(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
 func TestShowWithoutAPlan(t *testing.T) {
 	f := newFixture(t)
 	f.want(0, "add", "retry downloads\n\nAll of them.")

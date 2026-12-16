@@ -37,6 +37,8 @@ type verdict struct {
 	protected []string
 	// stuck is why the job is stuck where it is, if it is.
 	stuck string
+	// replan is why the plan goes back to the owner, if it does.
+	replan string
 }
 
 // checkStep merges the base branch into what the builder committed and runs
@@ -47,7 +49,7 @@ func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
-	_, approved, err := e.approvedPlan(h.Job)
+	planMD, _, err := e.approvedPlan(h.Job)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -56,7 +58,7 @@ func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config
 		return halt(ctx, h, err)
 	}
 	e.say("job %d: checking, round %d", h.Job.ID, h.Job.Round)
-	v, err := e.verify(ctx, h, cfg, clone, approved)
+	v, err := e.verify(ctx, h, cfg, clone, planMD)
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
@@ -66,6 +68,8 @@ func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config
 // conclude moves the job on to where the verdict sends it.
 func (e *Engine) conclude(h *job.Handle, v verdict) error {
 	switch {
+	case v.replan != "":
+		return e.toPlanReady(h, v.replan)
 	case v.stuck != "":
 		return e.stick(h, v.stuck, job.Checking)
 	case len(v.protected) > 0:
@@ -85,9 +89,10 @@ func (e *Engine) conclude(h *job.Handle, v verdict) error {
 	return nil
 }
 
-// verify does the work of checkStep. An error means there is no verdict. If
-// the round passes, the job has the commit that did, not saved yet.
-func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, approved plan.Plan) (verdict, error) {
+// verify does the work of checkStep, for the plan that was approved, planMD.
+// An error means there is no verdict. If the round passes, the job has the
+// commit that did, not saved yet.
+func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, planMD string) (verdict, error) {
 	j := &h.Job
 	failed := func(findings string) (verdict, error) { return verdict{findings: findings}, nil }
 
@@ -116,6 +121,14 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	repo, base, err := e.freshCheckout(ctx, *j, cfg.Base, pushed, foreign)
 	if err != nil {
 		return verdict{}, err
+	}
+	pinned, err := e.pinned(ctx, base, cfg.Base)
+	if err != nil {
+		return verdict{}, err
+	}
+	approved, replan, err := e.holdToBase(ctx, h, pinned.cfg, base, planMD)
+	if err != nil || replan != "" {
+		return verdict{replan: replan}, err
 	}
 	work, err := repo.FetchJob(ctx, clone, j.Branch)
 	if err != nil {
@@ -146,7 +159,90 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if j.Head, err = repo.Head(ctx); err != nil {
 		return verdict{}, err
 	}
-	return e.inspect(ctx, h, repo, into, base, cfg.Base, approved)
+	return e.inspect(ctx, h, repo, into, base, pinned, approved)
+}
+
+// holdToBase brings the approved plan, planMD, up to the gates on base, the
+// commit that the job is verified with. A gate that has turned green there
+// must pass from now on, and the plan with it is the approved one. replan is
+// why the plan goes back to the owner instead: a gate has no choice, or the
+// plan was edited.
+func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Config, base, planMD string) (approved plan.Plan, replan string, err error) {
+	md, changed, unassigned, err := e.reconcileBase(ctx, h, cfg, base)
+	if err != nil {
+		return plan.Plan{}, "", err
+	}
+	if len(unassigned) > 0 {
+		return plan.Plan{}, fmt.Sprintf("the gates on the base branch at %.12s changed, and %s %s no choice in %s",
+			base, strings.Join(codeSpans(unassigned), ", "), has(len(unassigned)), e.path(h.Job.ID, planFile)), nil
+	}
+	// Only reconcileBase may change the plan, and only its Gates section.
+	if changed && !sameButGates(md, planMD) || !changed && md != planMD {
+		return plan.Plan{}, errPlanChanged.Error(), nil
+	}
+	if changed {
+		h.Job.PlanHash = plan.Hash([]byte(md))
+		if err := h.Save(); err != nil {
+			return plan.Plan{}, "", err
+		}
+	}
+	approved, err = plan.Parse(md)
+	return approved, "", err
+}
+
+// sameButGates tells whether two plans differ in their Gates sections at most.
+func sameButGates(a, b string) bool {
+	a, errA := plan.ReplaceGates(a, "")
+	b, errB := plan.ReplaceGates(b, "")
+	return errA == nil && errB == nil && a == b
+}
+
+// codeSpans puts each command in backticks.
+func codeSpans(commands []string) []string {
+	out := make([]string, len(commands))
+	for i, c := range commands {
+		out[i] = "`" + c + "`"
+	}
+	return out
+}
+
+// has is "has" for one, and "have" for more.
+func has(n int) string {
+	if n == 1 {
+		return "has"
+	}
+	return "have"
+}
+
+// mustPass tells, by command, whether each gate of the plan must pass.
+func mustPass(p plan.Plan) map[string]bool {
+	must := make(map[string]bool, len(p.Gates))
+	for _, g := range p.Gates {
+		must[g.Command] = g.MustPass
+	}
+	return must
+}
+
+// notThisTask are the gates that the plan lets the job leave failing, by
+// command. A gate that the plan does not have must pass.
+func notThisTask(must map[string]bool) map[string]bool {
+	aside := map[string]bool{}
+	for command, pass := range must {
+		if !pass {
+			aside[command] = true
+		}
+	}
+	return aside
+}
+
+// required are the outcomes of the gates that must pass.
+func required(outcomes []check.Outcome, aside map[string]bool) []check.Outcome {
+	return slices.DeleteFunc(slices.Clone(outcomes), func(o check.Outcome) bool { return aside[o.Command] })
+}
+
+// anyFailed tells whether one of the outcomes failed.
+func anyFailed(outcomes []check.Outcome) bool {
+	return slices.ContainsFunc(outcomes, func(o check.Outcome) bool { return !o.Passed() })
 }
 
 // atOrigin asks origin what is on the job's branch. pushed is the last commit
@@ -266,14 +362,10 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, into []source
 	return "", repo.Renew(ctx)
 }
 
-// inspect looks for what the job may not change, then runs the gates. The
-// checkout is at j.Head.
-func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout, into []source, base, branch string, approved plan.Plan) (verdict, error) {
+// inspect looks for what the job may not change, then runs the gates of the
+// config pinned at base. The checkout is at j.Head.
+func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout, into []source, base string, pinned pin, approved plan.Plan) (verdict, error) {
 	j := &h.Job
-	pinned, err := e.pinned(ctx, base, branch)
-	if err != nil {
-		return verdict{}, err
-	}
 	cfg := pinned.cfg
 	paths, err := repo.ChangedPaths(ctx, base)
 	if err != nil {
@@ -282,7 +374,9 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	if len(paths) == 0 {
 		return verdict{findings: nothingBuilt(j.Branch)}, nil
 	}
-	if refused := notNamed(cfg.ProtectedMatches(paths), approved.Protected); len(refused) > 0 {
+	guarded := cfg
+	guarded.Protected = protectedOf(cfg, approved)
+	if refused := notNamed(guarded.ProtectedMatches(paths), approved.Protected); len(refused) > 0 {
 		return verdict{findings: protectedChanged(refused, repo.Dir, into), protected: quoted(refused)}, nil
 	}
 	links, err := repo.BadLinks(ctx, base)
@@ -318,10 +412,11 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	if err := allRan(outcomes, cfg.Gates); err != nil {
 		return verdict{}, err
 	}
-	findings, err := afterChecks(ctx, *j, repo, into, outcomes)
+	aside := notThisTask(mustPass(approved))
+	findings, err := afterChecks(ctx, *j, repo, into, outcomes, aside)
 	if err != nil || findings != "" {
-		if err == nil && slices.ContainsFunc(outcomes, func(o check.Outcome) bool { return !o.Passed() }) {
-			digest, dErr := e.digest(ctx, h, cfg, repo, outcomes)
+		if must := required(outcomes, aside); err == nil && anyFailed(must) {
+			digest, dErr := e.digest(ctx, h, cfg, repo, must)
 			if dErr != nil {
 				return verdict{}, dErr
 			}
@@ -352,11 +447,12 @@ func impure(ctx context.Context, repo *gitx.Checkout) (string, error) {
 }
 
 // afterChecks tells what is wrong with the outcomes of the gates, or with
-// what they did to the checkout.
-func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, into []source, outcomes []check.Outcome) (string, error) {
+// what they did to the checkout. Only a gate that must pass fails the round:
+// those in aside are not this task.
+func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, into []source, outcomes []check.Outcome, aside map[string]bool) (string, error) {
 	var findings []string
-	if slices.ContainsFunc(outcomes, func(o check.Outcome) bool { return !o.Passed() }) {
-		findings = append(findings, checkedWith(into, repo.Dir), check.Report(outcomes))
+	if anyFailed(required(outcomes, aside)) {
+		findings = append(findings, checkedWith(into, repo.Dir), check.ReportAside(outcomes, aside))
 	}
 	after, err := repo.After(ctx)
 	if errors.Is(err, gitx.ErrCheckout) {
@@ -422,7 +518,8 @@ func (e *Engine) digestPath(j job.Job) string {
 }
 
 // digest asks the tester to explain the failed gates to the builder in plain
-// language, and returns what it said. A digest is only an aid: a tester that
+// language, and returns what it said. outcomes are those of the gates that
+// must pass. A digest is only an aid: a tester that
 // fails or says nothing leaves the findings to speak for themselves, and the
 // failed step is in the tester's log. An error means that the digest could not
 // be saved, or that the step was cancelled.

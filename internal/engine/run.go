@@ -148,7 +148,7 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 		return err
 	case errors.Is(err, errPlanChanged):
 		// It was edited just now.
-		err = r.toPlanReady(h)
+		err = r.toPlanReady(h, errPlanChanged.Error())
 	case errors.Is(err, errUnproven) && !r.unproven[j.ID]:
 		// Once, so that a proof that cannot be had does not cost any more.
 		r.unproven[j.ID] = true
@@ -182,7 +182,7 @@ func (r *run) advance(ctx context.Context, h *job.Handle) error {
 		return halt(ctx, h, err)
 	}
 	if !current {
-		return r.toPlanReady(h)
+		return r.toPlanReady(h, errPlanChanged.Error())
 	}
 	cfg, err := r.fetchedConfig(ctx, r.base)
 	if err != nil {
@@ -240,9 +240,10 @@ func (r *run) step(ctx context.Context, h *job.Handle, cfg config.Config) error 
 	return fmt.Errorf("job %d: stage %s has no step", h.Job.ID, h.Job.Stage)
 }
 
-// toPlanReady sends a job whose plan has changed back to the owner. What has
-// been checked and reviewed no longer counts, and an open PR is outdated.
-func (e *Engine) toPlanReady(h *job.Handle) error {
+// toPlanReady sends a job back to the owner, whose plan has to be approved
+// again for why. What has been checked and reviewed no longer counts, and an
+// open PR is outdated.
+func (e *Engine) toPlanReady(h *job.Handle, why string) error {
 	j := &h.Job
 	forgetResults(j)
 	j.Stage, j.Next, j.StuckReason = job.PlanReady, "", ""
@@ -253,7 +254,7 @@ func (e *Engine) toPlanReady(h *job.Handle) error {
 	if err := e.removeStuckFile(j.ID); err != nil {
 		return fmt.Errorf("job %d: %w", j.ID, err)
 	}
-	e.say("job %d: the plan has changed since it was approved, so it needs `factory approve %d`", j.ID, j.ID)
+	e.say("job %d: %s, so it needs `factory approve %d`", j.ID, why, j.ID)
 	return nil
 }
 

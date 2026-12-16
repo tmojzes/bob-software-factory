@@ -42,7 +42,11 @@ type proof struct {
 	planMD   string
 	goal     string
 	unproven []string
-	outcomes []check.Outcome
+	// gateFiles are those of the approved plan.
+	gateFiles []string
+	outcomes  []check.Outcome
+	// aside are the gates that the plan lets the job leave failing.
+	aside    map[string]bool
 	messages map[string]string
 }
 
@@ -132,6 +136,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		return proof{}, err
 	}
 	p.planMD, p.goal, p.unproven = planMD, approved.Goal, slices.Clone(approved.Unproven)
+	p.gateFiles, p.aside = slices.Clone(approved.GateFiles), notThisTask(mustPass(approved))
 
 	after, err := p.repo.After(ctx)
 	if ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout) {
@@ -166,7 +171,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	if err := allRan(p.outcomes, p.cfg.Gates); err != nil {
 		return missing("%v", err)
 	}
-	for _, o := range p.outcomes {
+	for _, o := range required(p.outcomes, p.aside) {
 		if !o.Passed() {
 			return missing("the gate %q has not passed", o.Command)
 		}
@@ -335,8 +340,10 @@ func (e *Engine) body(ctx context.Context, p proof) (string, error) {
 		return "", err
 	}
 	diff := ""
+	guarded := p.cfg
+	guarded.Protected = slices.Concat(p.cfg.Protected, p.gateFiles)
 	// Without paths, it would be the whole diff.
-	if protected := p.cfg.ProtectedMatches(paths); len(protected) > 0 {
+	if protected := guarded.ProtectedMatches(paths); len(protected) > 0 {
 		if diff, err = p.repo.Diff(ctx, p.base, protected...); err != nil {
 			return "", err
 		}
@@ -354,6 +361,7 @@ func (e *Engine) body(ctx context.Context, p proof) (string, error) {
 		ProtectedDiff: diff,
 		Unproven:      p.unproven,
 		Checks:        p.outcomes,
+		NotThisTask:   p.aside,
 		CheckTails:    tails,
 		Verdicts:      p.messages,
 	}), nil

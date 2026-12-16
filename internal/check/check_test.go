@@ -483,3 +483,16 @@ func TestReportNothingRanIsNotAPass(t *testing.T) {
 		t.Errorf("report = %q", r)
 	}
 }
+
+// A gate that is set aside is listed, marked, and its output left out.
+func TestReportAside(t *testing.T) {
+	r := ReportAside([]Outcome{failing(t, "make lint", "lint output\n"), failing(t, "make test", "test output\n")}, map[string]bool{"make lint": true})
+	for _, want := range []string{"FAIL `make lint` (exit 1, 1.5s), not this task\n", "FAIL `make test` (exit 1, 1.5s)\n", "### Failed: `make test`", "test output"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("report lacks %q:\n%s", want, r)
+		}
+	}
+	if strings.Contains(r, "lint output") || strings.Contains(r, "Failed: `make lint`") {
+		t.Errorf("report shows the output of a gate set aside:\n%s", r)
+	}
+}

@@ -158,41 +158,42 @@ func gatesNow(run baseRun) (section, tmpl string, err error) {
 // green must pass, and a new red gate has no choice yet.
 //
 // It writes plan.md when it changed, saves GatesBase, and says on Out what
-// changed, one line per gate. It returns the plan as it is on disk, and the
-// red gates that have no choice: the job may not go on while there is one.
-func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Config, base string) (md string, unassigned []string, err error) {
+// changed, one line per gate. It returns the plan as it is on disk, whether
+// it wrote it, and the red gates that have no choice: the job may not go on
+// while there is one. It does not change PlanHash: that is the caller's.
+func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Config, base string) (md string, changed bool, unassigned []string, err error) {
 	path := e.path(h.Job.ID, planFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
 	md = string(data)
 	p, err := plan.Parse(md)
 	if err != nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
 	if h.Job.GatesBase == base && slices.Equal(planGates(p), cfg.Gates) {
-		return md, p.Unassigned, nil
+		return md, false, p.Unassigned, nil
 	}
 
 	run, err := e.baseGates(ctx, cfg, base)
 	if err != nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
 	section, unassigned := plan.Reconcile(p, run.States())
 	rewritten, err := plan.ReplaceGates(md, section)
 	if err != nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
 	if rewritten != md {
 		if err := writeAtomic(path, rewritten); err != nil {
-			return "", nil, err
+			return "", false, nil, err
 		}
-		md = rewritten
+		md, changed = rewritten, true
 	}
 	changes, err := plan.Parse(md)
 	if err != nil {
-		return "", nil, err
+		return "", false, nil, err
 	}
 	for _, line := range gateChanges(p.Gates, changes.Gates) {
 		e.say("job %d: %s", h.Job.ID, line)
@@ -200,10 +201,10 @@ func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Co
 	if h.Job.GatesBase != base {
 		h.Job.GatesBase = base
 		if err := h.Save(); err != nil {
-			return "", nil, err
+			return "", false, nil, err
 		}
 	}
-	return md, unassigned, nil
+	return md, changed, unassigned, nil
 }
 
 // planGates are the commands of the plan's gates, in order.
