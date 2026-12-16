@@ -77,9 +77,9 @@ var (
 	reviewerName   = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 )
 
-// gatewayURLVariable is the environment variable that supplies a gateway's
+// GatewayURLVariable is the environment variable that supplies a gateway's
 // base when the config does not and the profile has no default of its own.
-const gatewayURLVariable = "BOB_GATEWAY_URL"
+const GatewayURLVariable = "BOB_GATEWAY_URL"
 
 // gatewayBase is a profile's default base, or "" for a profile that has none.
 func gatewayBase(name string) string {
@@ -340,10 +340,10 @@ func applyGateway(g *Gateway, r *rawGateway) error {
 		base = *r.Base
 	}
 	if base == "" {
-		base = os.Getenv(gatewayURLVariable)
+		base = os.Getenv(GatewayURLVariable)
 	}
 	if base == "" {
-		return fmt.Errorf("gateway.base: the %s profile has no default base: set gateway.base or %s", p.Name, gatewayURLVariable)
+		return fmt.Errorf("gateway.base: the %s profile has no default base: set gateway.base or %s", p.Name, GatewayURLVariable)
 	}
 	g.Profile, g.Base = p.Name, base
 	if r != nil && r.UserAgent != nil {

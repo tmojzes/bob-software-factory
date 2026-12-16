@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/gateway"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
@@ -37,6 +38,7 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	}
 	path, header, mode := filepath.Join(owner.Dir, config.Filename), repoHeader, fs.FileMode(0o644)
 	if a.local {
+		a.stopped = "stopped: no local config was written"
 		id, err := owner.RepoID(ctx)
 		if err != nil {
 			return err
@@ -46,8 +48,8 @@ func (a *app) init(ctx context.Context, _ []string) error {
 			return err
 		}
 		path, header, mode = filepath.Join(dir, config.LocalFile), localHeader, 0o600
+		a.stopped = fmt.Sprintf("stopped: no local config was written to %s", path)
 	}
-	a.stopped = fmt.Sprintf("stopped: no config was written to %s", path)
 	if _, err := os.Lstat(path); err == nil {
 		return alreadyThere(path)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -121,10 +123,19 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	return nil
 }
 
-// initDefaults is the config that init's file has but for its gates, with the
-// gateway of the profile resolved as the config resolves it.
+// initDefaults is the config that init's file has but for its gates. The
+// gateway of the profile is resolved as the config resolves it; with no
+// profile, the config has no gateway key.
 func initDefaults(profile string) (config.Config, error) {
-	cfg, err := config.Parse([]byte("gates: [x]\nmodels: { manager: m, worker: m }\ngateway: { profile: " + yamlScalar(profile) + " }\n"))
+	text := "gates: [x]\nmodels: { manager: m, worker: m }\n"
+	if profile == "" {
+		return config.Parse([]byte(text))
+	}
+	// init has no gateway.base to set, so it says what applies to it.
+	if p, ok := gateway.ProfileByName(profile); ok && p.Base == "" && os.Getenv(config.GatewayURLVariable) == "" {
+		return config.Config{}, fmt.Errorf("--profile %s needs the gateway's URL: set %s", profile, config.GatewayURLVariable)
+	}
+	cfg, err := config.Parse([]byte(text + "gateway: { profile: " + yamlScalar(profile) + " }\n"))
 	if err != nil {
 		return config.Config{}, fmt.Errorf("--profile %s: %w", profile, err)
 	}

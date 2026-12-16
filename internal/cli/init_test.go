@@ -74,7 +74,7 @@ func TestInitWritesProposedGates(t *testing.T) {
 	if cfg.Models.Manager != defaultModel || cfg.Models.Worker != defaultModel || cfg.Models.Reviewer != defaultModel || cfg.Gateway.Profile != "litellm" {
 		t.Errorf("config = %+v", cfg)
 	}
-	defaults, err := config.Parse([]byte("gates: [x]\nmodels: { manager: m, worker: m }\n"))
+	defaults, err := initDefaults("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,9 +446,16 @@ func TestInitLocalCancelled(t *testing.T) {
 				if r.code != 1 || exists(path) {
 					t.Errorf("%v", r)
 				}
-				oneLineWith(t, r.stderr, "stopped", path)
-				if local && strings.Contains(r.stderr, initFile) {
-					t.Errorf("it says %s: %s", initFile, r.stderr)
+				if local {
+					oneLineWith(t, r.stderr, "stopped: no local config was written to "+path)
+					if strings.Contains(r.stderr, initFile) {
+						t.Errorf("it says %s: %s", initFile, r.stderr)
+					}
+				} else {
+					oneLineWith(t, r.stderr, "stopped: no "+initFile+" was written")
+					if strings.Contains(r.stderr, path) {
+						t.Errorf("it names the path: %s", r.stderr)
+					}
 				}
 			case <-time.After(30 * time.Second):
 				t.Fatal("init goes on")
@@ -474,7 +481,11 @@ func TestInitLitellmNeedsAURL(t *testing.T) {
 	f := newRepo(t)
 	f.finder(taskGates)
 	t.Setenv("BOB_GATEWAY_URL", "")
-	oneLineWith(t, f.want(1, "init", "--profile", "litellm").stderr, "BOB_GATEWAY_URL")
+	r := f.want(1, "init", "--profile", "litellm")
+	oneLineWith(t, r.stderr, "--profile litellm needs the gateway's URL: set BOB_GATEWAY_URL")
+	if strings.Contains(r.stderr, "gateway.base") {
+		t.Errorf("it names a key that has no config yet:\n%s", r.stderr)
+	}
 	if n := len(f.gw.Calls()); n != 0 || exists(initFile) {
 		t.Errorf("%d gateway calls, or a file written", n)
 	}

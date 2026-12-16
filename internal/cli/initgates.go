@@ -107,7 +107,7 @@ const noGates = "# No gates were found. Add at least one: a command that exits 0
 // defaults written out. Every agent role is on model. The gateway is only
 // named if it is not bob.
 func starter(p proposal, base, model, profile, header string) (string, error) {
-	defaults, err := config.Parse([]byte("gates: [x]\nmodels: { manager: m, worker: m }\n"))
+	defaults, err := initDefaults("")
 	if err != nil {
 		return "", err
 	}
