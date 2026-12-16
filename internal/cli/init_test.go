@@ -481,10 +481,20 @@ func TestInitWritesWhenItsTempFolderStays(t *testing.T) {
 	if err != nil || len(stays) != 1 {
 		t.Fatalf("snapshot files = %v, %v", stays, err)
 	}
-	if !makeImmutable(t, stays[0]) {
-		t.Skip("a file cannot be made immutable here")
+	// An immutable file is removed by no one, root included. Without the
+	// capability to set that flag, a non-root owner makes the folder's parent
+	// read-only instead: what is inside goes, but the folder stays. Root
+	// writes a read-only directory, so root without the capability skips.
+	if makeImmutable(t, stays[0]) {
+		t.Cleanup(func() { clearImmutable(t, stays[0]) })
+	} else if os.Geteuid() != 0 {
+		if err := os.Chmod(tmp, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(tmp, 0o700) })
+	} else {
+		t.Skip("a file cannot be made immutable here, and root writes a read-only directory")
 	}
-	t.Cleanup(func() { clearImmutable(t, stays[0]) })
 	folder := strings.TrimSuffix(stays[0], "/repo/files/go.mod")
 	r := <-done
 	if r.code != 0 {
