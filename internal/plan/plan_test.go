@@ -295,3 +295,107 @@ func TestHash(t *testing.T) {
 		t.Errorf("Hash(abc) = %s, want %s", got, want)
 	}
 }
+
+func TestReplaceSteps(t *testing.T) {
+	got, err := ReplaceSteps(fullPlan, []string{"Write the retry loop.", "Prove it.", "Ship it."})
+	if err != nil {
+		t.Fatalf("ReplaceSteps: %v", err)
+	}
+	want := setSection(fullPlan, "Steps", "1. Write the retry loop.\n2. Prove it.\n3. Ship it.\n")
+	if got != want {
+		t.Errorf("ReplaceSteps =\n%s\nwant\n%s", got, want)
+	}
+	p, err := Parse(got)
+	if err != nil {
+		t.Fatalf("Parse(replaced): %v", err)
+	}
+	if !reflect.DeepEqual(p.Steps, []string{"Write the retry loop.", "Prove it.", "Ship it."}) {
+		t.Errorf("Steps = %q", p.Steps)
+	}
+	old, _ := Parse(fullPlan)
+	p.Steps = old.Steps
+	if !reflect.DeepEqual(p, old) {
+		t.Errorf("a section besides Steps changed:\n%#v\nwant\n%#v", p, old)
+	}
+
+	last, err := ReplaceSteps("# T\n\n## Goal\ng\n\n## Steps\n1. old\n", []string{"new"})
+	if err != nil || last != "# T\n\n## Goal\ng\n\n## Steps\n1. new\n" {
+		t.Errorf("ReplaceSteps of the last section = %q, %v", last, err)
+	}
+
+	fenced := "# T\n\n## Goal\n```\n## Steps\n```\n\n## Steps\n1. old\n\n## Gates\nx\n"
+	got, err = ReplaceSteps(fenced, []string{"new"})
+	if err != nil || got != "# T\n\n## Goal\n```\n## Steps\n```\n\n## Steps\n1. new\n\n## Gates\nx\n" {
+		t.Errorf("ReplaceSteps past a fenced heading = %q, %v", got, err)
+	}
+
+	for name, steps := range map[string][]string{"nil": nil, "empty": {}, "blank step": {"a", "  "}} {
+		if _, err := ReplaceSteps(fullPlan, steps); err == nil {
+			t.Errorf("ReplaceSteps (%s): want an error", name)
+		}
+	}
+	// A step that would read as "none" cannot be written as a step.
+	if _, err := ReplaceSteps(fullPlan, []string{"none"}); err == nil {
+		t.Error("ReplaceSteps of the single step none: want an error")
+	}
+	// A step of two lines is one step.
+	got, err = ReplaceSteps(fullPlan, []string{"one\ntwo"})
+	if p, perr := Parse(got); err != nil || perr != nil || !reflect.DeepEqual(p.Steps, []string{"one two"}) {
+		t.Errorf("two-line step = %q, %v, %v", got, err, perr)
+	}
+
+	for name, md := range map[string]string{
+		"missing":   removeSection(fullPlan, "Steps"),
+		"duplicate": fullPlan + "\n## Steps\n1. again\n",
+	} {
+		if _, err := ReplaceSteps(md, []string{"x"}); err == nil || !strings.Contains(err.Error(), "## Steps") {
+			t.Errorf("ReplaceSteps (%s): err = %v", name, err)
+		}
+	}
+}
+
+func TestSameExceptSteps(t *testing.T) {
+	steps := func(md string) string {
+		return setSection(md, "Steps", "1. Something else.\n2. And more.\n3. Three.\n")
+	}
+	gateLines := "- `task test`: green at base, must pass\n- `task lint`: red at base, must pass\n"
+	for name, tc := range map[string]struct {
+		a, b string
+		want bool
+	}{
+		"same":                {fullPlan, fullPlan, true},
+		"steps only":          {fullPlan, steps(fullPlan), true},
+		"formatting of steps": {fullPlan, setSection(fullPlan, "Steps", "* a\n"), true},
+		"title":               {fullPlan, strings.Replace(fullPlan, "# Retry failed fetches", "# Other", 1), false},
+		"goal":                {fullPlan, steps(setSection(fullPlan, "Goal", "Something else.\n")), false},
+		"out of scope":        {fullPlan, setSection(fullPlan, "Out of scope", "- none\n"), false},
+		"gate choice":         {fullPlan, steps(setSection(fullPlan, "Gates", gateLines)), false},
+		"criteria":            {fullPlan, strings.Replace(fullPlan, "retried up to 3", "retried up to 4", 1), false},
+		"proof":               {fullPlan, strings.Replace(fullPlan, "-run TestRetry", "-run TestRetry2", 1), false},
+		"unproven":            {fullPlan, setSection(fullPlan, "Unproven cloud behaviour", "- none\n"), false},
+		"gate files":          {fullPlan, steps(setSection(fullPlan, "Gate files", "- Taskfile.yml\n")), false},
+		"protected paths":     {fullPlan, steps(setSection(fullPlan, "Protected paths", "- none\n")), false},
+		"an answer":           {fullPlan, strings.Replace(fullPlan, "A: 429 and 503 only.", "A: 429 only.", 1), false},
+		"a question answered": {fullPlan, strings.Replace(fullPlan, "  A:\n", "  A: no.\n", 1), false},
+		"blank lines":         {fullPlan, strings.Replace(fullPlan, "\n\n## Proof", "\n\n\n\n## Proof", 1) + "\n\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := SameExceptSteps(tc.a, tc.b)
+			if err != nil || got != tc.want {
+				t.Errorf("SameExceptSteps = %v, %v; want %v", got, err, tc.want)
+			}
+			back, err := SameExceptSteps(tc.b, tc.a)
+			if err != nil || back != tc.want {
+				t.Errorf("reversed = %v, %v; want %v", back, err, tc.want)
+			}
+		})
+	}
+
+	broken := removeSection(fullPlan, "Goal")
+	if _, err := SameExceptSteps(broken, fullPlan); err == nil {
+		t.Error("a plan that does not parse (a): want an error")
+	}
+	if _, err := SameExceptSteps(fullPlan, broken); err == nil {
+		t.Error("a plan that does not parse (b): want an error")
+	}
+}

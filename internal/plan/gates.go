@@ -266,35 +266,5 @@ func stateWord(red bool) string {
 // ReplaceGates returns md with the body of its Gates section replaced by
 // section. The heading and the other sections stay as they are.
 func ReplaceGates(md, section string) (string, error) {
-	lines := strings.Split(md, "\n")
-	var fence string
-	start, end := -1, len(lines)
-	for i, line := range lines {
-		line = strings.TrimRight(line, " \t\r")
-		if fence != "" {
-			if closesFence(line, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if title, ok := strings.CutPrefix(line, "## "); ok {
-			switch {
-			case key(strings.TrimSpace(title)) == key(secGates) && start >= 0:
-				return "", fmt.Errorf("duplicate section %q", heading(secGates))
-			case key(strings.TrimSpace(title)) == key(secGates):
-				start = i
-			case start >= 0 && end == len(lines):
-				end = i
-			}
-			continue
-		}
-		fence = fenceOpening(line)
-	}
-	if start < 0 {
-		return "", fmt.Errorf("missing section %q", heading(secGates))
-	}
-	out := append([]string(nil), lines[:start+1]...)
-	out = append(out, strings.Split(strings.TrimSpace(section), "\n")...)
-	out = append(out, "")
-	return strings.Join(append(out, lines[end:]...), "\n"), nil
+	return replaceSection(md, secGates, section)
 }

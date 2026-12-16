@@ -419,3 +419,94 @@ func unanswered(lines []string) ([]string, error) {
 	}
 	return open, nil
 }
+
+// replaceSection returns md with the body of the section called name replaced
+// by body. The heading and the other sections stay as they are. A "## " line
+// inside a fenced code block is not a heading.
+func replaceSection(md, name, body string) (string, error) {
+	lines := strings.Split(md, "\n")
+	var fence string
+	start, end := -1, len(lines)
+	for i, line := range lines {
+		line = strings.TrimRight(line, " \t\r")
+		if fence != "" {
+			if closesFence(line, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if title, ok := strings.CutPrefix(line, "## "); ok {
+			switch {
+			case key(strings.TrimSpace(title)) == key(name) && start >= 0:
+				return "", fmt.Errorf("duplicate section %q", heading(name))
+			case key(strings.TrimSpace(title)) == key(name):
+				start = i
+			case start >= 0 && end == len(lines):
+				end = i
+			}
+			continue
+		}
+		fence = fenceOpening(line)
+	}
+	if start < 0 {
+		return "", fmt.Errorf("missing section %q", heading(name))
+	}
+	out := append([]string(nil), lines[:start+1]...)
+	out = append(out, strings.Split(strings.TrimSpace(body), "\n")...)
+	out = append(out, "")
+	return strings.Join(append(out, lines[end:]...), "\n"), nil
+}
+
+// ReplaceSteps returns md with its Steps section rewritten as a numbered list
+// of steps. Everything else stays as it is. A step of several lines is
+// written as one line, as Parse reads it.
+func ReplaceSteps(md string, steps []string) (string, error) {
+	if len(steps) == 0 {
+		return "", errors.New("a plan needs at least one step")
+	}
+	lines := make([]string, len(steps))
+	for i, s := range steps {
+		s = strings.Join(strings.Fields(s), " ")
+		if s == "" {
+			return "", fmt.Errorf("step %d is empty", i+1)
+		}
+		lines[i] = fmt.Sprintf("%d. %s", i+1, s)
+	}
+	// The steps must read back as they were written.
+	read, err := texts(lines)
+	if err != nil || len(read) != len(steps) {
+		return "", fmt.Errorf("the steps cannot be written as a list: %v", steps)
+	}
+	return replaceSection(md, secSteps, strings.Join(lines, "\n"))
+}
+
+// SameExceptSteps reports whether plans a and b are the same except for the
+// Steps section. It compares the plans as Parse reads them, title included,
+// and the Open questions text, which Parse reads only in part. It is an error
+// if either plan does not parse.
+func SameExceptSteps(a, b string) (bool, error) {
+	pa, err := Parse(a)
+	if err != nil {
+		return false, fmt.Errorf("first plan: %w", err)
+	}
+	pb, err := Parse(b)
+	if err != nil {
+		return false, fmt.Errorf("second plan: %w", err)
+	}
+	same := pa.Title == pb.Title && pa.Goal == pb.Goal && pa.OutOfScope == pb.OutOfScope &&
+		slices.Equal(pa.Gates, pb.Gates) &&
+		slices.Equal(pa.Criteria, pb.Criteria) && slices.Equal(pa.Proof, pb.Proof) &&
+		slices.Equal(pa.Unproven, pb.Unproven) &&
+		slices.Equal(pa.GateFiles, pb.GateFiles) && slices.Equal(pa.Protected, pb.Protected) &&
+		slices.Equal(pa.Unassigned, pb.Unassigned) && slices.Equal(pa.Unanswered, pb.Unanswered)
+	if !same {
+		return false, nil
+	}
+	return questionsText(a) == questionsText(b), nil
+}
+
+// questionsText returns the body of the Open questions section.
+func questionsText(md string) string {
+	body, _ := splitSections(splitLines(md))
+	return prose(body[key(secQuestions)])
+}
