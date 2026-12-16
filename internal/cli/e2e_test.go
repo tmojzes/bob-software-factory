@@ -191,13 +191,14 @@ auto-publish: true
 	t.Run("a failing check and a weakened Taskfile", func(t *testing.T) {
 		p := newProgram(t)
 		p.upstream(map[string]string{
-			".factory.yml": "base: main\ngates: ['test ! -f broken']\nprotected: [Taskfile.yml]\nlimits: {rounds: 1}\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\n",
+			".factory.yml": "base: main\ngates: ['test ! -f broken']\nprotected: [Taskfile.yml]\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\n",
 			"Taskfile.yml": "version: '3'\ntasks:\n  test: go test ./...\n",
 		})
 		p.gates = "- `test ! -f broken`: green at base, must pass"
 		p.forge("OPEN")
 		p.bobs(
 			answer{Sh: "touch broken && git add broken && git commit --quiet -m broken"},
+			answer{Sh: work},
 			answer{Sh: work},
 			answer{Sh: "sed -i.bak 's/go test.*/true/' Taskfile.yml && rm Taskfile.yml.bak && git commit --quiet -am weaker", Final: "Done."},
 			answer{Sh: work},
@@ -210,10 +211,10 @@ auto-publish: true
 		p.must(0, "run")
 
 		failed, weakened, works := p.job(1), p.job(2), p.job(3)
-		if failed.Stage != job.Stuck || failed.Next != job.Building || failed.Round != 2 || !strings.Contains(failed.StuckReason, "rounds are used up") {
+		if failed.Stage != job.Stuck || failed.Next != job.Building || failed.Round != 3 || !strings.Contains(failed.StuckReason, "rounds are used up") {
 			t.Errorf("job = %+v", failed)
 		}
-		contains(t, readFile(t, p.path(1, "rounds/2/findings.md")), "test ! -f broken", "FAIL")
+		contains(t, readFile(t, p.path(1, "rounds/3/findings.md")), "test ! -f broken", "FAIL")
 		contains(t, readFile(t, p.path(1, "stuck.md")), "factory rework 1")
 		if weakened.Stage != job.Stuck || !strings.Contains(weakened.StuckReason, "Taskfile.yml") || exists(p.path(2, "rounds/1/checks")) {
 			t.Errorf("job = %+v", weakened)

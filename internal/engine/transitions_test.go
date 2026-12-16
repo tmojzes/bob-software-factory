@@ -37,7 +37,7 @@ func TestApproveUsesFileOnDisk(t *testing.T) {
 	if got.Stage != job.Approved || got.PlanHash != plan.Hash([]byte(edited)) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != 3 || got.Cost != tokens(1.5) {
+	if got.RoundsLeft != testRounds || got.Cost != tokens(1.5) {
 		t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
 	}
 }
@@ -135,7 +135,7 @@ func TestApproveStuckNeedsChangedPlan(t *testing.T) {
 			if got.CheckedHead != "" || got.ReviewedHead != "" || got.StuckReason != "" || got.Next != "" {
 				t.Errorf("earlier results still count: %+v", got)
 			}
-			if got.RoundsLeft != 3 || got.Cost != tokens(20) {
+			if got.RoundsLeft != testRounds || got.Cost != tokens(20) {
 				t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
 			}
 			if exists(f.path(j.ID, "stuck.md")) {
@@ -174,7 +174,7 @@ func TestApproveEditedPlanOfApprovedJob(t *testing.T) {
 	if got.Stage != job.Approved || got.PlanHash != hashOf(changed) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != 3 || got.Cost != tokens(1.5) {
+	if got.RoundsLeft != testRounds || got.Cost != tokens(1.5) {
 		t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
 	}
 	contains(t, f.out.String(), "job 1: approved")

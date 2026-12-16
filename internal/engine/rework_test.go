@@ -131,7 +131,7 @@ func TestReworkOnlyQueues(t *testing.T) {
 		if j.Stage != job.Rework || j.Next != job.Building || j.StuckReason != "" {
 			t.Errorf("job = %+v", j)
 		}
-		if j.RoundsLeft != 3 || j.Cost != tokens(19) || j.BaseReturns != 0 {
+		if j.RoundsLeft != testRounds || j.Cost != tokens(19) || j.BaseReturns != 0 {
 			t.Errorf("rounds %d, cost %v, returns %d", j.RoundsLeft, j.Cost, j.BaseReturns)
 		}
 		if j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {
@@ -156,7 +156,7 @@ func TestApproveRenews(t *testing.T) {
 	if err := f.engine.Approve(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	if j := f.job(1); j.RoundsLeft != 3 || j.BaseReturns != 0 || !j.PROutdated {
+	if j := f.job(1); j.RoundsLeft != testRounds || j.BaseReturns != 0 || !j.PROutdated {
 		t.Errorf("job = %+v", j)
 	}
 	f.planReady(planText("T"))
@@ -244,7 +244,7 @@ func TestReworkReentry(t *testing.T) {
 			}
 
 			j := f.mustRework(1, "")
-			if j.Stage != job.Rework || j.Next != c.want || j.RoundsLeft != 3 {
+			if j.Stage != job.Rework || j.Next != c.want || j.RoundsLeft != testRounds {
 				t.Errorf("job = %+v", j)
 			}
 			if c.want == job.Building {

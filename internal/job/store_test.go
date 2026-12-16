@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -158,6 +159,48 @@ func TestDirAndRoundDir(t *testing.T) {
 	}
 	if filepath.Base(s.Dir(7)) != "7" {
 		t.Errorf("Dir(7) = %q", s.Dir(7))
+	}
+}
+
+func TestPassDir(t *testing.T) {
+	s := newStore(t)
+	if got, want := s.PassDir(7, 3), filepath.Join(s.Dir(7), "passes", "3"); got != want {
+		t.Errorf("PassDir = %q, want %q", got, want)
+	}
+}
+
+func TestJobPassStateRoundTrips(t *testing.T) {
+	s := newStore(t)
+	j := mustAdd(t, s, "a")
+	h, err := s.Acquire(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Job.Stage = Working
+	h.Job.Phase = PhaseMerge
+	h.Job.Pass = 2
+	h.Job.TaskHead = "abc123"
+	h.Job.Pieces = []Piece{
+		{K: 1, Instruction: "add the parser", Area: "internal/parse", State: "merged", Head: "def456"},
+		{K: 2, Instruction: "wire it up", Area: "cmd", State: "conflict", Why: "both change main.go"},
+		{K: 3, Instruction: "docs", State: "pending"},
+	}
+	h.Job.Progress = []OpenWork{
+		{Red: []string{"task test", "task lint"}, Hashes: map[string]string{"task test": "h1", "task lint": "h2"}, Failures: map[string]int{"task test": 2}, Findings: 3},
+		{Red: []string{"task test"}, Hashes: map[string]string{"task test": "h3"}, Failures: map[string]int{"task test": 3}},
+	}
+	want := h.Job
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	h.Release()
+
+	got, err := s.Get(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("reloaded job =\n%+v\nwant\n%+v", got, want)
 	}
 }
 

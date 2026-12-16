@@ -144,7 +144,7 @@ func starter(p proposal, base, model, profile, header string) (string, error) {
 	if timeout != l.StepTimeout.String() {
 		timeout += "m"
 	}
-	fmt.Fprintf(&b, "limits: { rounds: %d, step-timeout: %s, step-turns: %d }\n", l.Rounds, timeout, l.StepTurns)
+	fmt.Fprintf(&b, "limits: { workers: %d, stall-passes: %d, step-timeout: %s, step-turns: %d }\n", l.Workers, l.StallPasses, timeout, l.StepTurns)
 	b.WriteString("# A job changes these only if its plan allows it. .factory.yml, .factory/ and .github/workflows/ are always protected.\n")
 	paths := make([]string, len(p.Protected))
 	for i, path := range p.Protected {

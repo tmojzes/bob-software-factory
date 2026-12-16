@@ -67,7 +67,7 @@ func TestSecondRoundResumes(t *testing.T) {
 	f.builder(answer{Sh: work, Cost: 0.5}, answer{Sh: "touch second.txt && git add . && git commit --quiet -m second", Cost: 0.25})
 	h := f.building(planText("T"))
 	j := f.steps(h, job.Checking, job.Building)
-	if j.Round != 2 || j.RoundsLeft != 2 || j.CheckedHead != "" {
+	if j.Round != 2 || j.RoundsLeft != testRounds-1 || j.CheckedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
 	j = f.steps(h, job.Checking, job.Reviewing)
@@ -125,7 +125,7 @@ func TestBuilderStuck(t *testing.T) {
 	if j.Next != job.Building || j.StuckReason != "plan contradicts itself\n\nCriterion 1." {
 		t.Errorf("next %s, reason %q", j.Next, j.StuckReason)
 	}
-	if j.Cost != tokens(0.5) || j.RoundsLeft != 3 {
+	if j.Cost != tokens(0.5) || j.RoundsLeft != testRounds {
 		t.Errorf("job = %+v", j)
 	}
 	if got := readFile(t, f.path(1, "rounds/1/build.md")); got != final {
@@ -401,7 +401,7 @@ func TestInterruptedBuildIsRepeated(t *testing.T) {
 	if !ended() {
 		t.Error("the interrupted builder is still running")
 	}
-	if j.Round != 1 || j.RoundsLeft != 3 || len(j.Notes) != 0 {
+	if j.Round != 1 || j.RoundsLeft != testRounds || len(j.Notes) != 0 {
 		t.Errorf("job = %+v", j)
 	}
 	if strings.Contains(readFile(t, f.path(1, "seen")), "build.md") || strings.Count(readFile(t, f.path(1, "rounds/1/build.jsonl")), "the owner's note") != 1 {

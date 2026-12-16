@@ -18,6 +18,7 @@ const (
 	PlanReady  Stage = "plan-ready"
 	Approved   Stage = "approved"
 	Rework     Stage = "rework"
+	Working    Stage = "working"
 	Building   Stage = "building"
 	Checking   Stage = "checking"
 	Reviewing  Stage = "reviewing"
@@ -29,6 +30,46 @@ const (
 	Closed     Stage = "closed"
 	Dropped    Stage = "dropped"
 )
+
+// Phase is the step of a pass that a working job is in.
+type Phase string
+
+const (
+	PhaseNext      Phase = "next"
+	PhaseWork      Phase = "work"
+	PhaseMerge     Phase = "merge"
+	PhaseVerify    Phase = "verify"
+	PhaseIntegrity Phase = "integrity"
+	PhaseReview    Phase = "review"
+)
+
+// Piece is one part of a pass's work, given to one worker.
+type Piece struct {
+	// K is the piece's number within the pass, from 1.
+	K           int
+	Instruction string
+	Area        string
+	// State is "pending", "done", "failed", "merged", "conflict" or "dropped".
+	State string
+	// Head is the worker's commit, once it is taken.
+	Head string
+	// Why is what happened to a failed, conflicting or dropped piece, for the
+	// manager.
+	Why string
+}
+
+// OpenWork is what is left to do after a pass. A pass made progress if some
+// part of it went down and no other part went up.
+type OpenWork struct {
+	// Red is the red must-pass gates, in config order.
+	Red []string
+	// Hashes is the hash of each red gate's normalized output.
+	Hashes map[string]string
+	// Failures is how often the manager has failed each red gate.
+	Failures map[string]int
+	// Findings is the open findings, the integrity check's and the reviewers'.
+	Findings int
+}
 
 // Job is the persisted state of one feature.
 type Job struct {
@@ -43,6 +84,14 @@ type Job struct {
 	// Cost is the tokens the job has used.
 	Cost     int64
 	PlanHash string
+	// Phase and Pass say where a working job is, Pieces are the pieces of
+	// the pass, and Progress is the open work after each pass. TaskHead is
+	// the head of the task branch in the task repository.
+	Phase    Phase
+	Pass     int
+	Pieces   []Piece
+	Progress []OpenWork
+	TaskHead string
 	// GatesBase is the commit of the base branch that the plan's gate states
 	// are from.
 	GatesBase string

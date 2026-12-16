@@ -322,7 +322,7 @@ commits nothing.
       - task lint
     reviewers: [spec, concurrency, security]
     models: { manager: premium-shell, worker: premium-shell }
-    limits: { rounds: 2, step-timeout: 45m, step-turns: 200 }
+    limits: { workers: 4, stall-passes: 3, step-timeout: 45m, step-turns: 200 }
     # A job changes these only if its plan allows it. .factory.yml, .factory/ and .github/workflows/ are always protected.
     # Taskfile.yml: the gates run its tasks
     protected: [Taskfile.yml]
@@ -357,7 +357,8 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | `models.worker` | none, it is required | the model the builder runs on |
 | `models.reviewer` | the manager's model | the model every reviewer runs on |
 | `auto-publish` | `false` | whether a run opens the PR as soon as the gates and reviewers pass, without stopping at `ready` |
-| `limits.rounds` | `2` | how many rounds there may be after the first |
+| `limits.workers` | `4` | the most pieces of work one pass may split into; at least 1 |
+| `limits.stall-passes` | `3` | how many passes in a row without progress make a job stuck; at least 1 |
 | `limits.step-timeout` | `45m` | how long each agent step, and each gate, may take |
 | `limits.step-turns` | `200` | how many model responses one agent step may take |
 

@@ -73,7 +73,7 @@ func TestReworkFromReady(t *testing.T) {
 	if j.Stage != job.Rework || j.Next != job.Building || !slices.Equal(j.Notes, []string{"use a timeout"}) {
 		t.Errorf("job = %+v", j)
 	}
-	if j.RoundsLeft != 3 || j.BaseReturns != 0 {
+	if j.RoundsLeft != testRounds || j.BaseReturns != 0 {
 		t.Errorf("job = %+v", j)
 	}
 	if j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {

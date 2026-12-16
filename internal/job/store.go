@@ -64,6 +64,11 @@ func (s *Store) RoundDir(id, round int) string {
 	return filepath.Join(s.Dir(id), "rounds", strconv.Itoa(round))
 }
 
+// PassDir is the directory for one pass of the job. The caller creates it.
+func (s *Store) PassDir(id, pass int) string {
+	return filepath.Join(s.Dir(id), "passes", strconv.Itoa(pass))
+}
+
 // Add creates a queued job with the next free ID. IDs are never reused.
 func (s *Store) Add(feature string) (Job, error) {
 	if !utf8.ValidString(feature) {

@@ -59,7 +59,7 @@ func TestHappyPath(t *testing.T) {
 	if len(callsTo(t, "builder")) != 1 || len(callsTo(t, "reviewer")) != 3 || created(t) != 1 {
 		t.Errorf("calls = %+v", calls(t))
 	}
-	if j := f.job(1); j.Cost != tokens(0.75) || j.Round != 1 || j.RoundsLeft != 3 {
+	if j := f.job(1); j.Cost != tokens(0.75) || j.Round != 1 || j.RoundsLeft != testRounds {
 		t.Errorf("job = %+v", j)
 	}
 	contains(t, body(t), "Downloads are retried.", "All 1 gates passed.", "Reviews: ", "VERDICT: PASS")
@@ -88,7 +88,7 @@ func TestRoundsUntilThePR(t *testing.T) {
 	f.approved()
 	f.run()
 	f.published(1)
-	if j := f.job(1); j.Round != 3 || j.RoundsLeft != 1 || len(callsTo(t, "builder")) != 3 || len(callsTo(t, "reviewer")) != 6 {
+	if j := f.job(1); j.Round != 3 || j.RoundsLeft != testRounds-2 || len(callsTo(t, "builder")) != 3 || len(callsTo(t, "reviewer")) != 6 {
 		t.Errorf("job = %+v", j)
 	}
 }

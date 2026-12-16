@@ -52,12 +52,16 @@ const tokenScale = 1000
 // tokens is n old cost units in tokens.
 func tokens(n float64) int64 { return int64(math.Round(n * tokenScale)) }
 
+// testRounds is how many rounds a job has after the first, which is the internal
+// default of Limits.Rounds until the manager replaces rounds.
+const testRounds = 2
+
 const testConfig = `base: main
 gates: ["true"]
 models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 auto-publish: true
 protected: [Taskfile.yml]
-limits: { rounds: 3, step-timeout: 30s, step-turns: 2 }
+limits: { step-timeout: 30s, step-turns: 2 }
 `
 
 const (

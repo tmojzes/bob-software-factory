@@ -30,7 +30,13 @@ const (
 
 // Limits bound a job. Tokens are counted but never limited.
 type Limits struct {
-	Rounds      int
+	// Rounds is only an internal default until the manager replaces the
+	// builder's rounds. A config file cannot set it.
+	Rounds int
+	// Workers caps the pieces of one pass, and StallPasses is how many passes
+	// in a row without progress make a job stuck.
+	Workers     int
+	StallPasses int
 	StepTimeout time.Duration
 	StepTurns   int
 }
@@ -70,7 +76,7 @@ var alwaysProtected = []string{".factory.yml", ".factory/", ".github/workflows/"
 
 var (
 	defaultReviewers = []string{"spec", "concurrency", "security"}
-	defaultLimits    = Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTurns: 200}
+	defaultLimits    = Limits{Rounds: 2, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	// defaultGateway is the bob profile with its own base. It is what a config
 	// that says nothing about a gateway uses.
 	defaultGateway = Gateway{Profile: "bob", Base: gatewayBase("bob")}
@@ -120,7 +126,8 @@ type rawModels struct {
 }
 
 type rawLimits struct {
-	Rounds      *int    `yaml:"rounds"`
+	Workers     *int    `yaml:"workers"`
+	StallPasses *int    `yaml:"stall-passes"`
 	StepTimeout *string `yaml:"step-timeout"`
 	StepTurns   *int    `yaml:"step-turns"`
 	// The token and Bobcoin limits are gone. They are read only to say so.
@@ -397,11 +404,17 @@ func applyModels(m *Models, r *rawModels) error {
 }
 
 func applyLimits(l *Limits, r *rawLimits) error {
-	if r.Rounds != nil {
-		if *r.Rounds < 0 {
-			return errors.New("limits.rounds: must not be negative")
+	if r.Workers != nil {
+		if *r.Workers < 1 {
+			return errors.New("limits.workers: must be at least 1")
 		}
-		l.Rounds = *r.Rounds
+		l.Workers = *r.Workers
+	}
+	if r.StallPasses != nil {
+		if *r.StallPasses < 1 {
+			return errors.New("limits.stall-passes: must be at least 1")
+		}
+		l.StallPasses = *r.StallPasses
 	}
 	if r.StepTimeout != nil {
 		d, err := time.ParseDuration(*r.StepTimeout)

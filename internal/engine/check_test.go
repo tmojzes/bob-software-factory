@@ -29,7 +29,7 @@ func TestChecksPass(t *testing.T) {
 	if j.Head != head || j.CheckedHead != head || git(t, f.path(1, "verify"), "rev-parse", "HEAD") != head || j.CheckedBase != git(t, f.owner, "rev-parse", "origin/main") {
 		t.Errorf("job = %+v", j)
 	}
-	if j.Round != 1 || j.RoundsLeft != 3 {
+	if j.Round != 1 || j.RoundsLeft != testRounds {
 		t.Errorf("job = %+v", j)
 	}
 	contains(t, readFile(t, f.path(1, "rounds/1/checks/2.log")), "second")
@@ -134,7 +134,7 @@ func TestRoundFailures(t *testing.T) {
 			}
 			f.holdGates(h)
 			j := f.steps(h, job.Building)
-			if j.Round != 2 || j.RoundsLeft != 2 || j.CheckedHead != "" || j.StuckReason != "" {
+			if j.Round != 2 || j.RoundsLeft != testRounds-1 || j.CheckedHead != "" || j.StuckReason != "" {
 				t.Errorf("job = %+v", j)
 			}
 			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), c.want...)
@@ -211,7 +211,7 @@ func TestChecksSeeMergedBase(t *testing.T) {
 
 func TestRoundsExhausted(t *testing.T) {
 	f := newFixture(t)
-	f.checks(`"echo the reason; false"`, "rounds: 3", "rounds: 2")
+	f.checks(`"echo the reason; false"`)
 	f.builder(answer{Sh: work})
 	h := f.building(planText("T"))
 	j := f.steps(h, job.Checking, job.Building, job.Checking, job.Building, job.Checking, job.Stuck)
@@ -260,7 +260,7 @@ func TestProtectedPath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h := setup(t, naming("docs/"), c.sh)
 			j := f.steps(h, job.Checking, job.Stuck)
-			if j.Next != job.Building || j.RoundsLeft != 3 || j.CheckedHead != "" {
+			if j.Next != job.Building || j.RoundsLeft != testRounds || j.CheckedHead != "" {
 				t.Errorf("job = %+v", j)
 			}
 			if !strings.HasSuffix(j.StuckReason, ": "+c.path) || !strings.Contains(j.StuckReason, "protected") {
@@ -430,7 +430,7 @@ func TestInterruptedChecksAreRepeated(t *testing.T) {
 	if err := f.engine.checkStep(cancelWhen(t, f.path(1, "started")), h, f.config()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if j := f.job(1); j.Stage != job.Checking || j.RoundsLeft != 3 || j.CheckedHead != "" {
+	if j := f.job(1); j.Stage != job.Checking || j.RoundsLeft != testRounds || j.CheckedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
 	if f.clone("rev-parse", "HEAD") != built || f.clone("status", "--porcelain") != "" {
@@ -445,7 +445,7 @@ func TestInterruptedChecksAreRepeated(t *testing.T) {
 	if !ended() {
 		t.Error("the interrupted check is still running")
 	}
-	if j.RoundsLeft != 3 || j.CheckedHead != git(t, f.path(1, "verify"), "rev-parse", j.Branch) {
+	if j.RoundsLeft != testRounds || j.CheckedHead != git(t, f.path(1, "verify"), "rev-parse", j.Branch) {
 		t.Errorf("job = %+v", j)
 	}
 	// One merge on top of what the builder left, and nothing of the check's.
@@ -698,7 +698,7 @@ func TestFailRoundWritesFindingsBeforeStage(t *testing.T) {
 	if err := f.engine.failRound(h, "why"); err == nil || isOwnFault(err) {
 		t.Errorf("err = %v", err)
 	}
-	if j := f.job(1); j.Stage != job.Checking || j.Round != 1 || j.RoundsLeft != 3 {
+	if j := f.job(1); j.Stage != job.Checking || j.Round != 1 || j.RoundsLeft != testRounds {
 		t.Errorf("job = %+v", j)
 	}
 }
@@ -710,7 +710,7 @@ func TestFailRoundForgetsResults(t *testing.T) {
 	if err := f.engine.failRound(h, "why"); err != nil {
 		t.Fatal(err)
 	}
-	if j := f.job(1); j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" || j.Round != 2 || j.RoundsLeft != 2 {
+	if j := f.job(1); j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" || j.Round != 2 || j.RoundsLeft != testRounds-1 {
 		t.Errorf("job = %+v", j)
 	}
 }
@@ -735,7 +735,7 @@ func TestChecksThatCannotRunHalt(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 			contains(t, err.Error(), "job 1", c.want)
-			if j := f.job(1); j.Stage != job.Checking || j.CheckedHead != "" || j.RoundsLeft != 3 {
+			if j := f.job(1); j.Stage != job.Checking || j.CheckedHead != "" || j.RoundsLeft != testRounds {
 				t.Errorf("job = %+v", j)
 			}
 			if exists(f.path(1, "rounds/1/findings.md")) || exists(f.path(1, "stuck.md")) {
@@ -867,7 +867,7 @@ func TestNotThisTaskGateDoesNotFailTheRound(t *testing.T) {
 	f.builder(answer{Sh: work})
 	h := f.building(withGates("- `true`: green at base, must pass", "- `false`: red at base, not this task: it fails on main"))
 	j := f.steps(h, job.Checking, job.Reviewing)
-	if j.CheckedHead == "" || j.Round != 1 || j.RoundsLeft != 3 {
+	if j.CheckedHead == "" || j.Round != 1 || j.RoundsLeft != testRounds {
 		t.Errorf("job = %+v", j)
 	}
 	outcomes := outcomesOf(t, f, 1)

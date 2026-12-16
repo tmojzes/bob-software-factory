@@ -16,7 +16,7 @@ const (
 gates: [task build, task test, task lint, task vuln]
 reviewers: [spec, concurrency, security, resource-safety]
 models: { manager: premium, worker: premium-fast, reviewer: premium-shell }
-limits: { rounds: 2, step-timeout: 45m, step-turns: 200 }
+limits: { workers: 6, stall-passes: 5, step-timeout: 45m, step-turns: 200 }
 protected: [.factory.yml, .factory/, Taskfile.yml, .golangci.yml]
 `
 	// modelsBlock is the required models of a config that is about another
@@ -36,7 +36,7 @@ func mustParse(t *testing.T, src string) Config {
 func TestParseExample(t *testing.T) {
 	cfg := mustParse(t, example)
 	l := cfg.Limits
-	if l.Rounds != 2 || l.StepTimeout != 45*time.Minute || l.StepTurns != 200 {
+	if l.Workers != 6 || l.StallPasses != 5 || l.StepTimeout != 45*time.Minute || l.StepTurns != 200 {
 		t.Errorf("limits = %+v", l)
 	}
 	if cfg.Base != "main" {
@@ -59,7 +59,7 @@ func TestParseDefaults(t *testing.T) {
 	if want := []string{"spec", "concurrency", "security"}; !reflect.DeepEqual(cfg.Reviewers, want) {
 		t.Errorf("reviewers = %q, want %q", cfg.Reviewers, want)
 	}
-	want := Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTurns: 200}
+	want := Limits{Rounds: 2, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	if cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
@@ -77,10 +77,37 @@ func TestAlwaysProtected(t *testing.T) {
 	}
 }
 
-func TestRoundsZeroIsKept(t *testing.T) {
-	cfg := mustParse(t, "gates: [go test ./...]\n"+modelsBlock+"limits: {rounds: 0}\n")
-	if cfg.Limits.Rounds != 0 {
-		t.Errorf("rounds = %d, want 0", cfg.Limits.Rounds)
+func TestParseWorkerLimits(t *testing.T) {
+	base := "gates: [x]\n" + modelsBlock
+	cfg := mustParse(t, base)
+	if cfg.Limits.Workers != 4 || cfg.Limits.StallPasses != 3 {
+		t.Errorf("defaults: workers = %d, stall-passes = %d, want 4 and 3", cfg.Limits.Workers, cfg.Limits.StallPasses)
+	}
+	cfg = mustParse(t, base+"limits: { workers: 2, stall-passes: 7 }\n")
+	if cfg.Limits.Workers != 2 || cfg.Limits.StallPasses != 7 {
+		t.Errorf("explicit: workers = %d, stall-passes = %d, want 2 and 7", cfg.Limits.Workers, cfg.Limits.StallPasses)
+	}
+	cfg = mustParse(t, base+"limits: { workers: 1 }\n")
+	if cfg.Limits.Workers != 1 || cfg.Limits.StallPasses != 3 {
+		t.Errorf("one key: workers = %d, stall-passes = %d, want 1 and 3", cfg.Limits.Workers, cfg.Limits.StallPasses)
+	}
+	for _, c := range []struct{ src, want string }{
+		{"limits: { workers: 0 }", "limits.workers"},
+		{"limits: { workers: -1 }", "limits.workers"},
+		{"limits: { stall-passes: 0 }", "limits.stall-passes"},
+		{"limits: { stall-passes: -2 }", "limits.stall-passes"},
+	} {
+		_, err := Parse([]byte(base + c.src + "\n"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one naming %s", c.src, err, c.want)
+		}
+	}
+}
+
+func TestParseRefusesRounds(t *testing.T) {
+	_, err := Parse([]byte("gates: [x]\n" + modelsBlock + "limits: { rounds: 2 }\n"))
+	if err == nil || !strings.Contains(err.Error(), "rounds") || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("err = %v, want rounds refused as an unknown field", err)
 	}
 }
 
@@ -186,7 +213,6 @@ func TestParseErrors(t *testing.T) {
 		{"empty input", "", "gates"},
 		{"unknown key", "gates: [x]\nbogus: 1\n", "bogus"},
 		{"unknown limit", "gates: [x]\nlimits: {bogus: 1}\n", "bogus"},
-		{"negative rounds", "gates: [x]\nlimits: {rounds: -1}\n", "limits.rounds"},
 		{"negative step-turns", "gates: [x]\nlimits: {step-turns: -1}\n", "limits.step-turns"},
 		{"negative step-timeout", "gates: [x]\nlimits: {step-timeout: -1m}\n", "limits.step-timeout"},
 		{"zero step-timeout", "gates: [x]\nlimits: {step-timeout: 0s}\n", "limits.step-timeout"},
@@ -320,7 +346,7 @@ func TestParseGates(t *testing.T) {
 	if len(cfg.Protected) != 0 || cfg.Base != "main" {
 		t.Errorf("protected = %q, base = %q", cfg.Protected, cfg.Base)
 	}
-	if want := (Limits{Rounds: 2, StepTimeout: 45 * time.Minute, StepTurns: 200}); cfg.Limits != want {
+	if want := (Limits{Rounds: 2, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}); cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
 }
@@ -385,7 +411,7 @@ checks:
   - task test
 reviewers: [spec, concurrency, security]
 models: { builder: premium-shell, reviewer: premium-shell }
-limits: { rounds: 2, step-timeout: 45m, step-tokens: 400000, step-turns: 200, job-tokens: 2000000 }
+limits: { step-timeout: 45m, step-tokens: 400000, step-turns: 200, job-tokens: 2000000 }
 protected: [.factory.yml, .factory/, Taskfile.yml, .golangci.yml]
 `
 

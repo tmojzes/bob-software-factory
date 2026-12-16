@@ -319,7 +319,7 @@ func TestMovedBase(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		f.upstream("theirs.txt", strings.Repeat("x", n))
 		j := f.steps(h, job.Checking)
-		if j.BaseReturns != n || j.CheckedHead != "" || j.ReviewedHead != "" || j.Round != 1 || j.RoundsLeft != 3 {
+		if j.BaseReturns != n || j.CheckedHead != "" || j.ReviewedHead != "" || j.Round != 1 || j.RoundsLeft != testRounds {
 			t.Errorf("job = %+v", j)
 		}
 		if f.pushes() != nil || len(fakebin.GHCalls(t)) != 0 {

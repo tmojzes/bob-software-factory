@@ -27,7 +27,7 @@ func TestReviewPasses(t *testing.T) {
 		"concurrency": {{Final: pass, Cost: 0.125}},
 	})
 	j := f.steps(h, job.Publishing)
-	if j.ReviewedHead != j.CheckedHead || j.CheckedHead == "" || j.Cost != tokens(0.875) || j.Round != 1 || j.RoundsLeft != 3 {
+	if j.ReviewedHead != j.CheckedHead || j.CheckedHead == "" || j.Cost != tokens(0.875) || j.Round != 1 || j.RoundsLeft != testRounds {
 		t.Errorf("job = %+v", j)
 	}
 	calls := callsTo(t, "reviewer")
@@ -68,7 +68,7 @@ func TestAllReviewersFinishBeforeBuilder(t *testing.T) {
 	if n := len(callsTo(t, "builder")); n != 0 {
 		t.Errorf("%d calls of the builder", n)
 	}
-	if j.Round != 2 || j.RoundsLeft != 2 || j.CheckedHead != "" || j.ReviewedHead != "" {
+	if j.Round != 2 || j.RoundsLeft != testRounds-1 || j.CheckedHead != "" || j.ReviewedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
 	findings := readFile(t, f.path(1, "rounds/1/findings.md"))
@@ -364,7 +364,7 @@ func TestReviewWithoutCheckoutGoesBackToTheChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := f.steps(h, job.Checking)
-	if j.CheckedHead != "" || j.Round != 1 || j.RoundsLeft != 3 || len(callsTo(t, "reviewer")) != 0 {
+	if j.CheckedHead != "" || j.Round != 1 || j.RoundsLeft != testRounds || len(callsTo(t, "reviewer")) != 0 {
 		t.Errorf("job = %+v", j)
 	}
 	f.steps(h, job.Reviewing)
@@ -494,7 +494,7 @@ func TestReviewerGoneFromBaseRepeatsTheChecks(t *testing.T) {
 	f.cfg = nil
 	f.steps(h, job.Publishing)
 	j := f.steps(h, job.Checking)
-	if j.CheckedHead != "" || j.RoundsLeft != 3 {
+	if j.CheckedHead != "" || j.RoundsLeft != testRounds {
 		t.Errorf("job = %+v", j)
 	}
 	f.steps(h, job.Reviewing, job.Publishing)
