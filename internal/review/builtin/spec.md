@@ -16,6 +16,6 @@ Findings that merit CHANGES:
 
 Findings that do not merit CHANGES: style, naming, formatting, comment wording, taste, a different design that would also work, and a missing test for behaviour the spec does not ask for. Do not raise them.
 
-For every finding give file:line and the concrete failure: what input or situation makes what fail, or which criterion is left unproven and why. A finding without file:line and a concrete failure does not count, so leave it out.
+For every finding give file:line and the concrete failure: what input or situation breaks what, or which criterion is left unproven and why. A finding without file:line and a concrete failure does not count, so leave it out.
 
 Answer VERDICT: PASS if you have no finding that merits CHANGES. Answer VERDICT: CHANGES otherwise.

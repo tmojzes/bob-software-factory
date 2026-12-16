@@ -117,6 +117,25 @@ func TestLoadBuiltinsWithoutLanguage(t *testing.T) {
 	}
 }
 
+// The concerns that a stack-free text must still carry: an error thrown where
+// nothing catches it, and a dependency or tool file that changes what a gate runs.
+func TestBuiltinsKeepTheirConcerns(t *testing.T) {
+	got, err := Load(t.Context(), InDir(t.TempDir()), []string{"concurrency", "security"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, wants := range [][]string{
+		{"an error thrown in a callback or handler that nothing catches"},
+		{"any dependency that runs code just to be fetched", "tool files committed where the tool is installed"},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(got[i].Instructions, want) {
+				t.Errorf("%s instructions lack %q", got[i].Name, want)
+			}
+		}
+	}
+}
+
 // The built-in reviewers read any repo, so they name no language or tool.
 func TestBuiltinsNameNoStack(t *testing.T) {
 	got, err := Load(t.Context(), InDir(t.TempDir()), []string{"spec", "concurrency", "security"})
