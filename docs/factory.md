@@ -114,8 +114,8 @@ approve or rework. Only one `run` at a time works on a repo.
 `publish` pushes the job's branch and asks `gh` to open or update the PR.
 `status` and `rework` ask `gh` about jobs that have a PR; if that fails, `status`
 warns you and still prints the table. `init` asks the gateway; it runs nothing.
-`tui` runs the jobs in its own process. The other commands need no network. Commits are made with your git name, e-mail address and signing
-settings.
+`tui` runs the jobs in its own process. The other commands need no network.
+Commits are made with your git name, e-mail address and signing settings.
 
 `reject` is for a spec that nothing was built from yet. `drop` removes the job's
 checkouts and keeps its other files. It does not touch a branch or PR at `origin`.
@@ -204,11 +204,11 @@ It is in the top directory of your repo. `factory init` writes one. It needs
 your repo and proposes the gates. It looks at the task runner files, the
 manifests, the CI workflows and the docs. It reads the files committed at
 `HEAD`, in a copy of them: not your working tree, `.git`, or files that are
-uncommitted or ignored. It can read files but not edit them or run commands. Each gate is written under a comment that says where it came from,
-and the files that the gates depend on are written as `protected`, each with a
-comment that says why. `init` runs none of the gates: they are a proposal, so
-try each one before you rely on it. It never overwrites a `.factory.yml` and
-commits nothing.
+uncommitted or ignored. It can read files but not edit them or run commands.
+Each gate is written under a comment that says where it came from, and the files
+that the gates depend on are written as `protected`, each with a comment that
+says why. `init` runs none of the gates: they are a proposal, so try each one
+before you rely on it. It never overwrites a `.factory.yml` and commits nothing.
 
     # For the factory. It counts once it is on the base branch at origin.
     base: main
@@ -310,13 +310,15 @@ that only read: they can read the repo, but not edit it or run commands.
 
 ## New repos
 
-A new repo needs a remote named `origin` and one gate that can run. Run
-`factory init`, then commit and push. A gate that is red today is allowed: the
-repo may not build yet. But every job must make every gate pass, so until that
-gate is green, a job about something else gets stuck on it. A later version
-lets a task's plan leave a red gate aside. Setting up the rest can be an
-ordinary job: its spec names the task runner and linter configuration it adds
-under its protected paths, with a reason for each. Update `gates` afterwards.
+A new repo needs a remote named `origin` and one gate that can run. Commit the
+repo's files, run `factory init`, then commit `.factory.yml` and push. `init`
+reads the committed files, so a repo with no commit is refused. A gate that is
+red today is allowed: the repo may not build yet. But every job must make every
+gate pass, so until that gate is green, a job about something else gets stuck on
+it. A later version lets a task's plan leave a red gate aside. Setting up the
+rest can be an ordinary job: its spec names the task runner and linter
+configuration it adds under its protected paths, with a reason for each. Update
+`gates` afterwards.
 
 ## Repos you cannot add files to
 
@@ -491,9 +493,9 @@ The same holds for code that dependencies run when they are installed: a job can
 add dependencies, and the reviewers and you see that in the diff.
 
 **Gates start in a fresh checkout** of the job's commit with the base branch
-merged in, and what others pushed to the job's branch. It has no ignored and no generated files, so gates must fetch and
-generate what they need. They must not change tracked files, commit or switch
-branches: that fails the round.
+merged in, and what others pushed to the job's branch. It has no ignored and no
+generated files, so gates must fetch and generate what they need. They must not
+change tracked files, commit or switch branches: that fails the round.
 
 **Symbolic links** that a job adds or changes must be relative, stay inside the
 repo and have no `..` in them. Otherwise the round fails.
