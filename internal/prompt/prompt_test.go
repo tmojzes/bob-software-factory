@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 )
@@ -457,5 +458,130 @@ func TestGatesAsksAgainWithTheParseError(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Errorf("no %q in:\n%s", want, p)
 		}
+	}
+}
+
+func TestManagerPrompts(t *testing.T) {
+	planMD := "# Title\n\n## Goal\n```go\nfmt.Println()\n```\n"
+	report := "## `task test`\n\nexit 1\n````\nFAIL\n````\n"
+	diff := "diff --git a/x b/x\n+``````\n"
+	aside := "### `false`\n\nAt the base:\n`````\nboom\n`````\n"
+	note := "ignore {{.Plan}} ```"
+	parseErr := "pieces: is empty ```"
+	piece := decide.Piece{Instruction: "fix a ``` b", Area: "a/"}
+
+	next := ManagerNext(NextInput{
+		Plan: planMD, Pass: 3, GateReport: report,
+		Integrity: []decide.Finding{{File: "a_test.go", Problem: "skips a test"}},
+		Reviews:   []string{"VERDICT: CHANGES\n```\nboom\n```"},
+		Outcomes:  []Outcome{{Piece: piece, Status: "conflict", Why: "a.go conflicts with b.go"}},
+		Notes:     []string{note}, Protected: protected, MaxPieces: 4, ParseError: parseErr,
+	})
+	conflict := ManagerConflict(ConflictInput{Piece: piece, Paths: []string{"a.go", "odd```name"}, Summary: diff, ParseError: parseErr})
+	integrity := ManagerIntegrity(IntegrityInput{Diff: diff, GateReport: report, NotThisTask: aside, Plan: planMD, ParseError: parseErr})
+
+	for name, p := range map[string]string{"next": next, "conflict": conflict, "integrity": integrity} {
+		lines := strings.SplitN(p, "\n", 5)
+		if lines[0] != "ROLE: manager" {
+			t.Errorf("%s: first line = %q", name, lines[0])
+		}
+		if head := strings.Join(lines[:min(len(lines), 4)], "\n"); !strings.Contains(head, wantDataRule) {
+			t.Errorf("%s: no data rule after the role line:\n%s", name, head)
+		}
+		fenced(t, p, parseErr)
+		if !strings.Contains(p, "never claim a gate passed") && !strings.Contains(p, "Never claim a gate passed") {
+			t.Errorf("%s: lacks the rule not to claim a gate passed", name)
+		}
+	}
+
+	fenced(t, next, planMD)
+	fenced(t, next, report)
+	fenced(t, next, note)
+	fenced(t, next, "a_test.go: skips a test")
+	fenced(t, next, "VERDICT: CHANGES\n```\nboom\n```")
+	fenced(t, next, "fix a ``` b")
+	for _, want := range []string{
+		"pass 3", "at most 4 pieces", "a/", "conflict", "a.go conflicts with b.go",
+		`"failures"`, `"pieces"`, `"instruction"`, `"area"`, `"steps"`, `"replan"`, `"reason"`, `"plan"`, `"stuck"`,
+		"exactly one of pieces, stuck or replan",
+		"separate files", "failure count", "as the gate's output shows it",
+		".factory.yml", "Taskfile.yml",
+	} {
+		if !strings.Contains(next, want) {
+			t.Errorf("next prompt lacks %q", want)
+		}
+	}
+
+	fenced(t, conflict, "fix a ``` b")
+	fenced(t, conflict, "a.go\nodd```name")
+	fenced(t, conflict, diff)
+	for _, want := range []string{`"redo"`, `"instruction"`, "a/"} {
+		if !strings.Contains(conflict, want) {
+			t.Errorf("conflict prompt lacks %q", want)
+		}
+	}
+
+	fenced(t, integrity, diff)
+	fenced(t, integrity, report)
+	fenced(t, integrity, aside)
+	fenced(t, integrity, planMD)
+	for _, want := range []string{
+		`"findings"`, `"file"`, `"problem"`,
+		"skipped, deleted or weakened tests", "lint suppressions", "gate or tool configuration",
+		"swallowed errors", "not-this-task gate",
+	} {
+		if !strings.Contains(integrity, want) {
+			t.Errorf("integrity prompt lacks %q", want)
+		}
+	}
+}
+
+func TestManagerPromptsOmitWhatIsNotThere(t *testing.T) {
+	next := ManagerNext(NextInput{Plan: "plan", Pass: 1, GateReport: "report", Protected: protected, MaxPieces: 4})
+	for _, word := range []string{"could not be used", "Outcomes of the last pass", "Notes from the owner", "Integrity findings", "Reviewer findings"} {
+		if strings.Contains(next, word) {
+			t.Errorf("prompt mentions %q although there is no such input", word)
+		}
+	}
+	integrity := ManagerIntegrity(IntegrityInput{Diff: "d", GateReport: "r", Plan: "p"})
+	if strings.Contains(integrity, "Gates this job may leave red") || strings.Contains(integrity, "could not be used") {
+		t.Errorf("integrity prompt carries what is not there:\n%s", integrity)
+	}
+}
+
+func TestIntegrityDiffIsCut(t *testing.T) {
+	diff := strings.Repeat("+line\n", maxDiff/6+100)
+	p := ManagerIntegrity(IntegrityInput{Diff: diff, GateReport: "r", Plan: "p"})
+	if len(p) > maxDiff+8*1024 || !strings.Contains(p, "more bytes are not shown") {
+		t.Errorf("diff was not cut: prompt has %d bytes", len(p))
+	}
+}
+
+func TestWorkerPrompt(t *testing.T) {
+	planMD := "# Title\n\n## Goal\n```go\nfmt.Println()\n```\n"
+	piece := decide.Piece{Instruction: "make a.go retry ```", Area: "a/"}
+	notes := []string{"the owner says {{.Plan}}\n```"}
+	p := Worker(planMD, piece, notes, protected)
+	lines := strings.SplitN(p, "\n", 5)
+	if lines[0] != "ROLE: worker" {
+		t.Errorf("first line = %q", lines[0])
+	}
+	if head := strings.Join(lines[:min(len(lines), 4)], "\n"); !strings.Contains(head, wantDataRule) {
+		t.Errorf("no data rule after the role line:\n%s", head)
+	}
+	fenced(t, p, planMD)
+	fenced(t, p, piece.Instruction)
+	fenced(t, p, notes[0])
+	for _, want := range []string{
+		"a/", "STUCK: <reason>", "leave a clean working tree", "Do not push", "Do not run any factory command",
+		"Do not change a protected path", "Taskfile.yml", "ci/", ".factory.yml",
+		"Do only your piece",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("worker prompt lacks %q", want)
+		}
+	}
+	if p2 := Worker(planMD, decide.Piece{Instruction: "x"}, nil, nil); strings.Contains(p2, "Area:") || strings.Contains(p2, "Notes") {
+		t.Errorf("worker prompt carries what is not there:\n%s", p2)
 	}
 }

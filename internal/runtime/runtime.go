@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,9 +20,16 @@ const (
 	Planner Agent = "planner"
 	Builder Agent = "builder"
 	Tester  Agent = "tester"
+	// Manager makes the decisions of a managed job.
+	Manager Agent = "manager"
 	// GateFinder reads a repo for `factory init` and proposes its gates.
 	GateFinder Agent = "gate-finder"
 )
+
+// Worker is the agent that does piece k of a pass.
+func Worker(k int) Agent {
+	return Agent("worker-" + strconv.Itoa(k))
+}
 
 // Reviewer is the agent that reviews the named aspect of a change.
 func Reviewer(name string) Agent {

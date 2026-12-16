@@ -11,6 +11,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/jsonobj"
 )
 
 // proposal is what the gate finder replies: the gates it proposes, the files
@@ -37,7 +38,7 @@ const maxComment = 200
 // have prose or a code fence around it. A proposal with no gates is one. Its
 // gates and paths must make a valid config.
 func parseProposal(final string) (proposal, error) {
-	object, ok := firstObject(final)
+	object, ok := jsonobj.First(final)
 	if !ok {
 		return proposal{}, errors.New("the reply has no JSON object: reply with one JSON object in the shape asked for")
 	}
@@ -75,22 +76,6 @@ func parseProposal(final string) (proposal, error) {
 		return proposal{}, err
 	}
 	return p, nil
-}
-
-// firstObject is the first JSON object in text.
-func firstObject(text string) (json.RawMessage, bool) {
-	for i := strings.IndexByte(text, '{'); i >= 0; {
-		var object json.RawMessage
-		if json.NewDecoder(strings.NewReader(text[i:])).Decode(&object) == nil {
-			return object, true
-		}
-		next := strings.IndexByte(text[i+1:], '{')
-		if next < 0 {
-			break
-		}
-		i += next + 1
-	}
-	return nil, false
 }
 
 // The first line of the file, which says where it counts.

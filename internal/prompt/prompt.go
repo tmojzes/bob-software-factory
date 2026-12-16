@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 )
 
@@ -89,6 +90,18 @@ func Rebuild(planMD, findings string, notes []string, resumed bool, protected []
 		Resumed        bool
 		Protected      string
 	}{planMD, findings, notes, resumed, protectedLines(protected)})
+}
+
+// Worker asks Bob to do one piece of planMD in its own clone. notes are
+// anything else the worker is told. protected is the config's own list, as
+// for Plan.
+func Worker(planMD string, piece decide.Piece, notes []string, protected []string) string {
+	return render("worker.tmpl", struct {
+		Plan      string
+		Piece     decide.Piece
+		Notes     []string
+		Protected string
+	}{planMD, piece, notes, protectedLines(protected)})
 }
 
 // protectedLines lists the paths that are always protected, then the others,
