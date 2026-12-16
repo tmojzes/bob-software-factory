@@ -111,7 +111,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	default:
 		return e.giveUpAt(ctx, h, err, job.Reviewing)
 	}
-	reviewers, err := e.reviewers(ctx, *j, cfg.Base)
+	reviewers, checked, err := e.reviewers(ctx, *j, cfg.Base)
 	if errors.Is(err, errConfigChanged) {
 		return e.recheck(h, err.Error())
 	}
@@ -127,7 +127,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 		return halt(ctx, h, err)
 	}
 	e.say("job %d: reviewing, round %d", j.ID, j.Round)
-	if err := e.askAll(ctx, h, cfg, repo, planMD, approved, reviewers); err != nil {
+	if err := e.askAll(ctx, h, cfg, checked, repo, planMD, approved, reviewers); err != nil {
 		return halt(ctx, h, err)
 	}
 	return e.concludeReview(ctx, h, repo, reviewers, cfg.AutoPublish)
@@ -292,25 +292,26 @@ func changedSince(ctx context.Context, repo *gitx.Checkout, head string) (string
 // that the job was checked with, with their instructions on that commit, and
 // the reviews they have made already. With a local config, they are those it
 // names, with the instructions in its directory, as they were read with it.
-// It is errConfigChanged if that is not the config the job was checked with.
-func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*reviewing, error) {
+// checked is that config. It is errConfigChanged if that is not the config
+// the job was checked with.
+func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) (_ []*reviewing, checked config.Config, _ error) {
 	pinned, err := e.pinned(ctx, j.CheckedBase, branch)
 	if err != nil {
-		return nil, err
+		return nil, config.Config{}, err
 	}
 	if pinned.hash != j.ConfigHash {
-		return nil, errConfigChanged
+		return nil, config.Config{}, errConfigChanged
 	}
 	loaded, err := review.Load(ctx, pinned.reviewers, pinned.cfg.Reviewers)
 	if err != nil {
-		return nil, err
+		return nil, config.Config{}, err
 	}
 	out := make([]*reviewing, len(loaded))
 	for i, r := range loaded {
 		out[i] = &reviewing{Reviewer: r}
 		saved, err := e.readReview(j, r.Name)
 		if err != nil {
-			return nil, err
+			return nil, config.Config{}, err
 		}
 		if saved.reviewOf == whatReviewed(j, r) {
 			if _, err := review.ParseVerdict(saved.Message); err == nil {
@@ -318,13 +319,14 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*re
 			}
 		}
 	}
-	return out, nil
+	return out, pinned.cfg, nil
 }
 
 // askAll asks the reviewers that have no review yet, and once more those
 // whose verdict cannot be used and those for whom Bob failed. How it went is
-// in the reviewers: an error means that it could not be recorded.
-func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, planMD string, approved plan.Plan, reviewers []*reviewing) error {
+// in the reviewers: an error means that it could not be recorded. checked is
+// the config that the job was checked with.
+func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg, checked config.Config, repo *gitx.Checkout, planMD string, approved plan.Plan, reviewers []*reviewing) error {
 	diff, err := repo.Diff(ctx, h.Job.CheckedBase)
 	if err != nil {
 		return err
@@ -335,7 +337,7 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, r
 	}
 	aside := notThisTask(mustPass(approved))
 	report := check.ReportAside(outcomes, aside)
-	notThis, err := e.leftRed(ctx, h.Job, cfg, repo, outcomes, aside)
+	notThis, err := e.leftRed(ctx, h.Job, checked, repo, outcomes, aside)
 	if err != nil {
 		return err
 	}
@@ -365,20 +367,28 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, r
 }
 
 // leftRed is what the reviewers are shown of the gates in aside: see
-// notThisTaskReport. It is "" when there are none.
-func (e *Engine) leftRed(ctx context.Context, j job.Job, cfg config.Config, repo *gitx.Checkout, outcomes []check.Outcome, aside map[string]bool) (string, error) {
+// notThisTaskReport. It is "" when there are none. checked is the config that
+// the job was checked with, whose gates ran on the base. If their output there
+// cannot be had, the reviewers are told so, and go on.
+func (e *Engine) leftRed(ctx context.Context, j job.Job, checked config.Config, repo *gitx.Checkout, outcomes []check.Outcome, aside map[string]bool) (string, error) {
 	if len(aside) == 0 {
 		return "", nil
 	}
-	base, err := e.baseGates(ctx, cfg, j.GatesBase)
-	if err != nil {
+	var known *baseRun
+	base, err := e.baseGates(ctx, checked, j.GatesBase)
+	switch {
+	case err == nil:
+		known = &base
+	case ctx.Err() != nil:
 		return "", err
+	default:
+		e.say("job %d: the reviewers do not get the gates' output at the base: %v", j.ID, err)
 	}
 	changed, err := repo.ChangedPaths(ctx, j.CheckedBase)
 	if err != nil {
 		return "", err
 	}
-	return notThisTaskReport(base, outcomes, aside, changed), nil
+	return notThisTaskReport(known, outcomes, aside, changed), nil
 }
 
 // maxChanged is how many changed files notThisTaskReport lists.
@@ -387,8 +397,9 @@ const maxChanged = 200
 // notThisTaskReport tells what each gate in keep printed on the base and
 // what it prints now, as the end of its output, and which files the job
 // changed. A reviewer sets the two against each other: a failure that is new,
-// in a changed file, is the job's. It is "" when keep has no gate of now.
-func notThisTaskReport(base baseRun, now []check.Outcome, keep map[string]bool, changed []string) string {
+// in a changed file, is the job's. base is nil if the output at the base is
+// not available. It is "" when keep has no gate of now.
+func notThisTaskReport(base *baseRun, now []check.Outcome, keep map[string]bool, changed []string) string {
 	var b strings.Builder
 	for _, o := range now {
 		if !keep[o.Command] {
@@ -404,10 +415,16 @@ func notThisTaskReport(base baseRun, now []check.Outcome, keep map[string]bool, 
 			}
 		}
 		fmt.Fprintf(&b, "\n### %s\n\n", codeSpan(oneLine(o.Command)))
-		was := slices.IndexFunc(base.Outcomes, func(w check.Outcome) bool { return w.Command == o.Command })
-		if was < 0 {
+		was := -1
+		if base != nil {
+			was = slices.IndexFunc(base.Outcomes, func(w check.Outcome) bool { return w.Command == o.Command })
+		}
+		switch {
+		case base == nil:
+			b.WriteString("The output at the base is not available.\n\n")
+		case was < 0:
 			b.WriteString("At the base: the gate did not run there.\n\n")
-		} else {
+		default:
 			writeOutput(&b, "At the base:", base.Outcomes[was])
 		}
 		writeOutput(&b, "Now:", o)
