@@ -86,13 +86,14 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 	}
 }
 
-// openClone returns the job's clone, with nothing of an interrupted step
-// running in it.
+// openClone returns the job's task repository as the builder's clone, with
+// nothing of an interrupted step running in it. The builder works there until
+// the working stage replaces it.
 func (e *Engine) openClone(id int) (*gitx.Clone, error) {
 	if err := e.killLeftovers(id); err != nil {
 		return nil, err
 	}
-	dir, err := e.clonePath(id)
+	dir, err := e.taskPath(id)
 	if err != nil {
 		return nil, err
 	}

@@ -8,7 +8,6 @@ import (
 	"os"
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
-	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
@@ -74,12 +73,12 @@ func (e *Engine) planStep(ctx context.Context, id int) error {
 		h.Job.Stage = before
 		return fmt.Errorf("job %d: %w", id, errors.Join(err, h.Save()))
 	}
-	// What loadConfig fetched, which the clone starts from too.
+	// What loadConfig fetched, which a new task repository starts from too.
 	commit, err := e.Owner.BaseCommit(ctx, cfg.Base)
 	if err != nil {
 		return giveBack(err)
 	}
-	dir, err := e.freshClone(ctx, h.Job, cfg)
+	dir, err := e.planDir(ctx, h.Job, cfg)
 	if err != nil {
 		return giveBack(err)
 	}
@@ -99,20 +98,18 @@ func (e *Engine) planStep(ctx context.Context, id int) error {
 	return e.savePlan(h, md, len(parsed.Unanswered))
 }
 
-// freshClone replaces the job's clone. Nothing has been built in it yet.
-func (e *Engine) freshClone(ctx context.Context, j job.Job, cfg config.Config) (dir string, err error) {
+// planDir is where the planner reads the repository: the job's task
+// repository, which is made if there is none yet. A job that is planned again
+// keeps it as it is.
+func (e *Engine) planDir(ctx context.Context, j job.Job, cfg config.Config) (string, error) {
 	if err := e.killLeftovers(j.ID); err != nil {
 		return "", err
 	}
-	dir, err = e.clonePath(j.ID)
+	task, err := e.taskRepo(ctx, j, cfg)
 	if err != nil {
 		return "", err
 	}
-	if err := gitx.RemoveTree(dir); err != nil {
-		return "", err
-	}
-	_, err = e.Owner.Clone(ctx, dir, cfg.Base, j.Branch)
-	return dir, err
+	return task.Dir, nil
 }
 
 // draftPlan asks Bob for the plan, and once more if Bob fails or replies with

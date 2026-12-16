@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,5 +343,66 @@ func TestAdvanceRefusesNonDescendant(t *testing.T) {
 	}
 	if got := git(t, v.Dir, "branch", "--list", "missing"); got != "" {
 		t.Errorf("branch %q", got)
+	}
+}
+
+func TestMergeWork(t *testing.T) {
+	f := newFixture(t)
+	v, c, head := f.lent()
+	commit(t, c.Dir, "w.txt", "w\n")
+	work, err := v.FetchJob(t.Context(), c, piece)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(t, v.Dir, "t.txt", "t\n")
+	if got, err := v.ChangedSince(t.Context(), work); len(got) != 1 || got[0] != "t.txt" || err != nil {
+		t.Errorf("changed since the work: %q, %v", got, err)
+	}
+	if conflict, err := v.MergeWork(t.Context(), work, "Merge piece"); conflict != nil || err != nil {
+		t.Fatal(conflict, err)
+	}
+	merged := git(t, v.Dir, "rev-parse", "HEAD")
+	if got := git(t, v.Dir, "log", "-1", "--format=%s"); got != "Merge piece" {
+		t.Errorf("message %q", got)
+	}
+	if got, err := v.ChangedSince(t.Context(), merged); got != nil || err != nil {
+		t.Errorf("changed since HEAD: %q, %v", got, err)
+	}
+
+	// What is in the way is the worker's doing.
+	if err := v.Undo(t.Context(), head); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, v.Dir, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD %s after Undo, want %s", got, head)
+	}
+	if branch := git(t, v.Dir, "branch", "--show-current"); branch != job {
+		t.Errorf("branch %s", branch)
+	}
+	wantClean(t, v)
+	writeFile(t, filepath.Join(v.Dir, "w.txt"), "in the way\n")
+	if conflict, err := v.MergeWork(t.Context(), work, "Merge piece"); conflict != nil || !errors.Is(err, ErrClone) {
+		t.Errorf("conflict %v, err %v", conflict, err)
+	}
+	if err := v.Renew(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// A conflict.
+	commit(t, v.Dir, "w.txt", "other\n")
+	conflict, err := v.MergeWork(t.Context(), work, "Merge piece")
+	if err != nil || conflict == nil || len(conflict.Paths) != 1 || conflict.Paths[0] != "w.txt" {
+		t.Fatalf("conflict %+v, err %v", conflict, err)
+	}
+	before := git(t, v.Dir, "rev-parse", "HEAD")
+	if err := v.Renew(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(v.Dir, ".git", "MERGE_HEAD")); err == nil || git(t, v.Dir, "rev-parse", "HEAD") != before {
+		t.Error("Renew did not end the merge")
+	}
+	wantClean(t, v)
+	if err := v.Undo(t.Context(), "HEAD"); err == nil {
+		t.Error("Undo took a name")
 	}
 }

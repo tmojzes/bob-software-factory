@@ -183,7 +183,7 @@ auto-publish: true
 
 		p.forge("MERGED")
 		contains(t, p.must(0, "status").stdout, "done")
-		if exists(p.path(1, "clone")) || exists(p.path(1, "verify")) || !exists(p.path(1, "plan.md")) {
+		if exists(p.path(1, "task")) || exists(p.path(1, "verify")) || !exists(p.path(1, "plan.md")) {
 			t.Error("not cleaned up, or too much")
 		}
 	})

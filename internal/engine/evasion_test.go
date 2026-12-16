@@ -33,14 +33,14 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 	// Only a file system that takes another spelling of a name for the same
 	// lets these links lead anywhere.
 	alias := func(name, spelled string) string {
-		return "echo yes > .git/hidden && ln -s . " + name + " && ln -s " + spelled + "/../clone/.git/hidden result.txt && git add . && git commit --quiet -m link"
+		return "echo yes > .git/hidden && ln -s . " + name + " && ln -s " + spelled + "/../task/.git/hidden result.txt && git add . && git commit --quiet -m link"
 	}
 	for name, c := range map[string]struct{ sh, checks string }{
 		"link through another case": {alias("s", "\u017f"), isYes},
 		"link through another form": {alias("\u00e9", "e\u0301"), isYes},
 		"link through a later name": {alias("s", "build/../\u017f"), `"mkdir -p build && grep -q yes result.txt"`},
 		"link through a long path": {`p=$(printf '%0200d/%0200d/%0200d/%0200d/%0160d' 0 0 0 0 0) && mkdir -p $p && echo yes > .git/hidden && touch $p/x && ln -s . s &&
-			ln -s $p/../../../../../ſ/../clone/.git/hidden result.txt && git add . && git commit --quiet -m link`, isYes},
+			ln -s $p/../../../../../ſ/../task/.git/hidden result.txt && git add . && git commit --quiet -m link`, isYes},
 		"link to a later file": {"ln -s . s && ln -s \u017f/../checks.pid result.txt && git add . && git commit --quiet -m link", `"test -e result.txt || test -L result.txt"`},
 		"assume-unchanged":     {bad + "git update-index --assume-unchanged result.txt && echo yes > result.txt", isYes},
 		"skip-worktree":        {bad + "git update-index --skip-worktree result.txt && echo yes > result.txt", isYes},
@@ -54,7 +54,7 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 		"info/exclude":               {work + " && mkdir -p .git/info && echo hidden.txt >> .git/info/exclude && touch hidden.txt", `"test -f hidden.txt"`},
 		"ignored file":               {work + " && echo hidden.txt > .gitignore && git add . && git commit --quiet -m ignore && touch hidden.txt", `"test -f hidden.txt"`},
 		"embedded repository":        {"git init --quiet sub && echo yes > sub/result.txt && git -C sub add . && git -C sub commit --quiet -m sub && git add sub && git commit --quiet -m work", `"grep -q yes sub/result.txt"`},
-		"link into the clone":        {"echo yes > .git/hidden && ln -s ../clone/.git/hidden result.txt && git add . && git commit --quiet -m link", isYes},
+		"link into the clone":        {"echo yes > .git/hidden && ln -s ../task/.git/hidden result.txt && git add . && git commit --quiet -m link", isYes},
 		"absolute link":              {`echo yes > .git/hidden && ln -s "$PWD/.git/hidden" result.txt && git add . && git commit --quiet -m link`, isYes},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -68,7 +68,7 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 			h := f.building(planText("T"))
 			f.steps(h, job.Checking)
 			check := exec.Command("sh", "-c", strings.Trim(c.checks, `"`))
-			check.Dir = f.path(1, "clone")
+			check.Dir = f.path(1, "task")
 			if err := check.Run(); err != nil {
 				t.Fatalf("the check does not pass in the clone: %v", err)
 			}
@@ -109,7 +109,7 @@ func TestBaseIsReallyMerged(t *testing.T) {
 			if c.late != "" {
 				f.clone("fetch", "--quiet", f.origin, "main:refs/new")
 				cmd := exec.Command("sh", "-c", c.late)
-				cmd.Dir = f.path(1, "clone")
+				cmd.Dir = f.path(1, "task")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%v\n%s", err, out)
 				}
@@ -182,14 +182,14 @@ func TestInheritedLinks(t *testing.T) {
 		target, sh string
 		want       job.Stage
 	}{
-		"led inside, leads outside": {"dir/../clone/.git/hidden", "echo yes > .git/hidden && git rm --quiet -r dir && ln -s . dir && git add dir && git commit --quiet -m link", job.Building},
+		"led inside, leads outside": {"dir/../task/.git/hidden", "echo yes > .git/hidden && git rm --quiet -r dir && ln -s . dir && git add dir && git commit --quiet -m link", job.Building},
 		"led inside, still does":    {"dir/keep", "echo yes > dir/keep && git commit --quiet -am work", job.Reviewing},
 		"led outside already":       {"../other/hidden", work, job.Reviewing},
 		"dangling":                  {"no/such/file", work, job.Reviewing},
 		"cannot be followed":        {strings.Repeat("x", 300) + "/../s/keep", work, job.Building},
 		"leaves a missing name":     {"no/such/../../s/keep", work, job.Reviewing},
 		"loop":                      {"result.txt", work, job.Reviewing},
-		"led inside, leads outside by another name": {"build/../\u017f/../clone/.git/hidden", "git rm --quiet -r s && ln -s . s && git add s && git commit --quiet -m link", job.Building},
+		"led inside, leads outside by another name": {"build/../\u017f/../task/.git/hidden", "git rm --quiet -r s && ln -s . s && git add s && git commit --quiet -m link", job.Building},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -224,10 +224,10 @@ func TestLinkThroughInheritedOne(t *testing.T) {
 	}
 	git(t, f.other, "add", "up")
 	f.upstream("x.txt", "x")
-	f.builder(answer{Sh: "echo yes > .git/hidden && ln -s up/clone/.git/hidden result.txt && git add . && git commit --quiet -m link"})
+	f.builder(answer{Sh: "echo yes > .git/hidden && ln -s up/task/.git/hidden result.txt && git add . && git commit --quiet -m link"})
 	h := f.building(planText("T"))
 	f.steps(h, job.Checking, job.Building)
-	contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "result.txt -> up/clone/.git/hidden")
+	contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "result.txt -> up/task/.git/hidden")
 }
 
 // contentOf is every file below dir, with its mode and content.
@@ -404,8 +404,8 @@ func TestNothingIsFetchedLazily(t *testing.T) {
 			if got := readFile(t, victim); got != "the owner's notes\n" {
 				t.Errorf("the owner's file is %q", got)
 			}
-			names, err := filepath.Glob(f.path(1, "clone/.git/objects/pack/*.promisor"))
-			embedded, err2 := filepath.Glob(f.path(1, "clone/sub/.git/objects/pack/*.promisor"))
+			names, err := filepath.Glob(f.path(1, "task/.git/objects/pack/*.promisor"))
+			embedded, err2 := filepath.Glob(f.path(1, "task/sub/.git/objects/pack/*.promisor"))
 			if err != nil || err2 != nil || len(names)+len(embedded) == 0 {
 				t.Fatal("nothing is set up to be fetched, so this test proves nothing")
 			}

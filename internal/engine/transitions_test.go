@@ -306,7 +306,7 @@ func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 		t.Errorf("busy: err = %v", err)
 	}
 	h.Release()
-	if !exists(f.path(1, "clone")) {
+	if !exists(f.path(1, "task")) {
 		t.Fatal("the clone of a busy job was removed")
 	}
 
@@ -321,7 +321,7 @@ func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 	if j := f.job(1); j.Stage != job.Dropped {
 		t.Errorf("job = %+v", j)
 	}
-	if exists(f.path(1, "clone")) {
+	if exists(f.path(1, "task")) {
 		t.Error("the clone is still there")
 	}
 	for _, name := range []string{"plan.md", "plan-events.jsonl", "job.json"} {
@@ -341,9 +341,9 @@ func TestDropAllowedFromAnyStageExceptDone(t *testing.T) {
 	for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Building,
 		job.Checking, job.Reviewing, job.Publishing, job.PROpen, job.Stuck, job.Closed, job.Done} {
 		f.change(1, func(j *job.Job) { j.Stage = stage })
-		writeFile(t, f.path(1, "clone/x"), "x")
+		writeFile(t, f.path(1, "task/x"), "x")
 		err := f.engine.Drop(t.Context(), 1)
-		dropped, removed := f.job(1).Stage == job.Dropped, !exists(f.path(1, "clone"))
+		dropped, removed := f.job(1).Stage == job.Dropped, !exists(f.path(1, "task"))
 		if want := stage != job.Done; (err == nil) != want || dropped != want || removed != want {
 			t.Errorf("%s: err = %v, dropped %v, clone removed %v", stage, err, dropped, removed)
 		}
@@ -357,7 +357,7 @@ func TestDropNeverLeavesTheJobDirectory(t *testing.T) {
 	writeFile(t, filepath.Join(outside, "precious"), "x")
 	writeFile(t, f.path(1, "rounds/1/x"), "x")
 	for _, target := range []string{outside, f.path(1, "rounds")} {
-		if err := os.Symlink(target, f.path(1, "clone")); err != nil {
+		if err := os.Symlink(target, f.path(1, "task")); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.engine.Drop(t.Context(), 1); err == nil {
@@ -366,7 +366,7 @@ func TestDropNeverLeavesTheJobDirectory(t *testing.T) {
 		if !exists(filepath.Join(outside, "precious")) || !exists(f.path(1, "rounds/1/x")) {
 			t.Errorf("removed through a link to %s", target)
 		}
-		if err := os.Remove(f.path(1, "clone")); err != nil {
+		if err := os.Remove(f.path(1, "task")); err != nil {
 			t.Fatal(err)
 		}
 	}

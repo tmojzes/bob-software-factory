@@ -3,25 +3,35 @@
 //
 // # What is trusted
 //
-// A builder controls all of its job's clone. Nothing in there may ever lead
+// Each job has a task repository, which only the program writes. It holds
+// the task branch: the work of the job so far. Workers never work in it. Each
+// gets a clone of its own, made with git clone --shared from the task
+// repository, and controls all of that clone. Nothing in there may ever lead
 // to a pass without proof: not its configuration, hooks, attributes, index,
 // object store or refs, and not files that are ignored, untracked or in an
-// embedded repository. So the program takes only commits from the clone, and
-// merges the base branch, and what others pushed to the job's branch at
-// origin, looks for protected paths and runs the gates in a
-// repository of its own, the job's verify directory, made afresh each time.
-// What is published is the commit that passed there. The reviewers read a fresh
-// checkout of it, with nothing that the gates have left.
+// embedded repository. So the program takes only commits from a worker's
+// clone, which the task repository fetches and merges. It merges the base
+// branch, and what others pushed to the job's branch at origin, looks for
+// protected paths and runs the gates in a repository of its own, the job's
+// verify directory, made afresh each time. What is published is the commit
+// that passed there. The reviewers read a fresh checkout of it, with nothing
+// that the gates have left. The manager and the planner only read the task
+// repository.
 //
-// Nor may anything in there make the program change files elsewhere. Once it
-// has made the clone, its own git writes nothing in it, and runs no command
-// that the builder has configured there. The one git command that uses the
-// clone's repository tells where the job's branch is and sends it, which only
-// reads. Uncommitted work is found with the verify directory's repository, by
-// looking at the clone's files. The builder itself fetches what it needs from
-// the verify directory.
+// Nor may anything in a worker's clone make the program change files
+// elsewhere. Once it has made the clone, its own git writes nothing in it, and
+// runs no command that the worker has configured there. The git commands that
+// use the clone's repository tell where a branch is and send it, which only
+// reads. Uncommitted work is found with the task repository, by looking at the
+// clone's files. A clone shares the task repository's objects, so the task
+// repository is never removed or made again while the job has clones.
 //
-// Out of scope is a builder that writes outside its clone, since the owner
+// Until the working stage replaces it, the builder still works in the task
+// repository itself, as it did in a clone of its own, and the verify
+// directory takes its commits from there. Once the builder has begun, the
+// program's git only asks where the job's branch is there, and fetches it.
+//
+// Out of scope is an agent that writes outside its clone, since the owner
 // chose to run it without isolation, and so is committed code or a gate
 // that reads or writes a path outside its checkout. That is in the diff, which
 // the reviewers and the owner read. Committed symbolic links are not a way
@@ -178,7 +188,12 @@ func (f *fanout) Event(ev runtime.Event) {
 const (
 	planFile  = "plan.md"
 	stuckFile = "stuck.md"
-	cloneDir  = "clone"
+	// taskDir is the task repository, and workersDir holds the clone of each
+	// worker, by the number of its piece.
+	taskDir    = "task"
+	workersDir = "workers"
+	// decisionsFile is the log of the manager's decisions.
+	decisionsFile = "decisions.jsonl"
 	// verifyDir is the program's own repository, to verify the job in.
 	verifyDir = "verify"
 	// pidSuffix is how the PID file of every step ends. Each lies directly in
@@ -464,9 +479,17 @@ func (e *Engine) configChanged(ctx context.Context, j job.Job) (bool, error) {
 // errConfigChanged is why a job whose config has changed goes back to its gates.
 var errConfigChanged = errors.New("the config has changed since the gates")
 
-// memoryDir is the directory of one agent's memory in a job.
+// workerMemory is the memory that every worker of a job shares.
+const workerMemory = "worker"
+
+// memoryDir is the directory of one agent's memory in a job. The workers of
+// a job share one: a worker's number only says which piece it has.
 func (e *Engine) memoryDir(id int, agent runtime.Agent) string {
-	return memory.AgentDir(e.Store.Dir(id), string(agent))
+	name := string(agent)
+	if strings.HasPrefix(name, workerMemory+"-") {
+		name = workerMemory
+	}
+	return memory.AgentDir(e.Store.Dir(id), name)
 }
 
 // factoryRoot is the store's root, beside the job directories, where the
@@ -623,7 +646,7 @@ func addCost(h *job.Handle, used int64) error {
 }
 
 // isOwnFault tells whether a step failed for a reason that is the job's own:
-// Bob's, or what is in the job's clone. Anything else, such as a missing key or a full disk, would hit
+// Bob's, or what is in a clone of the job. Anything else, such as a missing key or a full disk, would hit
 // other jobs too. The caller checks for cancellation first, and does not join
 // the error of one attempt with that of another: one own fault among them
 // would hide the rest.
@@ -631,7 +654,7 @@ func isOwnFault(err error) bool {
 	if errors.Is(err, runtime.ErrUnavailable) {
 		return false
 	}
-	for _, own := range []error{runtime.ErrTurnLimit, runtime.ErrFailed, errBobTimeout, errNoPlan, errBadVerdict, gitx.ErrClone} {
+	for _, own := range []error{runtime.ErrTurnLimit, runtime.ErrFailed, errBobTimeout, errNoPlan, errBadVerdict, errNoDecision, gitx.ErrClone} {
 		if errors.Is(err, own) {
 			return true
 		}
@@ -730,10 +753,10 @@ func (e *Engine) planApproved(j job.Job) (bool, error) {
 	return plan.Hash(data) == j.PlanHash, nil
 }
 
-// clonePath is the job's clone. It is an error if that is not a place in the
-// job's directory, since it gets removed.
-func (e *Engine) clonePath(id int) (string, error) {
-	path := e.path(id, cloneDir)
+// taskPath is the job's task repository. It is an error if that is not a
+// place in the job's directory, since it gets removed.
+func (e *Engine) taskPath(id int) (string, error) {
+	path := e.path(id, taskDir)
 	real, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return path, nil
@@ -745,7 +768,7 @@ func (e *Engine) clonePath(id int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if real != filepath.Join(dir, cloneDir) {
+	if real != filepath.Join(dir, taskDir) {
 		return "", fmt.Errorf("%s is a link to %s; remove the link", path, real)
 	}
 	return path, nil
@@ -753,7 +776,8 @@ func (e *Engine) clonePath(id int) (string, error) {
 
 // killLeftovers ends what a killed factory left running for the job. It looks
 // for PID files directly in the job's directory, so that is where every step
-// keeps its own. Below it, in the clone, such a file could be anyone's.
+// keeps its own, each worker's too. Below it, in a clone, such a file could be
+// anyone's.
 func (e *Engine) killLeftovers(id int) error {
 	entries, err := os.ReadDir(e.Store.Dir(id))
 	if err != nil {

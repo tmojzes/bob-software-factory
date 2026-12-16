@@ -48,8 +48,8 @@ func TestWritePlans(t *testing.T) {
 		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
 			t.Errorf("job %d plan.md: %v, %v", id, fi.Mode(), err)
 		}
-		if got := git(t, f.path(id, "clone"), "rev-parse", "--abbrev-ref", "HEAD"); got != j.Branch {
-			t.Errorf("clone of job %d is on %s, want %s", id, got, j.Branch)
+		if got := git(t, f.path(id, "task"), "rev-parse", "--abbrev-ref", "HEAD"); got != j.Branch {
+			t.Errorf("the task repository of job %d is on %s, want %s", id, got, j.Branch)
 		}
 	}
 
@@ -67,7 +67,7 @@ func TestWritePlans(t *testing.T) {
 		if arg(c, "--max-turns") != "2" {
 			t.Errorf("call %d limits: %+v", i, c)
 		}
-		want, err := filepath.EvalSymlinks(f.path(i+1, "clone"))
+		want, err := filepath.EvalSymlinks(f.path(i+1, "task"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func TestWritePlans(t *testing.T) {
 	contains(t, f.out.String(), "job 1", "job 2", "open questions: 1")
 }
 
-func TestWritePlansClonesFreshBase(t *testing.T) {
+func TestWritePlansStartsTheTaskAtTheFreshBase(t *testing.T) {
 	f := newFixture(t)
 	f.script(answer{Final: planText("T")})
 	f.add("feature")
@@ -97,8 +97,31 @@ func TestWritePlansClonesFreshBase(t *testing.T) {
 	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !exists(f.path(1, "clone/new.txt")) {
-		t.Error("the clone does not have the current base")
+	if !exists(f.path(1, "task/new.txt")) {
+		t.Error("the task repository does not have the current base")
+	}
+}
+
+// The task repository is made once: the workers' clones share its objects.
+func TestPlanningAgainKeepsTheTaskRepository(t *testing.T) {
+	f := newFixture(t)
+	f.script(answer{Final: planText("T")})
+	f.add("feature")
+	if err := f.engine.WritePlans(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	task := f.path(1, "task")
+	sh(t, task, "echo w > w.txt && git add w.txt && git commit --quiet -m w")
+	head := git(t, task, "rev-parse", "HEAD")
+	f.change(1, func(j *job.Job) { j.Stage = job.Queued })
+	if err := f.engine.WritePlans(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, task, "rev-parse", "HEAD"); got != head || f.job(1).Stage != job.PlanReady {
+		t.Errorf("HEAD %s, want %s; job = %+v", got, head, f.job(1))
+	}
+	if c := calls(t); len(c) != 2 || c[1].Dir != task {
+		t.Errorf("calls = %+v", c)
 	}
 }
 
@@ -411,25 +434,24 @@ func TestInterruptedPlanRerun(t *testing.T) {
 	f.change(1, func(j *job.Job) { j.Stage = job.Planning })
 	// What an attempt that was killed may leave behind. A plan step is
 	// read-only, so it runs no bash and cannot leave a process of its own.
-	writeFile(t, f.path(1, "clone/half-made.txt"), "x")
-	writeFile(t, f.path(1, "clone.partial/half-made.txt"), "x")
+	writeFile(t, f.path(1, "task.partial/half-made.txt"), "x")
 	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if j := f.job(1); j.Stage != job.PlanReady {
 		t.Errorf("job = %+v", j)
 	}
-	if exists(f.path(1, "clone/half-made.txt")) || !exists(f.path(1, "clone/.factory.yml")) {
-		t.Error("the leftover clone was not replaced")
+	if exists(f.path(1, "task.partial")) || exists(f.path(1, "task/half-made.txt")) || !exists(f.path(1, "task/.factory.yml")) {
+		t.Error("the half-made task repository was taken, or left")
 	}
 }
 
-func TestPlanCloneIsNeverRemovedThroughLink(t *testing.T) {
+func TestPlanTaskIsNeverUsedThroughLink(t *testing.T) {
 	f := newFixture(t)
 	f.add("feature")
 	outside := t.TempDir()
 	writeFile(t, filepath.Join(outside, "precious"), "x")
-	if err := os.Symlink(outside, f.path(1, "clone")); err != nil {
+	if err := os.Symlink(outside, f.path(1, "task")); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.engine.WritePlans(t.Context()); err == nil {

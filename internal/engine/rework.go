@@ -93,9 +93,9 @@ func (e *Engine) reentry(ctx context.Context, j job.Job, note string) (job.Stage
 	case j.Next != job.Publishing:
 		return j.Next, nil
 	}
-	// What is published is the commit that was checked. If the clone has
-	// another by now, that is the one to publish.
-	dir, err := e.clonePath(j.ID)
+	// What is published is the commit that was checked. If the task
+	// repository has another by now, that is the one to publish.
+	dir, err := e.taskPath(j.ID)
 	if err != nil {
 		return "", err
 	}

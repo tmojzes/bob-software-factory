@@ -135,9 +135,9 @@ func TestCommands(t *testing.T) {
 	t.Run("drop", func(t *testing.T) {
 		f := newFixture(t)
 		f.add("retry downloads", job.PlanReady)
-		writeFile(t, f.path(1, "clone/file"), "")
+		writeFile(t, f.path(1, "task/file"), "")
 		contains(t, f.want(0, "drop", "1").stdout, "job 1: dropped")
-		if j := f.job(1); j.Stage != job.Dropped || exists(f.path(1, "clone")) {
+		if j := f.job(1); j.Stage != job.Dropped || exists(f.path(1, "task")) {
 			t.Errorf("job = %+v", j)
 		}
 		oneLineWith(t, f.want(1, "drop", "9").stderr, "job 9", "`factory status`")
@@ -510,7 +510,7 @@ func TestShow(t *testing.T) {
 		"rounds/2/review-spec.md":           "review by spec",
 		"rounds/10/findings.md":             "findings of round 10",
 		"rounds/2/build.jsonl":              "the log of Bob",
-		"clone/rounds/1/findings.md":        "from the clone",
+		"task/rounds/1/findings.md":         "from the task repository",
 		"verify/spec.md":                    "from the checkout",
 		"rounds/2/checks/planted/secret.md": "planted",
 	} {
@@ -532,7 +532,7 @@ func TestShow(t *testing.T) {
 		}
 		at += i + len(want)
 	}
-	for _, not := range []string{"the log of Bob", "from the clone", "from the checkout", "planted"} {
+	for _, not := range []string{"the log of Bob", "from the task repository", "from the checkout", "planted"} {
 		if strings.Contains(got, not) {
 			t.Errorf("it shows %q", not)
 		}
@@ -738,7 +738,7 @@ func TestMissingKey(t *testing.T) {
 					t.Errorf("job %d is %+v, was %+v", i+1, got, j)
 				}
 			}
-			if exists(filepath.Join(filepath.Dir(f.path(1, "")), "run.lock")) || exists(f.path(1, "clone")) {
+			if exists(filepath.Join(filepath.Dir(f.path(1, "")), "run.lock")) || exists(f.path(1, "task")) {
 				t.Error("the run was locked, or a job begun")
 			}
 			f.want(0, "add", "another")

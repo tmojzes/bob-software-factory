@@ -208,7 +208,7 @@ func (e *Engine) Drop(ctx context.Context, id int) error {
 // is left running then, and it is known that cleanUp removes only what is the
 // job's.
 func (e *Engine) prepareCleanup(id int) error {
-	if _, err := e.clonePath(id); err != nil {
+	if _, err := e.taskPath(id); err != nil {
 		return err
 	}
 	return e.killLeftovers(id)
@@ -236,8 +236,8 @@ func (e *Engine) cleanUp(ctx context.Context, j job.Job) error {
 }
 
 // unneeded is what is there that a job in its last stage no longer needs: its
-// clone, its verify directory, what is made beside that, and stuck.md. All
-// else in the job's directory is kept.
+// task repository, the workers' clones, its verify directory, what is made
+// beside those, and stuck.md. All else in the job's directory is kept.
 func (e *Engine) unneeded(id int) ([]string, error) {
 	entries, err := os.ReadDir(e.Store.Dir(id))
 	if err != nil {
@@ -246,7 +246,8 @@ func (e *Engine) unneeded(id int) ([]string, error) {
 	var names []string
 	for _, entry := range entries {
 		switch name := entry.Name(); {
-		case name == cloneDir, name == verifyDir, name == stuckFile, strings.HasPrefix(name, verifyDir+"."):
+		case name == taskDir, name == taskDir+taskPartial, name == taskDir+taskIndex, name == workersDir,
+			name == verifyDir, name == stuckFile, strings.HasPrefix(name, verifyDir+"."):
 			names = append(names, name)
 		}
 	}

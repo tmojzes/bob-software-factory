@@ -645,7 +645,7 @@ func (f *fixture) building(planMD string) *job.Handle {
 	planMD = withConfigGates(f.t, planMD, cfg.Gates)
 	j := f.planReady(planMD)
 	h := f.acquire(j.ID)
-	f.giveClone(j)
+	f.giveTask(j)
 	h.Job.Stage, h.Job.PlanHash = job.Building, plan.Hash([]byte(planMD))
 	h.Job.GatesBase = f.base()
 	h.Job.RoundsLeft = cfg.Limits.Rounds
@@ -711,23 +711,23 @@ func (f *fixture) base() string {
 	return commit
 }
 
-// giveClone gives the job its clone. Making one takes many git commands, so
-// if the base branch is as it was in the template, it is copied.
-func (f *fixture) giveClone(j job.Job) {
+// giveTask gives the job its task repository, as planning it would. Making
+// one takes many git commands, so if the base branch is as it was in the
+// template, it is copied.
+func (f *fixture) giveTask(j job.Job) {
 	f.t.Helper()
-	dir := f.path(j.ID, "clone")
-	clone := func(dst string) {
-		if _, err := f.engine.Owner.Clone(f.t.Context(), dst, "main", j.Branch); err != nil {
+	dir := f.path(j.ID, "task")
+	kept := filepath.Join(template.dir, fmt.Sprintf("task-%d", j.ID))
+	if f.moved || !exists(kept) {
+		if _, err := f.engine.taskRepo(f.t.Context(), j, f.config()); err != nil {
 			f.t.Fatal(err)
 		}
-	}
-	if f.moved {
-		clone(dir)
+		if !f.moved {
+			if err := os.CopyFS(kept, os.DirFS(dir)); err != nil {
+				f.t.Fatal(err)
+			}
+		}
 		return
-	}
-	kept := filepath.Join(template.dir, fmt.Sprintf("clone-%d", j.ID))
-	if !exists(kept) {
-		clone(kept)
 	}
 	if err := os.CopyFS(dir, os.DirFS(kept)); err != nil {
 		f.t.Fatal(err)
@@ -776,17 +776,18 @@ func (f *fixture) steps(h *job.Handle, want ...job.Stage) job.Job {
 	return f.job(h.Job.ID)
 }
 
+// clone runs git in the task repository of job 1, where the builder works.
 func (f *fixture) clone(args ...string) string {
 	f.t.Helper()
-	return git(f.t, f.path(1, "clone"), args...)
+	return git(f.t, f.path(1, "task"), args...)
 }
 
 func naming(path string) string {
 	return strings.Replace(planText("T"), "## Protected paths\n- none", "## Protected paths\n- "+path+": the job is about it", 1)
 }
 
-// told runs the git commands of the findings of a round in the clone, as the
-// builder is told to. <path> in them is path.
+// told runs the git commands of the findings of a round in the task
+// repository, as the builder is told to. <path> in them is path.
 func (f *fixture) told(round int, path string) {
 	f.t.Helper()
 	var commands []string
@@ -799,7 +800,7 @@ func (f *fixture) told(round int, path string) {
 		f.t.Fatal("the findings name no command")
 	}
 	cmd := exec.Command("sh", "-c", strings.Join(commands, " && "))
-	cmd.Dir = f.path(1, "clone")
+	cmd.Dir = f.path(1, "task")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		f.t.Fatalf("%q: %v\n%s", commands, err, out)
 	}

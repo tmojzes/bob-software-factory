@@ -45,8 +45,8 @@ func (f *fixture) needs(id int) string {
 // repositories are what is in a job's directory for its work only, and
 // records what is there to stay.
 var (
-	repositories = []string{"clone", "verify", "verify.new", "verify.old", "verify.index", "verify.push", "verify.push.left-123"}
-	records      = []string{"plan.md", "plan-events.jsonl", "rounds/1/findings.md", "verified/x", "clone.txt/x"}
+	repositories = []string{"task", "task.partial", "task.index", "workers", "verify", "verify.new", "verify.old", "verify.index", "verify.push", "verify.push.left-123"}
+	records      = []string{"plan.md", "plan-events.jsonl", "rounds/1/findings.md", "verified/x", "task.txt/x"}
 )
 
 // fill gives a job its files.
@@ -312,7 +312,7 @@ func TestSettleSavesBeforeItRemoves(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "job 1") || !strings.Contains(err.Error(), "job.json") {
 		t.Errorf("err = %v", err)
 	}
-	if f.job(1).Stage != job.PROpen || f.job(2).Stage != job.Done || !exists(f.path(1, "clone/dir/x")) {
+	if f.job(1).Stage != job.PROpen || f.job(2).Stage != job.Done || !exists(f.path(1, "task/dir/x")) {
 		t.Errorf("jobs = %+v, %+v", f.job(1), f.job(2))
 	}
 }
@@ -325,7 +325,7 @@ func TestSettleWithAForeignClone(t *testing.T) {
 	p.states[prURL(1)] = "MERGED"
 	outside := t.TempDir()
 	writeFile(t, filepath.Join(outside, "precious"), "x")
-	if err := os.Symlink(outside, f.path(1, "clone")); err != nil {
+	if err := os.Symlink(outside, f.path(1, "task")); err != nil {
 		t.Fatal(err)
 	}
 	f.settle()
@@ -333,7 +333,7 @@ func TestSettleWithAForeignClone(t *testing.T) {
 	if !exists(filepath.Join(outside, "precious")) || f.job(1).Stage != job.PROpen {
 		t.Errorf("job = %+v", f.job(1))
 	}
-	if err := os.Remove(f.path(1, "clone")); err != nil {
+	if err := os.Remove(f.path(1, "task")); err != nil {
 		t.Fatal(err)
 	}
 	f.settle()

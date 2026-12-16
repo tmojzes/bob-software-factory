@@ -679,3 +679,14 @@ func TestManagerExamplesAreValidDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerAgain(t *testing.T) {
+	first := ManagerConflict(ConflictInput{Piece: decide.Piece{Instruction: "do it"}, Paths: []string{"a"}})
+	got := ManagerAgain(first, "redo: missing ```")
+	if !strings.HasPrefix(got, first) || !strings.Contains(got, "could not be used") {
+		t.Errorf("prompt:\n%s", got)
+	}
+	if !strings.Contains(got, "````\nredo: missing ```\n````") {
+		t.Errorf("the problem is not fenced:\n%s", got)
+	}
+}

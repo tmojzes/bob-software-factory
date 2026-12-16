@@ -137,3 +137,9 @@ func ManagerIntegrity(in IntegrityInput) string {
 		Omitted                  int
 	}{in, kept, integrityShape, strings.Join(in.Changed, "\n"), len(in.Diff) - len(kept)})
 }
+
+// ManagerAgain is a manager's prompt, asked once more after a reply that could
+// not be used. problem says what was wrong with it.
+func ManagerAgain(asked, problem string) string {
+	return asked + "\n\nYou decided before, but your reply could not be used. Decide again and get the shape right this time. What was wrong:\n" + fence(problem) + "\n"
+}

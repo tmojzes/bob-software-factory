@@ -70,11 +70,11 @@ func (p *pulls) Feedback(_ context.Context, _, url string) (string, error) {
 func (f *fixture) stuckJob(next job.Stage) job.Job {
 	f.t.Helper()
 	j := f.planReady(planText("T"))
-	f.giveClone(j)
+	f.giveTask(j)
 	f.change(j.ID, func(j *job.Job) {
 		j.Stage, j.Next, j.StuckReason, j.PlanHash = job.Stuck, next, "why", hashOf(planText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
-		j.BuiltHead = git(f.t, f.path(j.ID, "clone"), "rev-parse", "HEAD")
+		j.BuiltHead = git(f.t, f.path(j.ID, "task"), "rev-parse", "HEAD")
 		j.Cost, j.BaseReturns = tokens(19), 2
 	})
 	writeFile(f.t, f.path(j.ID, "stuck.md"), "stuck")
@@ -438,7 +438,7 @@ func TestReworkWithAnotherCommit(t *testing.T) {
 	t.Run("same", func(t *testing.T) {
 		f := setup(t)
 		// Only where the job's branch is counts.
-		writeFile(t, f.path(1, "clone/untracked.txt"), "x")
+		writeFile(t, f.path(1, "task/untracked.txt"), "x")
 		f.clone("checkout", "--quiet", "-b", "other")
 		f.clone("commit", "--quiet", "--allow-empty", "-m", "other")
 		f.clone("update-ref", "refs/heads/x/refs/heads/"+f.job(1).Branch, "other")
@@ -448,7 +448,7 @@ func TestReworkWithAnotherCommit(t *testing.T) {
 	})
 	t.Run("another", func(t *testing.T) {
 		f := setup(t)
-		sh(t, f.path(1, "clone"), "echo more > more.txt && git add more.txt && git commit --quiet -m more")
+		sh(t, f.path(1, "task"), "echo more > more.txt && git add more.txt && git commit --quiet -m more")
 		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != job.Checking {
 			t.Errorf("job = %+v", j)
 		}
@@ -480,10 +480,10 @@ func TestReworkWithAnotherCommit(t *testing.T) {
 		}
 	})
 	for name, damage := range map[string]func(f *fixture) error{
-		"unreadable clone": func(f *fixture) error { return os.Rename(f.path(1, "clone/.git"), f.path(1, "clone/git")) },
-		"no clone":         func(f *fixture) error { return os.RemoveAll(f.path(1, "clone")) },
+		"unreadable clone": func(f *fixture) error { return os.Rename(f.path(1, "task/.git"), f.path(1, "task/git")) },
+		"no clone":         func(f *fixture) error { return os.RemoveAll(f.path(1, "task")) },
 		"link": func(f *fixture) error {
-			return errors.Join(os.Rename(f.path(1, "clone"), f.path(1, "other")), os.Symlink("other", f.path(1, "clone")))
+			return errors.Join(os.Rename(f.path(1, "task"), f.path(1, "other")), os.Symlink("other", f.path(1, "task")))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -511,7 +511,7 @@ func TestReworkNoteGoesToTheBuilder(t *testing.T) {
 		id := f.stuckJob(next).ID
 		f.change(id, func(j *job.Job) { j.Notes = []string{"earlier"} })
 		// What is in the clone does not matter then.
-		if err := os.RemoveAll(f.path(id, "clone")); err != nil {
+		if err := os.RemoveAll(f.path(id, "task")); err != nil {
 			t.Fatal(err)
 		}
 		j := f.mustRework(id, " do this\n")

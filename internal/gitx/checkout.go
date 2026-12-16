@@ -62,8 +62,12 @@ func (o Owner) NewCheckout(ctx context.Context, dst string) (*Checkout, error) {
 		return nil, err
 	}
 	v := &Checkout{Dir: dst}
-	// Without the owner's template, which may have hooks and attributes.
-	if _, err := v.repo().output(ctx, "init", "--quiet", "--template="); err != nil {
+	// Without the owner's template, which may have hooks and attributes. Refs
+	// are files, as in a clone, whose Branch reads HEAD: a job's builder
+	// works in its task repository until the working stage replaces it.
+	r := v.repo()
+	r.env = []string{"GIT_DEFAULT_REF_FORMAT=files"}
+	if _, err := r.output(ctx, "init", "--quiet", "--template="); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Join(dst, ".git", "hooks"), 0o700); err != nil {
@@ -325,6 +329,21 @@ type Conflict struct {
 // for the merge commit. A conflict is not an error, but the checkout is of no
 // more use.
 func (v *Checkout) Merge(ctx context.Context, commit, message string) (*Conflict, error) {
+	return v.merge(ctx, v.repo(), commit, message)
+}
+
+// MergeWork is Merge for a commit that a worker made. If git fails for what
+// the commit has in it, such as paths that this file system cannot hold, it is
+// the worker's doing, so the error is ErrClone. Renew or Undo makes the
+// checkout of use again.
+func (v *Checkout) MergeWork(ctx context.Context, commit, message string) (*Conflict, error) {
+	r := v.repo()
+	r.fault = ErrClone
+	return v.merge(ctx, r, commit, message)
+}
+
+// merge is Merge, with r running the merge itself.
+func (v *Checkout) merge(ctx context.Context, r repo, commit, message string) (*Conflict, error) {
 	contained, err := v.Contains(ctx, commit)
 	if err != nil || contained {
 		return nil, err
@@ -332,12 +351,12 @@ func (v *Checkout) Merge(ctx context.Context, commit, message string) (*Conflict
 	// The flags undo the owner's configuration that would refuse the merge,
 	// make it something else, or hide a conflict behind a recorded
 	// resolution.
-	res, err := v.repo().run(ctx, "merge", "--no-edit", "--ff", "--no-autostash",
+	res, err := r.run(ctx, "merge", "--no-edit", "--ff", "--no-autostash",
 		"--no-rerere-autoupdate", "-m", message, commit)
 	if err != nil || res.ExitCode == 0 {
 		return nil, err
 	}
-	failure := v.repo().failure(res, "merge")
+	failure := r.failure(res, "merge")
 	out, err := v.repo().output(ctx, "ls-files", "--unmerged", "-z")
 	if err != nil {
 		return nil, errors.Join(failure, err)
@@ -361,8 +380,25 @@ func (v *Checkout) Merge(ctx context.Context, commit, message string) (*Conflict
 }
 
 // Renew replaces all files by those of HEAD. A merge leaves the files it does
-// not change as they were, also if HEAD has new attributes for them.
+// not change as they were, also if HEAD has new attributes for them. It also
+// ends a merge that is not finished.
 func (v *Checkout) Renew(ctx context.Context) error {
+	return v.renew(ctx, "HEAD")
+}
+
+// Undo moves the current branch back to commit, which the checkout must have,
+// and replaces all files by those of commit, as Renew does. It is for a merge
+// that must not count.
+func (v *Checkout) Undo(ctx context.Context, commit string) error {
+	if err := checkCommit(commit); err != nil {
+		return err
+	}
+	return v.renew(ctx, commit)
+}
+
+// renew replaces all files by those of commit, and moves the current branch
+// there.
+func (v *Checkout) renew(ctx context.Context, commit string) error {
 	entries, err := os.ReadDir(v.Dir)
 	if err != nil {
 		return err
@@ -378,7 +414,7 @@ func (v *Checkout) Renew(ctx context.Context) error {
 	if err := os.Remove(filepath.Join(v.Dir, ".git", "index")); err != nil {
 		return err
 	}
-	_, err = v.repo().output(ctx, "reset", "--quiet", "--hard")
+	_, err = v.repo().output(ctx, "reset", "--quiet", "--hard", commit, "--")
 	return err
 }
 
@@ -429,6 +465,20 @@ func (v *Checkout) ChangedPaths(ctx context.Context, base string) ([]string, err
 		return nil, err
 	}
 	out, err := v.repo().output(ctx, args...)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
+}
+
+// ChangedSince lists the files that HEAD changed since its history and that
+// of commit went apart: what commit would be merged with.
+func (v *Checkout) ChangedSince(ctx context.Context, commit string) ([]string, error) {
+	if err := checkCommit(commit); err != nil {
+		return nil, err
+	}
+	out, err := v.repo().output(ctx, "diff", "--text", "--no-renames", "--no-relative", "--ignore-submodules=none",
+		"--name-only", "-z", commit+"...HEAD", "--")
 	if err != nil || out == "" {
 		return nil, err
 	}

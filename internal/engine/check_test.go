@@ -84,7 +84,7 @@ func TestRoundFailures(t *testing.T) {
 				}
 				// The builder can do what the finding tells it to.
 				cmd := exec.Command("sh", "-c", strings.Split(readFile(t, f.path(1, "rounds/1/findings.md")), "    ")[1])
-				cmd.Dir = f.path(1, "clone")
+				cmd.Dir = f.path(1, "task")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%v\n%s", err, out)
 				}
@@ -269,7 +269,7 @@ func TestProtectedPath(t *testing.T) {
 			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "    "+c.path, "git checkout refs/factory/base -- <path>")
 			if c.path == "Taskfile.yml" {
 				f.told(1, c.path)
-				if got := readFile(t, f.path(1, "clone/Taskfile.yml")); got != "strong" {
+				if got := readFile(t, f.path(1, "task/Taskfile.yml")); got != "strong" {
 					t.Errorf("after the commands, the file is %q", got)
 				}
 			}
@@ -439,7 +439,7 @@ func TestInterruptedChecksAreRepeated(t *testing.T) {
 	if !exists(f.path(1, "verify/junk")) {
 		t.Fatal("nothing is left of the interrupted step, so this test proves nothing")
 	}
-	writeFile(t, f.path(1, "clone/.git/index.lock"), "")
+	writeFile(t, f.path(1, "task/.git/index.lock"), "")
 	ended := f.orphan(1, "checks.pid")
 	j := f.steps(h, job.Reviewing)
 	if !ended() {
@@ -514,7 +514,7 @@ func TestPushedCommitsAreKept(t *testing.T) {
 		f.steps(h, job.Building)
 		contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), "What was pushed before, at "+pushed, "git merge refs/factory/pushed", "    theirs.txt")
 		cmd := exec.Command("sh", "-c", strings.Split(readFile(t, f.path(1, "rounds/2/findings.md")), "    ")[1])
-		cmd.Dir = f.path(1, "clone")
+		cmd.Dir = f.path(1, "task")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
@@ -624,9 +624,9 @@ func TestCheckStepWritesNothingInTheClone(t *testing.T) {
 			f.steps(h, job.Checking)
 			f.upstream("theirs.txt", "theirs")
 			git(t, f.owner, "config", "user.name", "New Name")
-			before := contentOf(t, f.path(1, "clone"))
+			before := contentOf(t, f.path(1, "task"))
 			f.steps(h, c.want)
-			if after := contentOf(t, f.path(1, "clone")); !maps.Equal(before, after) {
+			if after := contentOf(t, f.path(1, "task")); !maps.Equal(before, after) {
 				t.Errorf("before:\n%q\nafter:\n%q", before, after)
 			}
 		})
