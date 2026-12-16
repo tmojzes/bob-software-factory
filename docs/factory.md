@@ -208,7 +208,10 @@ uncommitted or ignored. It can read files but not edit them or run commands.
 Each gate is written under a comment that says where it came from, and the files
 that the gates depend on are written as `protected`, each with a comment that
 says why. `init` runs none of the gates: they are a proposal, so try each one
-before you rely on it. It never overwrites a `.factory.yml` and commits nothing.
+before you rely on it. The copy is in a temporary folder that `init` removes. If
+it cannot, it still writes the file, and warns you with the folder to delete,
+which may hold files of your repo. It never overwrites a `.factory.yml` and
+commits nothing.
 
     # For the factory. It counts once it is on the base branch at origin.
     base: main
