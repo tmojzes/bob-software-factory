@@ -80,9 +80,12 @@ A usual day:
    commit, so it takes as long as your gates take. The planner then writes the
    plan. Run `factory show 1`: it prints the path of the plan file, a gate
    table and the plan. Edit the file as you like: `approve` takes it as it is on
-   disk. For each gate that is red on the base, choose `must pass` or
-   `not this task: <reason>`. A plan with a red gate that has no choice, or with
-   an open question that has no answer, cannot be approved.
+   disk. For each gate that is red on the base, the planner proposes `must pass`
+   or `not this task: <reason>`. Check each one, above all each `not this task`
+   and its reason, and change it if you disagree: the choice is yours when you
+   approve. A red gate has no choice only if the base moved after planning, and
+   then you write one. A plan with a red gate that has no choice, or with an
+   open question that has no answer, cannot be approved.
 3. `factory approve 1`, then `factory run`, and do something else.
 4. `factory status`. A job whose gates that must pass, and every reviewer, passed
    waits at `ready`. Look at what it changed — the ready gate of `factory tui` shows the
@@ -144,8 +147,11 @@ A gate that is green on the base must pass: a plan cannot say otherwise. A red
 gate takes `must pass`, when the job is to turn it green, or `not this task`
 with a one-line reason. Such a gate need not turn green, but the job may not make
 it worse in the files it changes. Fixing old failures on the way is allowed, not
-required. The fourth line is how a red gate starts, with no choice yet. You
-replace the placeholder, and `approve` refuses the plan while one is left. The
+required. The planner proposes the choice for each red gate, and you review it
+before you approve. The fourth line is a red gate with no choice yet: a plan gets
+one when the base moves after planning, or the gates change, see
+[When the base moves](#when-the-base-moves). You replace the placeholder, and
+`approve` refuses the plan while one is left. The
 lines are in the order of `gates` in the config, each gate once. A command is
 written as a code span, so a backtick, a colon or a comma in it is fine.
 
@@ -162,8 +168,9 @@ The **Steps** are the order of work that the planner intends. The builder reads
 them as part of the plan. Nothing checks that it follows them.
 
 `factory show <id>` prints a gate table before the plan: for each gate, its state
-on the base commit, your choice, and how it did in the newest round that ran the
-gates.
+on the base commit, the choice for it, and how it did in the newest round that
+ran the gates. Before approval, the choices are the planner's proposal, and a
+line under the table says so.
 
     gate         | at base (3f9a1c20b7de) | choice                                  | last run
     `task build` | green                  | must pass                               | passed
@@ -196,7 +203,9 @@ check step sends the job to `plan-ready`.
 
 The gates run on a base commit once, however many jobs are planned on it. The runs
 are kept in `base-gates/`, see [Where files are](#where-files-are). A gate that
-times out or cannot start counts as red.
+times out or cannot start counts as red. If the gates run again on the same
+commit, as after `base-gates/` is deleted, and a gate's state is not the plan's,
+`plan.md` is brought up to the new run in the same way.
 
 ## Stages
 
@@ -204,7 +213,7 @@ times out or cannot start counts as red.
 |---|---|---|
 | `queued` | waits for its plan | |
 | `planning` | the gates run on the base, and the plan is written | |
-| `plan-ready` | the plan is written, or the base moved and a gate needs a choice | choose for red gates, approve plan |
+| `plan-ready` | the plan is written, or the base moved and a gate needs a choice | check the choices for red gates, approve plan |
 | `approved`, `rework` | waits for `run` | |
 | `building` | the builder works on it | |
 | `checking` | the gates run | |
@@ -235,7 +244,10 @@ sets aside with `not this task` runs, and its output is kept, but it fails no
 round. The reviewers get a section, "Gates this job may leave red", with what each
 such gate printed on the base and prints now, and the files the job changed. The
 built-in `spec` reviewer asks for changes when a failure of such a gate is new
-and in a changed file. Old failures, and fixes of them, do not count. A job that
+and in a changed file. Old failures, and fixes of them, do not count. That rule
+is in the text of the built-in `spec` reviewer only: if your repo replaces
+`.factory/reviewers/spec.md`, or leaves `spec` out of `reviewers`, put the rule
+in your own reviewer's text, or nothing checks it. A job that
 changes a gate file, or another protected path, that the plan does not name as one
 to change gets stuck. Findings go back to the builder for another round. Nothing
 is published unless every gate that must pass and every reviewer passed the very
@@ -300,7 +312,8 @@ commits nothing.
 
     # For the factory. It counts once it is on the base branch at origin.
     base: main
-    # These must pass before anyone sees a job. Each runs in a fresh checkout.
+    # A job must make each of these pass, unless its plan sets aside a gate that is
+    # red on the base. Each runs in a fresh checkout.
     # A model proposed them from reading the repo. None was run.
     gates:
       # from Taskfile.yml, task "build"
@@ -368,7 +381,9 @@ it can weaken its own gates.
 
 To add a reviewer, write its instructions in `.factory/reviewers/<name>.md`, and
 list the name. A name is lower-case letters, digits and dashes, and starts with a
-letter. A file named like one of the three built-in reviewers replaces it. These
+letter. A file named like one of the three built-in reviewers replaces it. A
+file that replaces `spec` should keep its rule for gates that the plan sets
+aside: a new failure of one, in a file the job changed, needs changes. These
 files, too, count once they are on `origin`'s base branch. Reviewers get tools
 that only read: they can read the repo, but not edit it or run commands.
 
@@ -452,8 +467,9 @@ A repo that has its own `.bob/skills/factory/` shadows the global skill there:
 Bob loads that one instead, whatever it says. It is in the repo, so you see
 what it changes in a diff.
 
-The skill starts the long commands — `run`, `plan`, `init` — in the command
-tool's background mode. The session watches them on their events and when you
+The skill starts the long commands — `run`, `plan`, `approve`, `init` — in the
+command tool's background mode. `approve` is among them since it may run the
+gates on the base. The session watches them on their events and when you
 ask, not on a poll loop.
 
 ## Stuck and rework
@@ -536,9 +552,11 @@ for each base commit and gate list, with each gate's output and result. Jobs
 share them, so the gates run once for a base commit. Nothing removes them, so
 the directory only grows. A gate that is red because of the environment, such as
 a timeout under load or no network, stays red for that base commit, and plans on
-it get that state. Deleting `base-gates/` is safe: the factory runs the gates
-again when a job needs them, and a run of an old commit starts afresh. Do it
-when no `plan`, `approve` or `run` is working on the repo.
+it get that state. Deleting `base-gates/` is safe: the gates run again the next
+time they are needed, and a run of an old commit starts afresh. A plan whose
+states are not those of the new run is brought up to it, so a gate that was red
+only because of the environment, and is green now, must pass. Do it when no
+`plan`, `approve` or `run` is working on the repo.
 
 `clone/`, `verify/` and `stuck.md` are removed once the PR is merged or closed, or
 the job is dropped, and so is what your repo keeps of the job's branch under

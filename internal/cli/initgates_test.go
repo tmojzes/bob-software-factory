@@ -88,6 +88,16 @@ func TestInitSourceStaysAComment(t *testing.T) {
 	}
 }
 
+// The starter says what the gates hold a job to: a plan may set aside one that
+// is red on the base.
+func TestStarterSaysWhatTheGatesHold(t *testing.T) {
+	text, err := starter(proposal{Gates: []proposed{{Command: "x"}}}, "main", "m", "bob", repoHeader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, text, "# A job must make each of these pass, unless its plan sets aside a gate that is\n# red on the base. Each runs in a fresh checkout.\n")
+}
+
 func TestStarterWithoutGates(t *testing.T) {
 	text, err := starter(proposal{}, "main", "m", "bob", repoHeader)
 	if err != nil {

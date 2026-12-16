@@ -114,7 +114,7 @@ func starter(p proposal, base, model, profile, header string) (string, error) {
 	var b bytes.Buffer
 	b.WriteString(header)
 	fmt.Fprintf(&b, "base: %s\n", yamlScalar(base))
-	b.WriteString("# These must pass before anyone sees a job. Each runs in a fresh checkout.\n")
+	b.WriteString("# A job must make each of these pass, unless its plan sets aside a gate that is\n# red on the base. Each runs in a fresh checkout.\n")
 	if len(p.Gates) == 0 {
 		b.WriteString(noGates + "gates: []\n")
 	} else {

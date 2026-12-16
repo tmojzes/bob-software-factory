@@ -39,12 +39,15 @@ so it is not for the command tool.
   built, the gate table that `factory show` prints, the choice for each red
   gate, and the open questions — and run approve only when the user said so in
   this conversation. The same for `publish`, rework notes and `drop`.
-- A gate that is red on the base needs the user's choice in the plan: `must
-  pass`, or `not this task: <reason>`. Show each red gate and ask which. Write a
-  choice into the plan only when the user gave it, and `approve` refuses a plan
-  that has a red gate without one. If the base moved, `approve` or a run can
-  hand a job back at `plan-ready` with a gate that needs a choice: show that
-  gate and what changed the same way.
+- The planner proposes a choice for each gate that is red on the base: `must
+  pass`, or `not this task: <reason>`. The choice is the user's. Before asking
+  for approval, show every red gate with its proposed choice, above all each
+  `not this task` with its reason, and ask whether to keep or change it. Change
+  a choice in the plan only when the user said so.
+- If the base moved after planning, `approve` or a run can hand a job back at
+  `plan-ready` with a red gate that has no choice. Show that gate and what
+  changed, and ask the user which choice to write. `approve` refuses a plan
+  that has a red gate without one.
 - A job at `ready` has passed the gates that must pass and every reviewer, and
   waits for the user to open its PR. Show the diff summary — the changed files (`git -C
   <job dir>/verify diff --stat <CheckedBase>`; `factory show` prints `<job
@@ -52,21 +55,22 @@ so it is not for the command tool.
   that `factory show` prints — then offer `factory publish <id>`, and run it
   only when the user said so in this conversation.
 - `plan` first runs every gate on the base branch, which takes as long as the
-  gates take. `approve` runs them too when the base has moved since the plan was
-  written, and then is not quick.
-- Start `run`, `plan` and `init` detached, never as one blocking call: a
-  foreground command is killed after its timeout, and that kills the
+  gates take. `approve` may run them too, if the base has moved since the plan
+  was written, and nothing tells beforehand whether it will.
+- Start `run`, `plan`, `approve` and `init` detached, never as one blocking
+  call: a foreground command is killed after its timeout, and that kills the
   command's process group mid-step. Use the command tool's background mode,
   which detaches and captures output to files, or `nohup` with stdout and
   stderr redirected to a file. `add`, `show`, `publish`, `rework`, `status` and
-  `drop` are quick and run in the foreground, and so is `approve` unless the base
-  has moved.
+  `drop` are quick and run in the foreground.
 - If a `run` answers "another factory run is active", that is fine: say so.
 - When the tool reports that a background command finished, run
   `factory status` once and say what changed — plan-ready (show the plan and
   the gate table), ready (show the diff summary, and offer `factory publish <id>`), stuck
   (what `show` prints), pr-open (the link `show` prints), done. Also run
   `status` and report whenever the user asks.
+- A background `approve` that fails prints why, such as a red gate without a
+  choice: show that to the user.
 - When `run` has ended but `status` still shows `approved` or `rework`,
   start another run the same way.
 - `building` for a long stretch is normal: a step can run to its 45-minute

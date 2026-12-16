@@ -378,7 +378,8 @@ func TestParseOldConfigListsEveryChange(t *testing.T) {
 const oldGoInit = `# For the factory. It counts once it is on the base branch at origin.
 language: go
 base: main
-# These must pass before anyone sees a job. Each runs in a fresh checkout.
+# A job must make each of these pass, unless its plan sets aside a gate that is
+# red on the base. Each runs in a fresh checkout.
 checks:
   - task build
   - task test
