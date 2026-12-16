@@ -233,6 +233,15 @@ func (o Owner) Fetch(ctx context.Context, base string) error {
 	return repo.fetch(ctx, "origin", "refs/heads/"+base, remoteRef(base))
 }
 
+// BaseCommit is the commit at origin/<base> as it was last fetched.
+func (o Owner) BaseCommit(ctx context.Context, base string) (string, error) {
+	if err := checkBranch(ctx, base); err != nil {
+		return "", err
+	}
+	out, err := o.repo().output(ctx, "rev-parse", "--verify", remoteRef(base)+"^{commit}")
+	return strings.TrimSpace(out), err
+}
+
 // FetchBranch fetches what origin has on a job's branch, which someone else
 // may have pushed there, and returns the commit that is. The owner's repo keeps
 // it until Forget.

@@ -58,14 +58,16 @@ func render(name string, data any) string {
 	return b.String()
 }
 
-// Plan asks Bob to fill in tmpl for feature. rejectReason and parseError
-// are empty on a first attempt; they carry the owner's reason for rejecting
-// the last plan, or why the last reply did not parse. protected is the
-// config's own list. The prompt adds the paths that are always protected, and
-// names no path twice, so that Bob can name the paths a job must change.
-func Plan(feature, tmpl, rejectReason, parseError string, protected []string) string {
-	return render("plan.tmpl", struct{ Feature, Template, Reject, ParseError, Protected string }{
-		feature, tmpl, rejectReason, parseError, protectedLines(protected),
+// Plan asks Bob to fill in tmpl for feature. gates is the Gates section as
+// it is on the base, and redReport what the red gates printed there, or "" if
+// none is red. rejectReason and parseError are empty on a first attempt; they
+// carry the owner's reason for rejecting the last plan, or why the last reply
+// did not do. protected is the config's own list. The prompt adds the paths
+// that are always protected, and names no path twice, so that Bob can name
+// the paths a job must change.
+func Plan(feature, tmpl, gates, redReport, rejectReason, parseError string, protected []string) string {
+	return render("plan.tmpl", struct{ Feature, Template, Gates, RedReport, Reject, ParseError, Protected string }{
+		feature, tmpl, gates, redReport, rejectReason, parseError, protectedLines(protected),
 	})
 }
 

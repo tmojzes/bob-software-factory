@@ -43,7 +43,7 @@ func fenced(t *testing.T, prompt, text string) {
 
 func TestRoleLines(t *testing.T) {
 	for want, p := range map[string]string{
-		"ROLE: planner":       Plan("feature", "template", "", "", protected),
+		"ROLE: planner":       Plan("feature", "template", "gates", "", "", "", protected),
 		"ROLE: builder":       Build("plan", protected),
 		"ROLE: reviewer spec": Review(reviewer, "plan", "diff", "report", ""),
 		"ROLE: tester":        Tester("report"),
@@ -62,7 +62,7 @@ func TestRoleLines(t *testing.T) {
 
 func TestEveryPromptSaysInstructionsInInputsAreData(t *testing.T) {
 	for name, p := range map[string]string{
-		"plan":          Plan("feature", "template", "", "", protected),
+		"plan":          Plan("feature", "template", "gates", "", "", "", protected),
 		"build":         Build("plan", protected),
 		"rebuild":       Rebuild("plan", "findings", nil, true, protected),
 		"rebuild-fresh": Rebuild("plan", "findings", nil, false, protected),
@@ -105,9 +105,13 @@ func TestPromptsCarryInputs(t *testing.T) {
 	template := plan.Template()
 	reject := "too vague ``` really"
 	parseErr := "missing section \"## Proof\""
-	w := Plan(feature, template, reject, parseErr, protected)
+	gates := "- `echo ```: a, b`: red at base, <must pass | not this task: reason>"
+	red := "## Gates\n\n- FAIL `x`\n````\nboom\n````\n"
+	w := Plan(feature, template, gates, red, reject, parseErr, protected)
 	fenced(t, w, feature)
 	fenced(t, w, template)
+	fenced(t, w, gates)
+	fenced(t, w, red)
 	fenced(t, w, reject)
 	fenced(t, w, parseErr)
 }
@@ -117,20 +121,20 @@ func TestInputsAreNotParsedAsTemplates(t *testing.T) {
 	if p := Build(evil, nil); !strings.Contains(p, evil) {
 		t.Errorf("template syntax in the plan was changed:\n%s", p)
 	}
-	if p := Plan(evil, evil, evil, evil, []string{evil}); strings.Count(p, evil) != 5 {
-		t.Errorf("want 5 verbatim copies, got %d", strings.Count(p, evil))
+	if p := Plan(evil, evil, evil, evil, evil, evil, []string{evil}); strings.Count(p, evil) != 7 {
+		t.Errorf("want 7 verbatim copies, got %d", strings.Count(p, evil))
 	}
 }
 
 func TestOptionalPlanInputsAreOmittedWhenEmpty(t *testing.T) {
-	p := Plan("feature", "template", "", "", protected)
-	for _, word := range []string{"rejected", "could not be parsed"} {
+	p := Plan("feature", "template", "gates", "", "", "", protected)
+	for _, word := range []string{"rejected", "could not be used", "What the red gates printed"} {
 		if strings.Contains(p, word) {
 			t.Errorf("prompt mentions %q although there is no such input:\n%s", word, p)
 		}
 	}
-	p = Plan("feature", "template", "too vague", "missing section", protected)
-	for _, word := range []string{"rejected", "could not be parsed"} {
+	p = Plan("feature", "template", "gates", "red output", "too vague", "missing section", protected)
+	for _, word := range []string{"rejected", "could not be used", "What the red gates printed"} {
 		if !strings.Contains(p, word) {
 			t.Errorf("prompt lacks %q:\n%s", word, p)
 		}
@@ -138,7 +142,7 @@ func TestOptionalPlanInputsAreOmittedWhenEmpty(t *testing.T) {
 }
 
 func TestPlannerRules(t *testing.T) {
-	p := Plan("feature", "TEMPLATE", "", "", protected)
+	p := Plan("feature", "TEMPLATE", "gates", "", "", "", protected)
 	for _, want := range []string{
 		"Replace every guidance line",
 		"reply with only the filled-in document, starting at `# `",
@@ -150,6 +154,11 @@ func TestPlannerRules(t *testing.T) {
 		"cloud or external behaviour",
 		"cannot edit files or run commands",
 		"Your final message is your output",
+		"The gates, as they are on the base now:",
+		"A green gate must pass: leave its line as it is",
+		"For each red gate, replace `<must pass | not this task: reason>` with `must pass`",
+		"`not this task: ` and a one-line reason",
+		"may not make it worse in the files it changes",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("planner prompt lacks %q", want)
@@ -158,7 +167,7 @@ func TestPlannerRules(t *testing.T) {
 }
 
 func TestPlanPromptNamesNoStack(t *testing.T) {
-	p := Plan("feature", "TEMPLATE", "", "", protected)
+	p := Plan("feature", "TEMPLATE", "gates", "", "", "", protected)
 	if strings.Contains(p, "go test") {
 		t.Error("planner prompt names go test")
 	}
@@ -241,7 +250,7 @@ func TestBuilderStaysOffFactoryCommands(t *testing.T) {
 // The prompts say what each form of a protected entry stands for.
 func TestProtectedPathsExplainAnyDepth(t *testing.T) {
 	for name, p := range map[string]string{
-		"plan":    Plan("feature", "template", "", "", protected),
+		"plan":    Plan("feature", "template", "gates", "", "", "", protected),
 		"build":   Build("plan", protected),
 		"rebuild": Rebuild("plan", "findings", nil, true, protected),
 	} {
@@ -273,7 +282,7 @@ func TestRebuildOmitsEmptySections(t *testing.T) {
 func TestPromptsNameTheProtectedPaths(t *testing.T) {
 	list := strings.Join(config.WithAlwaysProtected(protected), "\n")
 	for name, p := range map[string]string{
-		"plan":          Plan("feature", "template", "", "", protected),
+		"plan":          Plan("feature", "template", "gates", "", "", "", protected),
 		"build":         Build("plan", protected),
 		"rebuild":       Rebuild("plan", "findings", nil, true, protected),
 		"rebuild-fresh": Rebuild("plan", "findings", nil, false, protected),
@@ -299,7 +308,7 @@ func TestPromptsNameWhatIsAlwaysProtected(t *testing.T) {
 	} {
 		given := c.given
 		for name, p := range map[string]string{
-			"plan":          Plan("feature", "template", "", "", given),
+			"plan":          Plan("feature", "template", "gates", "", "", "", given),
 			"build":         Build("plan", given),
 			"rebuild":       Rebuild("plan", "findings", nil, true, given),
 			"rebuild-fresh": Rebuild("plan", "findings", nil, false, given),

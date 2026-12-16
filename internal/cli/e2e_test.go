@@ -143,6 +143,7 @@ gateway: { profile: litellm }
 models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 auto-publish: true
 `})
+		p.gates = "- `test -z \"${BOB_API_KEY+x}\" && test -z \"${BOB_SESSION+x}\"`: green at base, must pass\n- `test -f work.txt`: red at base, must pass"
 		hook := filepath.Join(p.owner, ".git", "hooks", "pre-push")
 		writeFile(t, hook, "#!/bin/sh\necho hook >> '"+filepath.Join(p.state, "hook")+"'\ntest -z \"${BOB_API_KEY+x}\"\ntest -z \"${BOB_SESSION+x}\"\n")
 		if err := os.Chmod(hook, 0o700); err != nil {
@@ -157,7 +158,7 @@ auto-publish: true
 		contains(t, p.must(0, "status").stdout, "1   retry downloads  queued  -      0\n")
 		p.must(0, "plan")
 		contains(t, p.must(0, "status").stdout, "plan-ready  -      250   approve plan\n")
-		if r := p.must(0, "show", "1"); !strings.Contains(r.stdout, planText("retry downloads")) {
+		if r := p.must(0, "show", "1"); !strings.Contains(r.stdout, p.plan("retry downloads")) {
 			t.Errorf("%v", r)
 		}
 		p.must(0, "approve", "1")
@@ -193,6 +194,7 @@ auto-publish: true
 			".factory.yml": "base: main\ngates: ['test ! -f broken']\nprotected: [Taskfile.yml]\nlimits: {rounds: 1}\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\n",
 			"Taskfile.yml": "version: '3'\ntasks:\n  test: go test ./...\n",
 		})
+		p.gates = "- `test ! -f broken`: green at base, must pass"
 		p.forge("OPEN")
 		p.bobs(
 			answer{Sh: "touch broken && git add broken && git commit --quiet -m broken"},
@@ -304,6 +306,7 @@ func TestEndToEndLocalConfig(t *testing.T) {
 	dir := p.localDir()
 	writeFile(t, filepath.Join(dir, "factory.yml"), "base: main\ngates: [test -f work.txt]\nreviewers: [spec, style]\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\n")
 	writeFile(t, filepath.Join(dir, "reviewers", "style.md"), "Look at the style.\n")
+	p.gates = "- `test -f work.txt`: red at base, must pass"
 	p.bobs()
 	p.forge("OPEN")
 

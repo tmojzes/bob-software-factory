@@ -14,8 +14,16 @@ The owner rejected the previous plan for this reason. Write a new plan that answ
 {{- end}}
 {{- if .ParseError}}
 
-Your previous reply could not be parsed. Fix this and reply again:
+Your previous reply could not be used as the plan. Fix this and reply again:
 {{fence .ParseError}}
+{{- end}}
+
+The gates, as they are on the base now:
+{{fence .Gates}}
+{{- if .RedReport}}
+
+What the red gates printed:
+{{fence .RedReport}}
 {{- end}}
 
 The plan template:
@@ -26,6 +34,7 @@ The plan template:
 How to fill it in:
 - Read the repository first, so that you ask the owner only what the code cannot tell you.
 - Replace every guidance line, which is every line in the template wrapped in angle brackets, the title after `# `, and every placeholder such as `<criterion>` and `<proof>`, with real content. No guidance line or placeholder may remain. Goal and Out of scope take prose. Every other section holds only list items, so delete its guidance line instead of rewriting it as prose. Keep the headings, their names and their order exactly. Where nothing applies, leave `- none`; where you list items, delete the `- none` line.
+- The Gates section is filled in for you with every gate and its state on the base now. Keep each line's command and state, and keep the lines in their order. A green gate must pass: leave its line as it is. For each red gate, replace `<must pass | not this task: reason>` with `must pass` if this job is to make that gate pass, or with `not this task: ` and a one-line reason if it is not. A `not this task` gate need not turn green, but the job may not make it worse in the files it changes.
 - Write the Goal in one or two sentences, and say in Out of scope what the work must not change.
 - Make every acceptance criterion one statement that a test or check can show to be true. Give every criterion a named test or check as proof, in the same order: the test function to add and the command that runs it, or the command that shows it. A proof such as "works as expected" is not one.
 - Name each protected path the work must change, one per line as `- path: reason`, in Protected paths. The work may change a protected path, as described above, only if you name it there: an exact path, or a directory ending in `/`, and never a pattern. If the work changes no protected path, write `- none`.

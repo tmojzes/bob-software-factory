@@ -52,6 +52,9 @@ type fixture struct {
 	t                    *testing.T
 	origin, owner, state string
 	gw                   *fakegw.Server
+	// gates is the Gates section of the plans that bobs writes, for the
+	// gates of the config, or "" for the one gate `true`.
+	gates string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -372,7 +375,7 @@ func (f *fixture) bobs(builder ...answer) {
 		builder = []answer{{Sh: work, Cost: 0.5}}
 	}
 	f.rules(
-		rule{Match: "ROLE: planner", Responses: []answer{{Final: planText("retry downloads"), Cost: 0.25}}},
+		rule{Match: "ROLE: planner", Responses: []answer{{Final: f.plan("retry downloads"), Cost: 0.25}}},
 		rule{Match: "ROLE: builder", Responses: builder},
 		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
 	)
@@ -425,6 +428,14 @@ func waitFor(t *testing.T, path string) string {
 	}
 	t.Fatalf("%s was never written", path)
 	return ""
+}
+
+// plan is the plan that bobs writes.
+func (f *fixture) plan(title string) string {
+	if f.gates == "" {
+		return planText(title)
+	}
+	return strings.Replace(planText(title), "- `true`: green at base, must pass", f.gates, 1)
 }
 
 func planText(title string) string {

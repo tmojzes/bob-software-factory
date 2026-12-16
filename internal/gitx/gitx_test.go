@@ -1670,3 +1670,25 @@ func TestRepoIDIgnoresHowOriginIsReached(t *testing.T) {
 		}
 	}
 }
+
+// BaseCommit is origin/<base> as it was last fetched, not as origin has it.
+func TestBaseCommit(t *testing.T) {
+	f := newFixture(t)
+	fetched := git(t, f.owner.Dir, "rev-parse", "refs/remotes/origin/main")
+	commit(t, f.other, "a.txt", "a\n")
+	git(t, f.other, "push", "--quiet", "origin", "HEAD:main")
+	if got, err := f.owner.BaseCommit(t.Context(), "main"); err != nil || got != fetched {
+		t.Errorf("BaseCommit = %q, %v, want %s", got, err, fetched)
+	}
+	if err := f.owner.Fetch(t.Context(), "main"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.owner.BaseCommit(t.Context(), "main"); err != nil || got != git(t, f.other, "rev-parse", "HEAD") {
+		t.Errorf("BaseCommit after the fetch = %q, %v", got, err)
+	}
+	for _, base := range []string{"none", "-x", "a..b"} {
+		if got, err := f.owner.BaseCommit(t.Context(), base); err == nil {
+			t.Errorf("BaseCommit(%q) = %q", base, got)
+		}
+	}
+}

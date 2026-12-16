@@ -74,18 +74,28 @@ func (e *Engine) planStep(ctx context.Context, id int) error {
 		h.Job.Stage = before
 		return fmt.Errorf("job %d: %w", id, errors.Join(err, h.Save()))
 	}
+	// What loadConfig fetched, which the clone starts from too.
+	commit, err := e.Owner.BaseCommit(ctx, cfg.Base)
+	if err != nil {
+		return giveBack(err)
+	}
 	dir, err := e.freshClone(ctx, h.Job, cfg)
 	if err != nil {
 		return giveBack(err)
 	}
+	run, err := e.baseGates(ctx, cfg, commit)
+	if err != nil {
+		return giveBack(err)
+	}
 	e.say("job %d: writing the plan", id)
-	md, parsed, err := e.draftPlan(ctx, h, cfg, dir)
+	md, parsed, err := e.draftPlan(ctx, h, cfg, dir, run)
 	if err != nil {
 		if ctx.Err() == nil && isOwnFault(err) {
 			return e.stick(h, err.Error(), job.Queued)
 		}
 		return giveBack(err)
 	}
+	h.Job.GatesBase = run.Commit
 	return e.savePlan(h, md, len(parsed.Unanswered))
 }
 
@@ -106,8 +116,13 @@ func (e *Engine) freshClone(ctx context.Context, j job.Job, cfg config.Config) (
 }
 
 // draftPlan asks Bob for the plan, and once more if Bob fails or replies with
-// something else.
-func (e *Engine) draftPlan(ctx context.Context, h *job.Handle, cfg config.Config, dir string) (string, plan.Plan, error) {
+// something else. The plan starts from the gates as they are in run, and must
+// say so.
+func (e *Engine) draftPlan(ctx context.Context, h *job.Handle, cfg config.Config, dir string, run baseRun) (string, plan.Plan, error) {
+	gates, tmpl, err := gatesNow(run)
+	if err != nil {
+		return "", plan.Plan{}, err
+	}
 	var failed error
 	parseError := ""
 	for range planAttempts {
@@ -115,7 +130,7 @@ func (e *Engine) draftPlan(ctx context.Context, h *job.Handle, cfg config.Config
 			Agent:          runtime.Planner,
 			Model:          cfg.Models.Manager,
 			Dir:            dir,
-			Prompt:         prompt.Plan(h.Job.Feature, plan.Template(), h.Job.RejectReason, parseError, cfg.Protected),
+			Prompt:         prompt.Plan(h.Job.Feature, tmpl, gates, run.red(), h.Job.RejectReason, parseError, cfg.Protected),
 			TranscriptPath: e.path(h.Job.ID, "plan-events.jsonl"),
 			ReadOnly:       true,
 		}), cfg)
@@ -128,6 +143,9 @@ func (e *Engine) draftPlan(ctx context.Context, h *job.Handle, cfg config.Config
 		}
 		md := plan.Extract(res.Final)
 		parsed, err := plan.Parse(md)
+		if err == nil {
+			err = parsed.CheckGates(run.States())
+		}
 		if err == nil {
 			return md, parsed, nil
 		}

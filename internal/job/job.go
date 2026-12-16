@@ -43,6 +43,9 @@ type Job struct {
 	// Cost is the tokens the job has used.
 	Cost     int64
 	PlanHash string
+	// GatesBase is the commit of the base branch that the plan's gate states
+	// are from.
+	GatesBase string
 	// BuilderBegun means the builder has been started before, so there may be
 	// work of the job already.
 	BuilderBegun bool

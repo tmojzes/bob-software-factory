@@ -75,7 +75,12 @@ func TestWritePlans(t *testing.T) {
 			t.Errorf("call %d ran in %s, want %s", i, got, want)
 		}
 	}
-	if want := prompt.Plan("first feature", plan.Template(), "", "", []string{"Taskfile.yml"}); calls[0].Prompt != want {
+	gates := "- `true`: green at base, must pass"
+	tmpl, err := plan.ReplaceGates(plan.Template(), gates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := prompt.Plan("first feature", tmpl, gates, "", "", "", []string{"Taskfile.yml"}); calls[0].Prompt != want {
 		t.Errorf("prompt = %q", calls[0].Prompt)
 	}
 	if !strings.Contains(readFile(t, f.path(1, "plan-events.jsonl")), `"kind":"final"`) {

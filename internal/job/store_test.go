@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -476,6 +477,59 @@ func TestLockRun(t *testing.T) {
 		t.Fatalf("LockRun after release: %v", err)
 	}
 	release2()
+}
+
+// Lock waits for whoever holds a lock of the same name, beside the job
+// directories, and leaves the jobs, the run and other names alone.
+func TestLock(t *testing.T) {
+	root := t.TempDir()
+	s1, _ := Open(root, "repo")
+	s2, _ := Open(root, "repo")
+	release, err := s1.Lock("base-gates-0123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "repo", "base-gates-0123.lock")); err != nil {
+		t.Error("no lock file beside the job directories")
+	}
+	other, err := s2.Lock("base-gates-4567")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	run, err := s2.LockRun()
+	if err != nil {
+		t.Fatalf("LockRun while a named lock is held: %v", err)
+	}
+	run()
+
+	got := make(chan func())
+	go func() {
+		second, err := s2.Lock("base-gates-0123")
+		if err != nil {
+			t.Error(err)
+		}
+		got <- second
+	}()
+	select {
+	case <-got:
+		t.Fatal("the second Lock did not wait")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	release()
+	select {
+	case second := <-got:
+		second()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second Lock still waits after the release")
+	}
+
+	for _, name := range []string{"", "run", "ids", "a/b", "..", "1", "A"} {
+		if _, err := s1.Lock(name); err == nil {
+			t.Errorf("Lock(%q) is allowed", name)
+		}
+	}
 }
 
 func TestSaveIsAtomic(t *testing.T) {
