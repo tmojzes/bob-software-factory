@@ -2,6 +2,8 @@ package engine
 
 import (
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,5 +75,48 @@ func TestUnusableConfigPushesNothing(t *testing.T) {
 	}
 	if j := f.job(1); j.Stage != job.Publishing || j.PushedHead != "" || j.PushingHead != "" {
 		t.Errorf("job = %+v", j)
+	}
+}
+
+// A config in the format of an older factory stops every command that reads
+// it: no job moves, the gateway is not asked, and the error names the file
+// once and says what to change.
+func TestOldConfigStopsWork(t *testing.T) {
+	for name, setup := range map[string]func(f *fixture) (drop func() (named string)){
+		"repo": func(f *fixture) func() string {
+			return func() string {
+				f.upstream(".factory.yml", oldConfig)
+				return ".factory.yml on origin/main"
+			}
+		},
+		"local": func(f *fixture) func() string {
+			path := filepath.Join(f.local(localConfig), "factory.yml")
+			return func() string {
+				writeFile(f.t, path, oldConfig)
+				return path
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			drop := setup(f)
+			f.bobs(nil, nil)
+			f.approved()
+			f.specReady(specText("T"))
+			named := drop()
+			for what, err := range map[string]error{"Run": f.engine.Run(t.Context()), "Approve": f.engine.Approve(t.Context(), 2)} {
+				// A halted run says on a line of its own to run again.
+				line, _, _ := strings.Cut(fmt.Sprint(err), "\n")
+				if err == nil || strings.Count(err.Error(), named) != 1 || !strings.Contains(line, named+": the config is from an older factory, change: ") {
+					t.Errorf("%s: err = %q, want one line naming %s once, and the fix", what, err, named)
+				}
+			}
+			if one, two := f.job(1), f.job(2); one.Stage != job.Approved || two.Stage != job.SpecReady {
+				t.Errorf("jobs = %+v, %+v", one, two)
+			}
+			if n := len(calls(t)); n != 0 {
+				t.Errorf("%d calls of bob", n)
+			}
+		})
 	}
 }
