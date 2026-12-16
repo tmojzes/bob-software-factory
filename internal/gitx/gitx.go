@@ -771,7 +771,13 @@ const identity = `^(user\.(name|email|signingkey|useconfigonly)|commit\.gpgsign|
 // copyIdentity gives a new repo the settings in effect in the owner's repo,
 // which may come from its own configuration or be included for its path.
 func (r repo) copyIdentity(ctx context.Context, o Owner) error {
-	want, err := o.repo().config(ctx, identity)
+	return r.copyIdentityFrom(ctx, o.repo())
+}
+
+// copyIdentityFrom gives a new repo the identity settings that from has, in
+// the scopes given, such as --local, or in all if there are none.
+func (r repo) copyIdentityFrom(ctx context.Context, from repo, scope ...string) error {
+	want, err := from.config(ctx, identity, scope...)
 	if err != nil {
 		return err
 	}
