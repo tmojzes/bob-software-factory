@@ -198,18 +198,35 @@ func splitLines(md string) []string {
 // block is body text, not a heading.
 func splitSections(lines []string) (map[string][]string, error) {
 	sections := map[string][]string{}
-	var name, fence string
-	for _, line := range lines {
+	heads := headings(lines)
+	for k, h := range heads {
+		title := strings.TrimSpace(lines[h][3:])
+		if _, dup := sections[key(title)]; dup {
+			return nil, fmt.Errorf("duplicate section %q", heading(title))
+		}
+		end := len(lines)
+		if k+1 < len(heads) {
+			end = heads[k+1]
+		}
+		sections[key(title)] = append([]string{}, lines[h+1:end]...)
+	}
+	return sections, nil
+}
+
+// headings returns the index of each section heading ("## " lines) in lines,
+// which must have no trailing white space. Text before the first heading is
+// not scanned for fences. After it, a "## " line inside a fenced code block is
+// not a heading. Parse and the functions that replace a section all find
+// headings with this, so that they read the same sections.
+func headings(lines []string) []int {
+	var out []int
+	var fence string
+	for i, line := range lines {
 		if fence == "" && strings.HasPrefix(line, "## ") {
-			title := strings.TrimSpace(line[3:])
-			name = key(title)
-			if _, dup := sections[name]; dup {
-				return nil, fmt.Errorf("duplicate section %q", heading(title))
-			}
-			sections[name] = []string{}
+			out = append(out, i)
 			continue
 		}
-		if name == "" {
+		if len(out) == 0 {
 			continue
 		}
 		switch {
@@ -218,9 +235,8 @@ func splitSections(lines []string) (map[string][]string, error) {
 		case closesFence(line, fence):
 			fence = ""
 		}
-		sections[name] = append(sections[name], line)
 	}
-	return sections, nil
+	return out
 }
 
 // fenceOpening returns the marker (``` or ~~~, at least three) that opens a
@@ -421,32 +437,27 @@ func unanswered(lines []string) ([]string, error) {
 }
 
 // replaceSection returns md with the body of the section called name replaced
-// by body. The heading and the other sections stay as they are. A "## " line
-// inside a fenced code block is not a heading.
+// by body. The heading and the other sections stay as they are. It finds the
+// sections as Parse does.
 func replaceSection(md, name, body string) (string, error) {
 	lines := strings.Split(md, "\n")
-	var fence string
+	trimmed := make([]string, len(lines))
+	for i, l := range lines {
+		trimmed[i] = strings.TrimRight(l, " \t\r")
+	}
 	start, end := -1, len(lines)
-	for i, line := range lines {
-		line = strings.TrimRight(line, " \t\r")
-		if fence != "" {
-			if closesFence(line, fence) {
-				fence = ""
-			}
+	heads := headings(trimmed)
+	for k, h := range heads {
+		if key(strings.TrimSpace(trimmed[h][3:])) != key(name) {
 			continue
 		}
-		if title, ok := strings.CutPrefix(line, "## "); ok {
-			switch {
-			case key(strings.TrimSpace(title)) == key(name) && start >= 0:
-				return "", fmt.Errorf("duplicate section %q", heading(name))
-			case key(strings.TrimSpace(title)) == key(name):
-				start = i
-			case start >= 0 && end == len(lines):
-				end = i
-			}
-			continue
+		if start >= 0 {
+			return "", fmt.Errorf("duplicate section %q", heading(name))
 		}
-		fence = fenceOpening(line)
+		start = h
+		if k+1 < len(heads) {
+			end = heads[k+1]
+		}
 	}
 	if start < 0 {
 		return "", fmt.Errorf("missing section %q", heading(name))
@@ -506,33 +517,27 @@ func SameExceptSteps(a, b string) (bool, error) {
 }
 
 // withoutSteps returns the lines of md without the body of the Steps section.
-// Headings are lowercased, and a run of blank lines is one blank line.
+// Headings are lowercased, and a run of blank lines is one blank line. It finds
+// the sections as Parse does.
 func withoutSteps(md string) []string {
+	lines := splitLines(md)
+	isHead := map[int]bool{}
+	for _, h := range headings(lines) {
+		isHead[h] = true
+	}
 	var out []string
-	var fence string
 	inSteps := false
-	for _, line := range splitLines(md) {
-		if fence == "" {
-			if title, ok := strings.CutPrefix(line, "## "); ok {
-				title = strings.TrimSpace(title)
-				inSteps = key(title) == key(secSteps)
-				out = append(out, "## "+key(title))
-				continue
-			}
-		}
+	for i, line := range lines {
 		switch {
-		case fence == "":
-			fence = fenceOpening(line)
-		case closesFence(line, fence):
-			fence = ""
+		case isHead[i]:
+			title := strings.TrimSpace(line[3:])
+			inSteps = key(title) == key(secSteps)
+			out = append(out, "## "+key(title))
+		case inSteps:
+		case line == "" && (len(out) == 0 || out[len(out)-1] == ""):
+		default:
+			out = append(out, line)
 		}
-		if inSteps {
-			continue
-		}
-		if line == "" && (len(out) == 0 || out[len(out)-1] == "") {
-			continue
-		}
-		out = append(out, line)
 	}
 	for len(out) > 0 && out[len(out)-1] == "" {
 		out = out[:len(out)-1]

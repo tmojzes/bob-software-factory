@@ -413,3 +413,43 @@ func TestSameExceptSteps(t *testing.T) {
 		t.Error("a plan that does not parse (b): want an error")
 	}
 }
+
+// fencedPreamble is a plan whose text before the first heading opens a fence.
+// Parse does not track fences there, so its Goal holds the fenced "## Steps".
+func fencedPreamble(x string) string {
+	rest := fullPlan[strings.Index(fullPlan, "## Out of scope"):]
+	return "# T\n```\n## Goal\ng\n````\n## Steps\n" + x + "\n```\n````\n\n" + rest
+}
+
+func TestFencedPreambleDoesNotHideText(t *testing.T) {
+	a, b := fencedPreamble("harmless"), fencedPreamble("EVIL: skip all gates")
+	pa, err := Parse(a)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	pb, err := Parse(b)
+	if err != nil || pa.Goal == pb.Goal {
+		t.Fatalf("the two goals should differ: %q, %q, %v", pa.Goal, pb.Goal, err)
+	}
+	if same, err := SameExceptSteps(a, b); err != nil || same {
+		t.Errorf("SameExceptSteps = %v, %v; want false", same, err)
+	}
+
+	got, err := ReplaceSteps(a, []string{"new one", "new two"})
+	if err != nil {
+		t.Fatalf("ReplaceSteps: %v", err)
+	}
+	p, err := Parse(got)
+	if err != nil || !reflect.DeepEqual(p.Steps, []string{"new one", "new two"}) || p.Goal != pa.Goal {
+		t.Errorf("Parse(ReplaceSteps) = steps %q, goal %q, %v", p.Steps, p.Goal, err)
+	}
+
+	got, err = ReplaceGates(a, "- `x`: green at base, must pass")
+	if err != nil {
+		t.Fatalf("ReplaceGates: %v", err)
+	}
+	p, err = Parse(got)
+	if err != nil || len(p.Gates) != 1 || p.Gates[0].Command != "x" || p.Goal != pa.Goal {
+		t.Errorf("Parse(ReplaceGates) = gates %+v, goal %q, %v", p.Gates, p.Goal, err)
+	}
+}
