@@ -472,3 +472,120 @@ func TestBadArguments(t *testing.T) {
 		}
 	}
 }
+
+// outsideTree is a checkout with links, relative and absolute, to a file and a
+// directory outside it, and links that stay inside.
+func outsideTree(t *testing.T) (dir, outside string) {
+	t.Helper()
+	outside = tree(t, map[string]string{"secret.txt": "SECRET-OUTSIDE\n"})
+	dir = tree(t, map[string]string{"in.txt": "inside\n", "real/f.txt": "deep\n"})
+	rel := func(target string) string {
+		r, err := filepath.Rel(dir, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for name, target := range map[string]string{
+		"rel-file": rel(filepath.Join(outside, "secret.txt")),
+		"abs-file": filepath.Join(outside, "secret.txt"),
+		"rel-dir":  rel(outside),
+		"abs-dir":  outside,
+		"in-file":  "in.txt",
+		"in-dir":   "real",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir, outside
+}
+
+// run is a tool call that must not be a harness error.
+func run(t *testing.T, s *Set, tool, args string) string {
+	t.Helper()
+	got, err := s.Execute(context.Background(), tool, args)
+	if err != nil {
+		t.Fatalf("%s(%s): %v", tool, args, err)
+	}
+	return got
+}
+
+// A link that leads out of the checkout, by any way, is refused by every file
+// tool, and nothing outside is read or changed.
+func TestLinksOutOfTheDirAreRefused(t *testing.T) {
+	dir, outside := outsideTree(t)
+	s := NewSet(dir, false, nil, nil, nil)
+	refused := func(what, got string) {
+		t.Helper()
+		if !strings.HasPrefix(got, "ERROR:") || !strings.Contains(got, "leads outside the repository") {
+			t.Errorf("%s = %q, want an error that says it leads outside the repository", what, got)
+		}
+		if strings.Contains(got, "SECRET-OUTSIDE") {
+			t.Errorf("%s shows the outside file: %q", what, got)
+		}
+	}
+	for _, p := range []string{"rel-file", "abs-file", "rel-dir/secret.txt", "abs-dir/secret.txt"} {
+		refused("read_file "+p, run(t, s, "read_file", `{"path":"`+p+`"}`))
+		refused("write_file "+p, run(t, s, "write_file", `{"path":"`+p+`","content":"changed"}`))
+		refused("edit_file "+p, run(t, s, "edit_file", `{"path":"`+p+`","old":"SECRET","new":"changed"}`))
+	}
+	refused("write_file in a linked directory", run(t, s, "write_file", `{"path":"abs-dir/new/x.txt","content":"new"}`))
+	refused("grep in a linked directory", run(t, s, "grep", `{"pattern":"SECRET","path":"rel-dir"}`))
+
+	// A search of the whole checkout does not read through them.
+	for _, got := range []string{
+		run(t, s, "grep", `{"pattern":"SECRET"}`),
+		run(t, s, "glob", `{"pattern":"rel-dir/*"}`),
+		run(t, s, "glob", `{"pattern":"abs-dir/*"}`),
+		run(t, s, "glob", `{"pattern":"**/secret.txt"}`),
+	} {
+		if strings.Contains(got, "SECRET") || strings.Contains(got, "secret.txt") {
+			t.Errorf("a search reached outside the checkout: %q", got)
+		}
+	}
+
+	if got := readFileT(t, filepath.Join(outside, "secret.txt")); got != "SECRET-OUTSIDE\n" {
+		t.Errorf("the outside file is %q", got)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("outside has %v, %v; want only secret.txt", entries, err)
+	}
+}
+
+// A link to a path inside the checkout works as it did.
+func TestLinksInsideTheDirWork(t *testing.T) {
+	dir, _ := outsideTree(t)
+	s := NewSet(dir, false, nil, nil, nil)
+	if got := run(t, s, "read_file", `{"path":"in-file"}`); got != "inside\n" {
+		t.Errorf("read_file(in-file) = %q", got)
+	}
+	if got := run(t, s, "read_file", `{"path":"in-dir/f.txt"}`); got != "deep\n" {
+		t.Errorf("read_file(in-dir/f.txt) = %q", got)
+	}
+	if got := run(t, s, "edit_file", `{"path":"in-file","old":"inside","new":"changed"}`); got != "edited in-file" {
+		t.Errorf("edit_file(in-file) = %q", got)
+	}
+	if got := readFileT(t, filepath.Join(dir, "in.txt")); got != "changed\n" {
+		t.Errorf("in.txt = %q", got)
+	}
+	if got := run(t, s, "write_file", `{"path":"in-dir/g.txt","content":"g"}`); !strings.HasPrefix(got, "wrote ") {
+		t.Errorf("write_file(in-dir/g.txt) = %q", got)
+	}
+	if got := readFileT(t, filepath.Join(dir, "real", "g.txt")); got != "g" {
+		t.Errorf("real/g.txt = %q", got)
+	}
+	if got := run(t, s, "glob", `{"pattern":"in-dir/*"}`); got != "in-dir/f.txt\nin-dir/g.txt" {
+		t.Errorf("glob(in-dir/*) = %q", got)
+	}
+}
+
+func readFileT(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

@@ -477,12 +477,13 @@ the job is dropped, and so is what your repo keeps of the job's branch under
 ## Limits and risks
 
 **There is no isolation.** The agents run unattended, as you, with your files,
-your network and your logins. Their file tools stay inside the step's checkout
-and refuse a protected path unless the approved spec names it, but their `bash`
-tool runs any command with your rights. A builder that writes outside its clone
-through a command is not stopped. Protected paths, the fresh checkout and the
-reviewers guard what is published. They do not guard your machine, or any system
-that you can reach.
+your network and your logins. Their file tools stay inside the step's checkout,
+symlinks included: a link that leads outside it is refused. They also refuse a
+protected path unless the approved spec names it. But their `bash` tool runs any
+command with your rights, and is not held to the checkout. A builder that writes
+outside its clone through a command is not stopped. Protected paths, the fresh
+checkout and the reviewers guard what is published. They do not guard your
+machine, or any system that you can reach.
 
 **Gates run with your permissions, too.** They are commands of your repo, and
 they run code that an agent wrote. Committed code or a gate that reads or writes

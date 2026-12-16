@@ -43,7 +43,7 @@ type Def struct {
 }
 
 // Set is the tools of one step. Paths given to them are relative to dir, and
-// none may leave it.
+// none may leave it, by a link either. Only bash is not held to that.
 type Set struct {
 	dir      string
 	readOnly bool
@@ -172,20 +172,43 @@ func notAvailable(name string) string {
 	return toolError("%s is not available in a read-only step", name)
 }
 
-// resolve returns the full path and the cleaned path relative to the set's
-// dir. An absolute path, or one that leaves dir, is refused.
-func (s *Set) resolve(p string) (full, rel string, err error) {
+// resolve returns the cleaned path relative to the set's dir. An absolute
+// path, or one that leaves dir, is refused. A link on the way is not looked at
+// here: the file tools open the path through a root, which refuses one that
+// leads outside dir.
+func (s *Set) resolve(p string) (rel string, err error) {
 	if p == "" {
-		return "", "", errors.New("path is required")
+		return "", errors.New("path is required")
 	}
 	if filepath.IsAbs(p) {
-		return "", "", fmt.Errorf("%q is absolute; paths are relative to the working directory", p)
+		return "", fmt.Errorf("%q is absolute; paths are relative to the working directory", p)
 	}
 	clean := filepath.Clean(filepath.FromSlash(p))
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("%q leaves the working directory", p)
+		return "", fmt.Errorf("%q leaves the working directory", p)
 	}
-	return filepath.Join(s.dir, clean), filepath.ToSlash(clean), nil
+	return clean, nil
+}
+
+// withRoot calls fn with the step's directory as a root, which no path and no
+// link inside it leads out of.
+func (s *Set) withRoot(fn func(root *os.Root) error) error {
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(fn(root), root.Close())
+}
+
+// escapes is what os says of a path, or a link on it, that leads out of a root.
+const escapes = "path escapes from parent"
+
+// fail is the result of a tool whose file call failed on path p.
+func fail(tool, p string, err error) string {
+	if strings.Contains(err.Error(), escapes) {
+		return toolError("%s: %s leads outside the repository", tool, filepath.ToSlash(p))
+	}
+	return toolError("%s: %v", tool, err)
 }
 
 // refusesWrite reports whether rel is protected and no allowed pattern names
@@ -201,13 +224,16 @@ func (s *Set) readFile(argsJSON string) (string, error) {
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return toolError("read_file: invalid arguments: %v", err), nil
 	}
-	full, _, err := s.resolve(args.Path)
+	rel, err := s.resolve(args.Path)
 	if err != nil {
 		return toolError("read_file: %v", err), nil
 	}
-	b, err := os.ReadFile(full)
-	if err != nil {
-		return toolError("read_file: %v", err), nil
+	var b []byte
+	if err := s.withRoot(func(root *os.Root) (err error) {
+		b, err = root.ReadFile(rel)
+		return err
+	}); err != nil {
+		return fail("read_file", args.Path, err), nil
 	}
 	// A lockfile or generated file can be larger than the whole step's
 	// context, so a read is capped like a command's output.
@@ -222,18 +248,21 @@ func (s *Set) writeFile(argsJSON string) (string, error) {
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return toolError("write_file: invalid arguments: %v", err), nil
 	}
-	full, rel, err := s.resolve(args.Path)
+	clean, err := s.resolve(args.Path)
 	if err != nil {
 		return toolError("write_file: %v", err), nil
 	}
+	rel := filepath.ToSlash(clean)
 	if s.refusesWrite(rel) {
 		return toolError("write_file: %s is protected; the approved spec must name it", rel), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return toolError("write_file: %v", err), nil
-	}
-	if err := os.WriteFile(full, []byte(args.Content), 0o644); err != nil {
-		return toolError("write_file: %v", err), nil
+	if err := s.withRoot(func(root *os.Root) error {
+		if err := root.MkdirAll(filepath.Dir(clean), 0o755); err != nil {
+			return err
+		}
+		return root.WriteFile(clean, []byte(args.Content), 0o644)
+	}); err != nil {
+		return fail("write_file", args.Path, err), nil
 	}
 	return fmt.Sprintf("wrote %s (%d bytes)", rel, len(args.Content)), nil
 }
@@ -250,31 +279,40 @@ func (s *Set) editFile(argsJSON string) (string, error) {
 	if args.Old == "" {
 		return toolError("edit_file: old is required and must not be empty"), nil
 	}
-	full, rel, err := s.resolve(args.Path)
+	clean, err := s.resolve(args.Path)
 	if err != nil {
 		return toolError("edit_file: %v", err), nil
 	}
+	rel := filepath.ToSlash(clean)
 	if s.refusesWrite(rel) {
 		return toolError("edit_file: %s is protected; the approved spec must name it", rel), nil
 	}
-	b, err := os.ReadFile(full)
-	if err != nil {
-		return toolError("edit_file: %v", err), nil
+	var refusal string
+	if err := s.withRoot(func(root *os.Root) error {
+		b, err := root.ReadFile(clean)
+		if err != nil {
+			return err
+		}
+		content := string(b)
+		switch n := strings.Count(content, args.Old); {
+		case n == 0:
+			refusal = toolError("edit_file: %s does not contain the old text", rel)
+			return nil
+		case n > 1:
+			refusal = toolError("edit_file: the old text appears %d times in %s; make it unique", n, rel)
+			return nil
+		}
+		info, err := root.Stat(clean)
+		if err != nil {
+			return err
+		}
+		updated := strings.Replace(content, args.Old, args.New, 1)
+		return root.WriteFile(clean, []byte(updated), info.Mode().Perm())
+	}); err != nil {
+		return fail("edit_file", args.Path, err), nil
 	}
-	content := string(b)
-	switch n := strings.Count(content, args.Old); {
-	case n == 0:
-		return toolError("edit_file: %s does not contain the old text", rel), nil
-	case n > 1:
-		return toolError("edit_file: the old text appears %d times in %s; make it unique", n, rel), nil
-	}
-	info, err := os.Stat(full)
-	if err != nil {
-		return toolError("edit_file: %v", err), nil
-	}
-	updated := strings.Replace(content, args.Old, args.New, 1)
-	if err := os.WriteFile(full, []byte(updated), info.Mode().Perm()); err != nil {
-		return toolError("edit_file: %v", err), nil
+	if refusal != "" {
+		return refusal, nil
 	}
 	return fmt.Sprintf("edited %s", rel), nil
 }
@@ -286,50 +324,40 @@ func (s *Set) glob(argsJSON string) (string, error) {
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
 		return toolError("glob: invalid arguments: %v", err), nil
 	}
-	if _, _, err := s.resolve(args.Pattern); err != nil {
+	if _, err := s.resolve(args.Pattern); err != nil {
 		return toolError("glob: %v", err), nil
 	}
 	pattern := filepath.ToSlash(filepath.Clean(filepath.FromSlash(args.Pattern)))
 	var rels []string
-	if strings.Contains(pattern, "**") {
-		// filepath.Glob reads ** as *, so it never sees a deep file. Walk the
+	err := s.withRoot(func(root *os.Root) error {
+		if !strings.Contains(pattern, "**") {
+			var err error
+			rels, err = fs.Glob(root.FS(), pattern)
+			return err
+		}
+		// fs.Glob reads ** as *, so it never sees a deep file. Walk the
 		// step's directory instead, and match each path with ** as any depth.
-		err := filepath.WalkDir(s.dir, func(p string, d fs.DirEntry, walkErr error) error {
+		// The walk does not follow a link, and the root refuses one that
+		// leads outside.
+		return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
-				if p == s.dir {
+				if rel == "." {
 					return walkErr
 				}
 				return nil
 			}
-			rel, err := filepath.Rel(s.dir, p)
-			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if rel == "." {
 				return nil
 			}
-			rel = filepath.ToSlash(rel)
 			ok, err := matchAnyDepth(pattern, rel)
-			if err != nil {
-				return err
-			}
 			if ok {
 				rels = append(rels, rel)
 			}
-			return nil
+			return err
 		})
-		if err != nil {
-			return toolError("glob: %v", err), nil
-		}
-	} else {
-		matches, err := filepath.Glob(filepath.Join(s.dir, filepath.FromSlash(pattern)))
-		if err != nil {
-			return toolError("glob: %v", err), nil
-		}
-		for _, m := range matches {
-			rel, err := filepath.Rel(s.dir, m)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				continue
-			}
-			rels = append(rels, filepath.ToSlash(rel))
-		}
+	})
+	if err != nil {
+		return toolError("glob: %v", err), nil
 	}
 	slices.Sort(rels)
 	return strings.Join(rels, "\n"), nil
@@ -395,44 +423,43 @@ func (s *Set) grep(argsJSON string) (string, error) {
 	if args.Path == "" {
 		args.Path = "."
 	}
-	full, _, err := s.resolve(args.Path)
+	start, err := s.resolve(args.Path)
 	if err != nil {
 		return toolError("grep: %v", err), nil
 	}
 	var out strings.Builder
-	err = filepath.WalkDir(full, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if p == full {
-				return walkErr
+	// The walk does not follow a link, and a file that is one is read through
+	// the root, which refuses one that leads outside.
+	err = s.withRoot(func(root *os.Root) error {
+		return fs.WalkDir(root.FS(), filepath.ToSlash(start), func(rel string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if rel == filepath.ToSlash(start) {
+					return walkErr
+				}
+				return nil
 			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(s.dir, p)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return nil
-		}
-		for i, line := range strings.Split(string(b), "\n") {
-			if re.MatchString(line) {
-				fmt.Fprintf(&out, "%s:%d:%s\n", rel, i+1, line)
-				// A search of a large tree can find more than the step's
-				// context holds; stop at the same cap as a command's output.
-				if out.Len() > maxOutput {
-					return fs.SkipAll
+			if d.IsDir() {
+				return nil
+			}
+			b, err := root.ReadFile(rel)
+			if err != nil {
+				return nil
+			}
+			for i, line := range strings.Split(string(b), "\n") {
+				if re.MatchString(line) {
+					fmt.Fprintf(&out, "%s:%d:%s\n", rel, i+1, line)
+					// A search of a large tree can find more than the step's
+					// context holds; stop at the same cap as a command's output.
+					if out.Len() > maxOutput {
+						return fs.SkipAll
+					}
 				}
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
-		return toolError("grep: %v", err), nil
+		return fail("grep", args.Path, err), nil
 	}
 	return capOutput(out.String()), nil
 }
