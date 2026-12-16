@@ -50,20 +50,6 @@ gateway; see [.factory.yml](#factoryyml) and [api-probe.md](./api-probe.md).
 You can also drive the factory from inside a Bob session; see
 [Inside Bob](#inside-bob).
 
-## Upgrading from the bob-CLI factory
-
-The jobs in the state directory survive the move from `bob run`, but their
-cost figures do not: the old factory counted Bobcoins and this one counts
-tokens, so a job's recorded spend is reset to zero when its
-`job.json` is read. The job itself, its stage, plan and files are kept, and the
-next save rewrites `job.json` in the new shape. An existing `.factory.yml` with
-`step-cost` or `job-cost` is refused; see [.factory.yml](#factoryyml).
-
-The built-in reviewers' instructions have changed, and a review counts only for
-the instructions it was given. So a job at `ready`, or one that a built-in
-reviewer passed before the upgrade, is reviewed again. One at `ready` goes back
-to its gates first, when it is published. That costs tokens.
-
 ## The daily loop
 
 Start `factory` in the repo to work on. Any directory or linked worktree of it
@@ -74,8 +60,8 @@ will do.
     factory init --model ID      the same, with the manager and worker on model ID
     factory init --profile P     the same, for the gateway profile P (bob or litellm)
     factory add "<feature>"      queue a feature
-    factory plan                 have the planner write the plan of every queued job
-    factory show <id>            read the job's files, plan first
+    factory plan                 run the gates on the base, then write the plan of every queued job
+    factory show <id>            read the job's files, plan and gate table first
     factory approve <id>...      approve plans
     factory reject <id> "<why>"  have the plan written again, with your reason
     factory run                  work through all approved jobs, oldest first
@@ -90,13 +76,16 @@ A usual day:
 
 1. `factory add "retry failed downloads"`, for each feature. Put `--` first if the
    text starts with a dash.
-2. `factory plan`, then `factory show 1`. The plan is a file, and `show` prints
-   its path. Edit it as you like: `approve` takes it as it is on disk. A plan with
-   open questions that have no answer cannot be approved, so write the answers
-   into it.
+2. `factory plan`. It runs every gate on the base branch first, once per base
+   commit, so it takes as long as your gates take. The planner then writes the
+   plan. Run `factory show 1`: it prints the path of the plan file, a gate
+   table and the plan. Edit the file as you like: `approve` takes it as it is on
+   disk. For each gate that is red on the base, choose `must pass` or
+   `not this task: <reason>`. A plan with a red gate that has no choice, or with
+   an open question that has no answer, cannot be approved.
 3. `factory approve 1`, then `factory run`, and do something else.
-4. `factory status`. A job whose gates and every reviewer passed waits at
-   `ready`. Look at what it changed — the ready gate of `factory tui` shows the
+4. `factory status`. A job whose gates that must pass, and every reviewer, passed
+   waits at `ready`. Look at what it changed — the ready gate of `factory tui` shows the
    diff, the gates and the reviews — then `factory publish 1` opens the PR. With
    `auto-publish: true` the run opens it instead. Review the PRs, and merge them
    yourself.
@@ -111,7 +100,8 @@ the other commands can be used on other jobs, and `run` picks up what you
 approve or rework. Only one `run` at a time works on a repo.
 
 `approve`, `rework`, `plan` and `run` fetch the base branch from `origin`.
-`publish` pushes the job's branch and asks `gh` to open or update the PR.
+`plan`, `approve` and `run` run the gates on a base commit only if no job has
+run them on it yet. `publish` pushes the job's branch and asks `gh` to open or update the PR.
 `status` and `rework` ask `gh` about jobs that have a PR; if that fails, `status`
 warns you and still prints the table. `init` asks the gateway; it runs nothing.
 `tui` runs the jobs in its own process. The other commands need no network.
@@ -120,18 +110,106 @@ Commits are made with your git name, e-mail address and signing settings.
 `reject` is for a plan that nothing was built from yet. `drop` removes the job's
 checkouts and keeps its other files. It does not touch a branch or PR at `origin`.
 
+## The plan
+
+`plan.md` has ten sections, in this order. The planner writes them, and you can
+edit the plan. Each heading must be there exactly once.
+
+1. **Goal**: one or two sentences. It must not be empty.
+2. **Out of scope**: what the job must not change. `- none` if nothing.
+3. **Gates**: every gate of the config, with its state on the base and the
+   choice for it. See below.
+4. **Acceptance criteria**: a numbered list of statements that a test or check
+   can show to be true.
+5. **Proof**: one line for each criterion, in the same order: the test or the
+   command that shows it.
+6. **Steps**: the steps the builder takes, in order, as a numbered list. There
+   must be at least one.
+7. **Unproven cloud behaviour**: what the repo's tests cannot prove, for you to
+   confirm. `- none` if nothing.
+8. **Gate files**: the files that the gates depend on.
+9. **Protected paths**: the protected paths the job must change.
+10. **Open questions**: `- Q: question`, with the answer on an indented `A:`
+    line. An empty `A:` blocks approval.
+
+Each line of **Gates** is a command in backticks, its state on the base and its
+choice, and it has one of four forms:
+
+    - `task build`: green at base, must pass
+    - `task lint`: red at base, must pass
+    - `task vuln`: red at base, not this task: it fails on main since the last Go update
+    - `task test`: red at base, <must pass | not this task: reason>
+
+A gate that is green on the base must pass: a plan cannot say otherwise. A red
+gate takes `must pass`, when the job is to turn it green, or `not this task`
+with a one-line reason. Such a gate need not turn green, but the job may not make
+it worse in the files it changes. Fixing old failures on the way is allowed, not
+required. The fourth line is how a red gate starts, with no choice yet. You
+replace the placeholder, and `approve` refuses the plan while one is left. The
+lines are in the order of `gates` in the config, each gate once. A command is
+written as a code span, so a backtick, a colon or a comma in it is fine.
+
+**Gate files** protects, and **Protected paths** permits. A gate file is one
+that the gates depend on: the task runner file, the linter and test
+configuration, a script that a gate runs. Each entry has the syntax of
+`protected` in the config. For this job, the files are protected, as if they were
+in `protected`. Listing a file under Gate files never lets the job change it: it
+may change one only if you also name it under Protected paths, with a reason.
+Protected paths are exact paths, or a directory that ends in `/`, one per line as
+`- path: reason`. No wildcards, absolute paths or `..`.
+
+The **Steps** are the order of work that the planner intends. The builder reads
+them as part of the plan. Nothing checks that it follows them.
+
+`factory show <id>` prints a gate table before the plan: for each gate, its state
+on the base commit, your choice, and how it did in the newest round that ran the
+gates.
+
+    gate         | at base (3f9a1c20b7de) | choice                                  | last run
+    `task build` | green                  | must pass                               | passed
+    `task vuln`  | red                    | not this task: it fails on main already | failed
+
+## When the base moves
+
+The states of the gates belong to one base commit. `factory plan` writes them for
+the commit it planned on. If the base branch has moved when you approve, or
+when the check step looks at the job, the gates run on the new commit, and
+`plan.md` is brought up to them:
+
+- A `not this task` gate that is green on the base now becomes `must pass`,
+  by itself.
+- A gate that was green and is red now has no choice. The factory does not
+  assign one. `plan.md` gets that gate back with its new state and the
+  placeholder, and the job goes to `plan-ready` for you to choose. `approve`
+  refuses until you have.
+
+The same holds when `gates` in the config changed since the plan was written. A
+choice is kept for a gate that was red and still is. A new gate that is green must
+pass, and a new one that is red has no choice yet.
+
+`approve` and the check step both do this. The check step does it before it runs
+the gates of a round. A gate that needs a choice makes the check step send the job
+to `plan-ready`, and makes `approve` refuse, with the job left where it is. If you
+edit `plan.md` while it is being brought up to the base, the factory writes
+nothing and keeps your edit. `approve` then asks you to run it again, and the
+check step sends the job to `plan-ready`.
+
+The gates run on a base commit once, however many jobs are planned on it. The runs
+are kept in `base-gates/`, see [Where files are](#where-files-are). A gate that
+times out or cannot start counts as red.
+
 ## Stages
 
 | Stage | What it means | Needs you |
 |---|---|---|
 | `queued` | waits for its plan | |
-| `planning` | the plan is being written | |
-| `plan-ready` | the plan is written | approve plan |
+| `planning` | the gates run on the base, and the plan is written | |
+| `plan-ready` | the plan is written, or the base moved and a gate needs a choice | choose for red gates, approve plan |
 | `approved`, `rework` | waits for `run` | |
 | `building` | the builder works on it | |
 | `checking` | the gates run | |
 | `reviewing` | the reviewers read it | |
-| `ready` | the gates and every reviewer passed; the PR waits for you | open the PR |
+| `ready` | the gates that must pass and every reviewer passed; the PR waits for you | open the PR |
 | `publishing` | it is pushed and the PR is opened | |
 | `pr-open` | the PR is open | review PR |
 | `stuck` | it cannot go on by itself | read stuck.md |
@@ -151,13 +229,20 @@ approve again straight away once its plan has changed.
 PR that is not for the current plan, it leaves one comment that says the PR is
 outdated and should not be merged.
 
-A round is one pass of the builder, then the gates, and if they all pass, the
-reviews. Findings go back to the builder for another round. Nothing is published
-unless every gate and every reviewer passed the very commit that is pushed.
-When they have, the job moves to `ready`; with `auto-publish: true` it goes on
-to `publishing` instead. If the base branch moves before that, the job goes back
-to its gates, up to three times. After that it is published as it is, and the
-PR says so.
+A round is one pass of the builder, then the gates, and if those that must pass
+do, the reviews. A round fails only on a gate that must pass. A gate that the plan
+sets aside with `not this task` runs, and its output is kept, but it fails no
+round. The reviewers get a section, "Gates this job may leave red", with what each
+such gate printed on the base and prints now, and the files the job changed. The
+built-in `spec` reviewer asks for changes when a failure of such a gate is new
+and in a changed file. Old failures, and fixes of them, do not count. A job that
+changes a gate file, or another protected path, that the plan does not name as one
+to change gets stuck. Findings go back to the builder for another round. Nothing
+is published unless every gate that must pass and every reviewer passed the very
+commit that is pushed. When they have, the job moves to `ready`; with
+`auto-publish: true` it goes on to `publishing` instead. If the base branch moves
+before that, the job goes back to its gates, up to three times. After that it is
+published as it is, and the PR says so.
 
 ## Watching and steering
 
@@ -249,9 +334,9 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | Key | Default | Meaning |
 |---|---|---|
 | `base` | `main` | the branch that jobs start from and PRs go to |
-| `gates` | none, at least one is required | shell commands that must pass, run in this order; all run, even if one fails. Each is one line and not empty: put a multi-line command in a script |
+| `gates` | none, at least one is required | shell commands, run in this order; all run, even if one fails. A job must make each pass, except a gate that is red on the base and that its plan sets aside. Each is one line and not empty: put a multi-line command in a script |
 | `reviewers` | `[spec, concurrency, security]` | who reviews; at least one |
-| `protected` | none | paths a job may not change unless its approved plan names them; this adds to `.factory.yml`, `.factory/` and `.github/workflows/`, which are always protected |
+| `protected` | none | paths a job may not change unless its approved plan names them; this adds to `.factory.yml`, `.factory/` and `.github/workflows/`, which are always protected, and to the plan's Gate files |
 | `gateway.profile` | `bob` | `bob` or `litellm`: which gateway, and with it the auth prefix, the path prefix and the fields the gateway rejects |
 | `gateway.base` | the `bob` profile's own URL (`https://api.us-east.bob.ibm.com`); for `litellm` none, so `BOB_GATEWAY_URL` is used | the gateway's root URL, without a trailing slash |
 | `gateway.user_agent` | the version of the `bob` on your `PATH`, or `bob-shell/2.1.0` | the `User-Agent` header |
@@ -269,30 +354,6 @@ a LiteLLM deployment: `Bearer`, `/v1`, and no stripping. `litellm` has no defaul
 URL, so set `gateway.base` or `BOB_GATEWAY_URL`. [api-probe.md](./api-probe.md)
 has the evidence and the models each gateway served. Models are the gateway's
 own model ids; `factory init --model` puts one in the manager and the worker.
-
-A config from an older factory is refused by `plan`, `approve`, `run`, `rework`,
-`publish` and `tui`, with one message that lists every change it needs:
-
-- `language`: remove it. The factory works on any repo.
-- `checks`: rename it to `gates`.
-- `models.builder`: rename it to `models.worker`.
-- `models.spec-writer` and `models.tester`: remove them. The manager's model
-  does their work.
-- `models.manager`: add it, if the file has none. It writes the plans and reads
-  the gates that failed, which `models.reviewer`'s model did before, unless
-  `models.spec-writer` or `models.tester` named another.
-- `limits.step-tokens`, `limits.job-tokens`, `limits.step-cost` and
-  `limits.job-cost`: remove them. The factory has no token limits.
-- `protected`: if the file has `language` and no `protected`, add the list that
-  the message gives. It is what that language protected before, but for
-  `.factory.yml` and `.factory/`: `[Taskfile.yml, .golangci.yml]` for Go, and the
-  package manager, linter and test runner files for JavaScript. Without it,
-  those files are no longer protected.
-
-For a repo file, the change must be committed and pushed to the base branch. A
-job that was checked under an older config, the repo's or your local one, is
-checked again before it is published, also when that config can no longer be
-read, as one in the old format.
 
 An entry of `protected` is an exact path, a directory if it ends in `/`, or a
 pattern if it has `*`, `?` or `[`. A `*` does not match `/`, and upper and lower
@@ -316,10 +377,10 @@ that only read: they can read the repo, but not edit it or run commands.
 A new repo needs a remote named `origin` and one gate that can run. Commit the
 repo's files, run `factory init`, then commit `.factory.yml` and push. `init`
 reads the committed files, so a repo with no commit is refused. A gate that is
-red today is allowed: the repo may not build yet. But every job must make every
-gate pass, so until that gate is green, a job about something else gets stuck on
-it. A later version lets a task's plan leave a red gate aside. Setting up the
-rest can be an ordinary job: its plan names the task runner and linter
+red today is allowed: the repo may not build yet. The plan of each job says, for
+each red gate, whether the job must make it pass or leaves it (`not this task`,
+with a reason). A job that leaves a gate red may not make it worse in the files
+it changes. Setting up the rest can be an ordinary job: its plan names the task runner and linter
 configuration it adds under its protected paths, with a reason for each. Update
 `gates` afterwards.
 
@@ -470,6 +531,15 @@ The memory that every job of the repo shares is under the repo's state
 directory, beside the job directories: `memory/repo.md` and
 `memory/learned.jsonl`.
 
+The runs of the gates on the base are there too, in `base-gates/`: one directory
+for each base commit and gate list, with each gate's output and result. Jobs
+share them, so the gates run once for a base commit. Nothing removes them, so
+the directory only grows. A gate that is red because of the environment, such as
+a timeout under load or no network, stays red for that base commit, and plans on
+it get that state. Deleting `base-gates/` is safe: the factory runs the gates
+again when a job needs them, and a run of an old commit starts afresh. Do it
+when no `plan`, `approve` or `run` is working on the repo.
+
 `clone/`, `verify/` and `stuck.md` are removed once the PR is merged or closed, or
 the job is dropped, and so is what your repo keeps of the job's branch under
 `refs/factory/`. The rest is kept.
@@ -484,6 +554,13 @@ command with your rights, and is not held to the checkout. A builder that writes
 outside its clone through a command is not stopped. Protected paths, the fresh
 checkout and the reviewers guard what is published. They do not guard your
 machine, or any system that you can reach.
+
+**The `base-gates/` cache is trusted state.** A job's plan and its approval rely
+on what is in it: which gates are red on the base. A gate, or the builder's
+`bash`, can write into it like into any of your files, since there is no
+isolation, and then plans would take a wrong state as the base's. The factory
+does not check the files in it. If you think that a gate or an agent has written
+there, delete `base-gates/`.
 
 **Gates run with your permissions, too.** They are commands of your repo, and
 they run code that an agent wrote. Committed code or a gate that reads or writes

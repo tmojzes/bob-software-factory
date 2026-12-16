@@ -19,8 +19,8 @@ show` prints.
 Run these with the command tool, in the repo the user is in:
 
     factory add "<feature>"      queue a feature
-    factory plan                 have the planner write the plan of every queued job
-    factory show <id>            read the job's files, plan first
+    factory plan                 run the gates on the base, then write the plan of every queued job
+    factory show <id>            read the job's files, plan and gate table first
     factory approve <id>...      approve plans
     factory reject <id> "<why>"  have the plan written again, with your reason
     factory run                  work through all approved jobs, oldest first
@@ -36,24 +36,35 @@ so it is not for the command tool.
 ## Rules
 
 - Before `factory approve`, always show the plan — its path, what gets
-  built, the open questions — and run approve only when the user said so in
+  built, the gate table that `factory show` prints, the choice for each red
+  gate, and the open questions — and run approve only when the user said so in
   this conversation. The same for `publish`, rework notes and `drop`.
-- A job at `ready` has passed its gates and every reviewer, and waits for
-  the user to open its PR. Show the diff summary — the changed files (`git -C
+- A gate that is red on the base needs the user's choice in the plan: `must
+  pass`, or `not this task: <reason>`. Show each red gate and ask which. Write a
+  choice into the plan only when the user gave it, and `approve` refuses a plan
+  that has a red gate without one. If the base moved, `approve` or a run can
+  hand a job back at `plan-ready` with a gate that needs a choice: show that
+  gate and what changed the same way.
+- A job at `ready` has passed the gates that must pass and every reviewer, and
+  waits for the user to open its PR. Show the diff summary — the changed files (`git -C
   <job dir>/verify diff --stat <CheckedBase>`; `factory show` prints `<job
   dir>`, and `job.json` there has `CheckedBase`) and the reviews and gates
   that `factory show` prints — then offer `factory publish <id>`, and run it
   only when the user said so in this conversation.
+- `plan` first runs every gate on the base branch, which takes as long as the
+  gates take. `approve` runs them too when the base has moved since the plan was
+  written, and then is not quick.
 - Start `run`, `plan` and `init` detached, never as one blocking call: a
   foreground command is killed after its timeout, and that kills the
   command's process group mid-step. Use the command tool's background mode,
   which detaches and captures output to files, or `nohup` with stdout and
-  stderr redirected to a file. `add`, `show`, `approve`, `publish`, `rework`,
-  `status` and `drop` are quick and run in the foreground.
+  stderr redirected to a file. `add`, `show`, `publish`, `rework`, `status` and
+  `drop` are quick and run in the foreground, and so is `approve` unless the base
+  has moved.
 - If a `run` answers "another factory run is active", that is fine: say so.
 - When the tool reports that a background command finished, run
-  `factory status` once and say what changed — plan-ready (show the plan),
-  ready (show the diff summary, and offer `factory publish <id>`), stuck
+  `factory status` once and say what changed — plan-ready (show the plan and
+  the gate table), ready (show the diff summary, and offer `factory publish <id>`), stuck
   (what `show` prints), pr-open (the link `show` prints), done. Also run
   `status` and report whenever the user asks.
 - When `run` has ended but `status` still shows `approved` or `rework`,
@@ -66,4 +77,4 @@ so it is not for the command tool.
   `BOB_API_KEY`, the key for the gateway, must be set in the environment.
   `init` needs it too: a model reads the repo to propose the gates.
 - Do not edit a plan, `.factory.yml`, or anything under `.factory/` unless
-  the user asks for exactly that.
+  the user asks for exactly that. A choice for a red gate is such an edit.

@@ -1,5 +1,7 @@
 # Acceptance run
 
+This records the factory as it was then: today's names are plan and `plan-ready`, where it says spec and `spec-ready`.
+
 The first real use of `factory`, run by its owner on 2026-12-02. It covers the
 design's "Done when": one real feature from `add` to a PR the owner would
 merge, with no input between approval and review, and a broken check, a
