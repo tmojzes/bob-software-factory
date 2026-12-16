@@ -41,7 +41,7 @@ func (a *app) show(ctx context.Context, args []string) error {
 		for _, path := range files {
 			intro := ""
 			if path == filepath.Join(dir, "plan.md") {
-				intro = gatesTable(dir, j.GatesBase)
+				intro = gatesTable(dir, j)
 			}
 			if err := a.print(path, intro); err != nil {
 				return fmt.Errorf("job %d: %w", id, err)
@@ -62,10 +62,12 @@ func (a *app) show(ctx context.Context, args []string) error {
 	})
 }
 
-// gatesTable tells, for each gate of the plan in dir, how it is on the base
-// commit gatesBase, what the plan chose for it, and how it did in the newest
-// round that ran the gates. It is "" if the plan cannot be read.
-func gatesTable(dir, gatesBase string) string {
+// gatesTable tells, for each gate of the job's plan in dir, how it is on the
+// base commit that the plan's states are of, what the plan chose for it, and
+// how it did in the newest round that ran the gates. Before approval, it says
+// that the choices are the planner's proposal. It is "" if the plan cannot be
+// read.
+func gatesTable(dir string, j job.Job) string {
 	data, err := os.ReadFile(filepath.Join(dir, "plan.md"))
 	if err != nil {
 		return ""
@@ -75,8 +77,8 @@ func gatesTable(dir, gatesBase string) string {
 		return ""
 	}
 	atBase := "at base"
-	if gatesBase != "" {
-		atBase = fmt.Sprintf("at base (%.12s)", gatesBase)
+	if j.GatesBase != "" {
+		atBase = fmt.Sprintf("at base (%.12s)", j.GatesBase)
 	}
 	last := lastRun(dir)
 	rows := [][]string{{"gate", atBase, "choice", "last run"}}
@@ -99,7 +101,11 @@ func gatesTable(dir, gatesBase string) string {
 		}
 		rows = append(rows, []string{"`" + plainLine(g.Command) + "`", state, plainLine(choice), run})
 	}
-	return columns(rows, " | ")
+	table := columns(rows, " | ")
+	if j.Stage == job.PlanReady && slices.ContainsFunc(p.Gates, func(g plan.Gate) bool { return g.RedAtBase }) {
+		table += "the planner proposed these choices; change them in plan.md before approving\n"
+	}
+	return table
 }
 
 // lastRun tells, by command, whether each gate passed in the newest round

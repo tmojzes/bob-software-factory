@@ -596,6 +596,31 @@ func TestShowPrintsTheGates(t *testing.T) {
 	}
 }
 
+// Before approval, the choices for the red gates are the planner's proposal,
+// and show says so under the table. After it, they are the owner's.
+func TestShowSaysTheChoicesAreProposed(t *testing.T) {
+	const proposed = "the planner proposed these choices; change them in plan.md before approving"
+	gates := "## Gates\n- `true`: green at base, must pass\n- `false`: red at base, not this task: it fails on main\n"
+	planMD := strings.Replace(planText("retry downloads"), "## Gates\n- `true`: green at base, must pass\n", gates, 1)
+	for _, c := range []struct {
+		stage job.Stage
+		want  bool
+	}{{job.PlanReady, true}, {job.Building, false}} {
+		f := newFixture(t)
+		f.add("retry downloads", c.stage)
+		writeFile(t, f.path(1, "plan.md"), planMD)
+		got := f.want(0, "show", "1").stdout
+		start := strings.Index(got, "==> "+f.path(1, "plan.md")+"\n")
+		end := strings.Index(got, "# retry downloads")
+		if start < 0 || end < start {
+			t.Fatalf("no plan in:\n%s", got)
+		}
+		if strings.Contains(got[start:end], proposed) != c.want {
+			t.Errorf("%s: the table says %q: %v, want %v:\n%s", c.stage, proposed, !c.want, c.want, got[start:end])
+		}
+	}
+}
+
 func TestShowWithoutAPlan(t *testing.T) {
 	f := newFixture(t)
 	f.want(0, "add", "retry downloads\n\nAll of them.")
