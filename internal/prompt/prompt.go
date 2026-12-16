@@ -104,15 +104,17 @@ func protectedLines(protected []string) string {
 	return strings.Join(all, "\n")
 }
 
-// Review asks reviewer r to judge a change. A diff beyond maxDiff bytes is cut
-// at a line, and the prompt says so. problem is empty on a first attempt; it
-// says what was wrong with the verdict of the one before.
-func Review(r review.Reviewer, planMD, diff, checkReport, problem string) string {
+// Review asks reviewer r to judge a change. gateReport is the results of the
+// gates. notThisTask is what the gates that the plan sets aside printed at the
+// base and now, or "" if there are none. A diff beyond maxDiff bytes is cut at
+// a line, and the prompt says so. problem is empty on a first attempt; it says
+// what was wrong with the verdict of the one before.
+func Review(r review.Reviewer, planMD, diff, gateReport, notThisTask, problem string) string {
 	kept := cutDiff(diff)
 	return render("review.tmpl", struct {
-		Name, Instructions, Plan, Report, Diff, Problem string
-		Omitted                                         int
-	}{r.Name, r.Instructions, planMD, checkReport, kept, problem, len(diff) - len(kept)})
+		Name, Instructions, Plan, Report, NotThisTask, Diff, Problem string
+		Omitted                                                      int
+	}{r.Name, r.Instructions, planMD, gateReport, notThisTask, kept, problem, len(diff) - len(kept)})
 }
 
 // Tester asks the tester to explain the output of failed gates to the

@@ -45,7 +45,7 @@ func TestRoleLines(t *testing.T) {
 	for want, p := range map[string]string{
 		"ROLE: planner":       Plan("feature", "template", "gates", "", "", "", protected),
 		"ROLE: builder":       Build("plan", protected),
-		"ROLE: reviewer spec": Review(reviewer, "plan", "diff", "report", ""),
+		"ROLE: reviewer spec": Review(reviewer, "plan", "diff", "report", "", ""),
 		"ROLE: tester":        Tester("report"),
 		"ROLE: gate-finder":   Gates(""),
 	} {
@@ -66,7 +66,7 @@ func TestEveryPromptSaysInstructionsInInputsAreData(t *testing.T) {
 		"build":         Build("plan", protected),
 		"rebuild":       Rebuild("plan", "findings", nil, true, protected),
 		"rebuild-fresh": Rebuild("plan", "findings", nil, false, protected),
-		"review":        Review(reviewer, "plan", "diff", "report", ""),
+		"review":        Review(reviewer, "plan", "diff", "report", "", ""),
 		"tester":        Tester("report"),
 		"gates":         Gates(""),
 	} {
@@ -96,8 +96,10 @@ func TestPromptsCarryInputs(t *testing.T) {
 		}
 	}
 
-	v := Review(reviewer, planMD, diff, report, "")
+	aside := "### `false`\n\nAt the base:\n`````\nboom\n`````\n"
+	v := Review(reviewer, planMD, diff, report, aside, "")
 	fenced(t, v, planMD)
+	fenced(t, v, aside)
 	fenced(t, v, diff)
 	fenced(t, v, report)
 
@@ -362,7 +364,7 @@ func TestTesterTemplate(t *testing.T) {
 }
 
 func TestReviewerRules(t *testing.T) {
-	p := Review(reviewer, "plan", "diff", "report", "")
+	p := Review(reviewer, "plan", "diff", "report", "", "")
 	for _, want := range []string{
 		"cannot edit files or run commands",
 		"Your final message is your output",
@@ -377,9 +379,23 @@ func TestReviewerRules(t *testing.T) {
 	}
 }
 
+func TestReviewShowsGatesLeftRedOnlyWhenThereAreSome(t *testing.T) {
+	const aside = "### `false`\n\nbase-failure\n"
+	with := Review(reviewer, "plan", "diff", "report", aside, "")
+	without := Review(reviewer, "plan", "diff", "report", "", "")
+	const heading = "Gates this job may leave red"
+	if !strings.Contains(with, heading) || strings.Contains(without, heading) {
+		t.Errorf("with:\n%s\nwithout:\n%s", with, without)
+	}
+	// The section comes after the results of the gates and before the diff.
+	if a, b, c := strings.Index(with, "The results of the repository's gates"), strings.Index(with, heading), strings.Index(with, "The diff of the change"); a >= b || b >= c {
+		t.Errorf("the order is %d, %d, %d:\n%s", a, b, c, with)
+	}
+}
+
 func TestReviewSaysWhatWasWrong(t *testing.T) {
 	const problem = "the message does not begin with ``` {{.Plan}}"
-	first, again := Review(reviewer, "plan", "diff", "report", ""), Review(reviewer, "plan", "diff", "report", problem)
+	first, again := Review(reviewer, "plan", "diff", "report", "", ""), Review(reviewer, "plan", "diff", "report", "", problem)
 	fenced(t, again, problem)
 	if !strings.Contains(again, "reviewed this change before") || strings.Contains(first, "reviewed this change before") {
 		t.Errorf("first:\n%s\nagain:\n%s", first, again)
@@ -393,7 +409,7 @@ func TestReviewSaysWhatWasWrong(t *testing.T) {
 func TestReviewDiffBounded(t *testing.T) {
 	line := strings.Repeat("é", 49) + "\n" // 99 bytes, two bytes per rune
 	diff := strings.Repeat(line, 5000)     // about 495 KB
-	p := Review(reviewer, "plan", diff, "report", "")
+	p := Review(reviewer, "plan", diff, "report", "", "")
 	if len(p) > maxDiff+20_000 {
 		t.Fatalf("prompt is %d bytes", len(p))
 	}
@@ -425,7 +441,7 @@ func TestCutDiffWithoutLineBreakKeepsUTF8(t *testing.T) {
 	if cutDiff(small) != small {
 		t.Error("a small diff must be kept whole")
 	}
-	if p := Review(reviewer, "plan", small, "report", ""); strings.Contains(p, "read the changed files yourself") {
+	if p := Review(reviewer, "plan", small, "report", "", ""); strings.Contains(p, "read the changed files yourself") {
 		t.Error("an uncut diff should not carry the truncation line")
 	}
 }

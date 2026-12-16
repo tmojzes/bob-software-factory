@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/fakegw"
 	"github.com/tmojzes/bob-software-factory/internal/job"
@@ -510,5 +511,76 @@ func TestFindingsOfInterruptedReviewDoNotStay(t *testing.T) {
 	f.steps(h, job.Publishing)
 	if exists(f.path(1, "rounds/1/findings.md")) {
 		t.Error("the next build would start from them")
+	}
+}
+
+// A gate that prints the same old failure on the base and the job, and one more
+// where the job has made a.go.
+const worseOnTheJob = "echo base-failure; if test -f a.go; then echo new-failure in a.go; fi; exit 1"
+
+func TestReviewersSeeNotThisTaskGates(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true", "` + worseOnTheJob + `"`)
+	f.bobs([]answer{{Sh: strings.ReplaceAll(work, "work.txt", "a.go")}}, nil)
+	h := f.building(withGates("- `true`: green at base, must pass", "- `"+worseOnTheJob+"`: red at base, not this task: it fails on main"))
+	f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+	calls := callsTo(t, "reviewer")
+	if len(calls) != 3 {
+		t.Fatalf("%d calls", len(calls))
+	}
+	for _, c := range calls {
+		contains(t, c.Prompt, "Gates this job may leave red", "Files the job changed", "- a.go")
+		_, section, ok := strings.Cut(c.Prompt, "Gates this job may leave red")
+		if !ok {
+			t.Fatal("no section")
+		}
+		section, _, _ = strings.Cut(section, "The diff of the change")
+		// The command is in the heading, before both outputs.
+		_, outputs, _ := strings.Cut(section, "At the base:")
+		base, now, ok := strings.Cut(outputs, "Now:")
+		if !ok || !strings.Contains(base, "base-failure") || strings.Contains(base, "new-failure") || !strings.Contains(now, "new-failure in a.go") {
+			t.Errorf("the section does not tell the base from the job:\n%s", section)
+		}
+		// The gate's own line says that it is not this task, with no output.
+		contains(t, c.Prompt, ", not this task")
+		if strings.Contains(c.Prompt, "### Failed:") {
+			t.Errorf("a gate that is not this task is shown as a failure:\n%s", c.Prompt)
+		}
+	}
+}
+
+func TestReviewersSeeNoSectionWithoutNotThisTaskGates(t *testing.T) {
+	f := newFixture(t)
+	f.bobs(works, nil)
+	f.steps(f.reviewingJob(), job.Publishing)
+	for _, c := range callsTo(t, "reviewer") {
+		if strings.Contains(c.Prompt, "Gates this job may leave red") {
+			t.Errorf("the prompt has a section for gates that may stay red:\n%s", c.Prompt)
+		}
+	}
+}
+
+func TestNotThisTaskReport(t *testing.T) {
+	dir := t.TempDir()
+	log := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		writeFile(t, path, text)
+		return path
+	}
+	base := baseRun{Outcomes: []check.Outcome{
+		{Command: "lint", ExitCode: 1, OutputPath: log("base-lint", "old ``` problem\n")},
+		{Command: "test", ExitCode: 0, OutputPath: log("base-test", "ok\n")},
+	}}
+	now := []check.Outcome{
+		{Command: "lint", ExitCode: 1, OutputPath: log("now-lint", "old ``` problem\nnew problem\n")},
+		{Command: "test", ExitCode: 0, OutputPath: log("now-test", "ok\n")},
+	}
+	if got := notThisTaskReport(base, now, nil, []string{"a.go"}); got != "" {
+		t.Errorf("no gate is set aside, and the report is %q", got)
+	}
+	got := notThisTaskReport(base, now, map[string]bool{"lint": true}, []string{"a.go", "b/c.go"})
+	contains(t, got, "`lint`", "- a.go", "- b/c.go", "old ``` problem", "new problem")
+	if strings.Contains(got, "`test`") {
+		t.Errorf("a gate that must pass is in the report:\n%s", got)
 	}
 }

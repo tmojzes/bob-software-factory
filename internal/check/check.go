@@ -244,6 +244,10 @@ func ReportAside(outcomes []Outcome, aside map[string]bool) string {
 	return b.String()
 }
 
+// Tail is the end of an outcome's output, as Report shows it: the last lines,
+// printable. cut says that something earlier is left out.
+func Tail(o Outcome) (text string, cut bool, err error) { return tail(o.OutputPath) }
+
 // tail returns the last tailLines lines of the file, printable, reading no
 // more than tailBytes from its end. cut says that something earlier is left
 // out.

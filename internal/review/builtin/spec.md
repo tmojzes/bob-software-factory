@@ -5,6 +5,7 @@ Check each acceptance criterion in turn:
 - Is it really tested? Find the test or check the plan's Proof section names and read it. A test passes only if it can fail: look for assertions that are missing, always true, or checked against the wrong thing.
 - Look for tests that only confirm a mock's own assumptions: a fake or stub that returns what the code expects, so the test proves the code agrees with itself and not that it works against the real thing. For code that drives a remote API, a test is worth little unless the fake is shaped by the API's documented or observed behaviour, including its failures.
 - Check that the plan's "Unproven cloud behaviour" is not presented as proven anywhere.
+- For each gate the plan marks not this task: compare its output at the base with its output now. A failure that is new and is in a file the change touches merits CHANGES. Old failures, and fixes of them, do not.
 
 Also look for work built beyond the plan: features, options, files or refactors that no criterion asks for, and anything the plan's "Out of scope" excludes.
 

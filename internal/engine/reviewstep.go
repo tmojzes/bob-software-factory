@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
@@ -84,7 +85,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	if err := e.killLeftovers(j.ID); err != nil {
 		return halt(ctx, h, err)
 	}
-	planMD, _, err := e.approvedPlan(*j)
+	planMD, approved, err := e.approvedPlan(*j)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -126,7 +127,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 		return halt(ctx, h, err)
 	}
 	e.say("job %d: reviewing, round %d", j.ID, j.Round)
-	if err := e.askAll(ctx, h, cfg, repo, planMD, reviewers); err != nil {
+	if err := e.askAll(ctx, h, cfg, repo, planMD, approved, reviewers); err != nil {
 		return halt(ctx, h, err)
 	}
 	return e.concludeReview(ctx, h, repo, reviewers, cfg.AutoPublish)
@@ -323,7 +324,7 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*re
 // askAll asks the reviewers that have no review yet, and once more those
 // whose verdict cannot be used and those for whom Bob failed. How it went is
 // in the reviewers: an error means that it could not be recorded.
-func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, planMD string, reviewers []*reviewing) error {
+func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, planMD string, approved plan.Plan, reviewers []*reviewing) error {
 	diff, err := repo.Diff(ctx, h.Job.CheckedBase)
 	if err != nil {
 		return err
@@ -332,14 +333,19 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, r
 	if err != nil {
 		return err
 	}
-	report := check.Report(outcomes)
+	aside := notThisTask(mustPass(approved))
+	report := check.ReportAside(outcomes, aside)
+	notThis, err := e.leftRed(ctx, h.Job, cfg, repo, outcomes, aside)
+	if err != nil {
+		return err
+	}
 	for attempt := range reviewAttempts {
 		var asked []*reviewing
 		var prompts []string
 		for _, r := range reviewers {
 			if attempt == 0 && r.message == "" || attempt > 0 && r.retriable() {
 				asked = append(asked, r)
-				prompts = append(prompts, prompt.Review(r.Reviewer, planMD, diff, report, r.problem()))
+				prompts = append(prompts, prompt.Review(r.Reviewer, planMD, diff, report, notThis, r.problem()))
 			}
 		}
 		if len(asked) == 0 {
@@ -356,6 +362,111 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, r
 		}
 	}
 	return nil
+}
+
+// leftRed is what the reviewers are shown of the gates in aside: see
+// notThisTaskReport. It is "" when there are none.
+func (e *Engine) leftRed(ctx context.Context, j job.Job, cfg config.Config, repo *gitx.Checkout, outcomes []check.Outcome, aside map[string]bool) (string, error) {
+	if len(aside) == 0 {
+		return "", nil
+	}
+	base, err := e.baseGates(ctx, cfg, j.GatesBase)
+	if err != nil {
+		return "", err
+	}
+	changed, err := repo.ChangedPaths(ctx, j.CheckedBase)
+	if err != nil {
+		return "", err
+	}
+	return notThisTaskReport(base, outcomes, aside, changed), nil
+}
+
+// maxChanged is how many changed files notThisTaskReport lists.
+const maxChanged = 200
+
+// notThisTaskReport tells what each gate in keep printed on the base and
+// what it prints now, as the end of its output, and which files the job
+// changed. A reviewer sets the two against each other: a failure that is new,
+// in a changed file, is the job's. It is "" when keep has no gate of now.
+func notThisTaskReport(base baseRun, now []check.Outcome, keep map[string]bool, changed []string) string {
+	var b strings.Builder
+	for _, o := range now {
+		if !keep[o.Command] {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("Files the job changed:\n")
+			for _, path := range changed[:min(len(changed), maxChanged)] {
+				fmt.Fprintf(&b, "- %s\n", oneLine(path))
+			}
+			if len(changed) > maxChanged {
+				fmt.Fprintf(&b, "- and %d more\n", len(changed)-maxChanged)
+			}
+		}
+		fmt.Fprintf(&b, "\n### %s\n\n", codeSpan(oneLine(o.Command)))
+		was := slices.IndexFunc(base.Outcomes, func(w check.Outcome) bool { return w.Command == o.Command })
+		if was < 0 {
+			b.WriteString("At the base: the gate did not run there.\n\n")
+		} else {
+			writeOutput(&b, "At the base:", base.Outcomes[was])
+		}
+		writeOutput(&b, "Now:", o)
+	}
+	return b.String()
+}
+
+// writeOutput says how a gate ended, and gives the end of its output.
+func writeOutput(b *strings.Builder, label string, o check.Outcome) {
+	how := fmt.Sprintf("failed, exit %d", o.ExitCode)
+	switch {
+	case o.Passed():
+		how = "passed"
+	case o.TimedOut:
+		how = "timed out"
+	case o.ExitCode < 0:
+		how = "killed by a signal"
+	}
+	fmt.Fprintf(b, "%s %s.\n", label, how)
+	text, cut, err := check.Tail(o)
+	switch {
+	case err != nil:
+		b.WriteString("Its output cannot be read.\n")
+	case text == "":
+		b.WriteString("It wrote no output.\n")
+	default:
+		if cut {
+			b.WriteString("The end of its output:\n")
+		}
+		fence := strings.Repeat("`", max(3, longestBackticks(text)+1))
+		fmt.Fprintf(b, "%s\n%s\n%s\n", fence, text, fence)
+	}
+	b.WriteString("\n")
+}
+
+// longestBackticks is the length of the longest run of backticks in s.
+func longestBackticks(s string) int {
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return longest
+}
+
+// oneLine puts s, which may span lines, on one.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// codeSpan quotes s as inline code, whatever backticks it holds.
+func codeSpan(s string) string {
+	ticks := strings.Repeat("`", longestBackticks(s)+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " "
+	}
+	return ticks + s + ticks
 }
 
 func names(reviewers []*reviewing) string {
