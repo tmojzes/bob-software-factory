@@ -69,9 +69,12 @@ func (a *app) init(ctx context.Context, _ []string) error {
 	}
 	model := cmp.Or(a.model, defaultModel)
 	a.stdout.printf("%s reads the repo to propose its gates\n", model)
-	p, unread, err := proposeGates(ctx, runner, owner, model, defaults.Limits)
+	p, unread, stale, err := proposeGates(ctx, runner, owner, model, defaults.Limits)
 	if err != nil {
 		return err
+	}
+	if stale != nil {
+		a.stderr.printf("warning: %s. Delete it by hand: it may hold files of your repo that the model read.\n", oneLine(stale.Error()))
 	}
 	if p.Base != "" {
 		known, err := owner.IsRemoteBranch(ctx, p.Base)
@@ -146,20 +149,30 @@ func initDefaults(profile string) (config.Config, error) {
 // and asks once more if its reply could not be read. unread is why the last
 // reply could not be. The gate finder reads the files committed at HEAD, in a
 // copy of them: not the owner's working tree, its .git or files that are not
-// committed.
-func proposeGates(ctx context.Context, runner *runtime.Runner, owner gitx.Owner, model string, limits config.Limits) (p proposal, unread, err error) {
+// committed. The copy is removed after. If that fails and nothing else did,
+// stale says which folder is left: the proposal is still good.
+func proposeGates(ctx context.Context, runner *runtime.Runner, owner gitx.Owner, model string, limits config.Limits) (p proposal, unread, stale, err error) {
 	tmp, err := os.MkdirTemp("", "factory-init-")
 	if err != nil {
-		return proposal{}, nil, err
+		return proposal{}, nil, nil, err
 	}
-	defer func() { err = errors.Join(err, gitx.RemoveTree(tmp)) }()
+	defer func() {
+		rmErr := gitx.RemoveTree(tmp)
+		switch {
+		case rmErr == nil:
+		case err != nil:
+			err = errors.Join(err, rmErr)
+		default:
+			stale = fmt.Errorf("%s could not be removed: %w", tmp, rmErr)
+		}
+	}()
 	dir, err := owner.Snapshot(ctx, filepath.Join(tmp, "repo"))
 	if err != nil {
-		return proposal{}, nil, err
+		return proposal{}, nil, nil, err
 	}
 	logs := filepath.Join(tmp, "logs")
 	if err := os.Mkdir(logs, 0o700); err != nil {
-		return proposal{}, nil, err
+		return proposal{}, nil, nil, err
 	}
 	parseError := ""
 	for i := range gateAttempts {
@@ -174,17 +187,17 @@ func proposeGates(ctx context.Context, runner *runtime.Runner, owner gitx.Owner,
 			TranscriptPath: filepath.Join(logs, fmt.Sprintf("gates-%d.jsonl", i+1)),
 		})
 		if ctx.Err() != nil {
-			return proposal{}, nil, ctx.Err()
+			return proposal{}, nil, nil, ctx.Err()
 		}
 		if err != nil {
-			return proposal{}, nil, stepError(err, "init")
+			return proposal{}, nil, nil, stepError(err, "init")
 		}
 		if p, unread = parseProposal(res.Final); unread == nil {
-			return p, nil, nil
+			return p, nil, nil, nil
 		}
 		parseError = unread.Error()
 	}
-	return proposal{}, unread, nil
+	return proposal{}, unread, nil, nil
 }
 
 // localConfigPath is the owner's local config for the repo, if there is one.

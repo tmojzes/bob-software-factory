@@ -464,6 +464,42 @@ func TestInitLocalCancelled(t *testing.T) {
 	}
 }
 
+// A folder of init's that cannot be removed does not undo a good proposal: the
+// file is written, and one line says which folder to delete.
+func TestInitWritesWhenItsTempFolderStays(t *testing.T) {
+	f := newRepo(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	f.rules(rule{Match: "ROLE: gate-finder", Responses: []answer{{Final: taskGates, Delay: time.Second}}})
+	done := make(chan result, 1)
+	go func() { done <- runMain(t.Context(), "init", "--profile", "litellm") }()
+	for len(f.gw.Calls()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// A file that cannot be removed keeps the folder it is in.
+	stays, err := filepath.Glob(filepath.Join(tmp, "factory-init-*", "repo", "files", "go.mod"))
+	if err != nil || len(stays) != 1 {
+		t.Fatalf("snapshot files = %v, %v", stays, err)
+	}
+	if !makeImmutable(t, stays[0]) {
+		t.Skip("a file cannot be made immutable here")
+	}
+	t.Cleanup(func() { clearImmutable(t, stays[0]) })
+	folder := strings.TrimSuffix(stays[0], "/repo/files/go.mod")
+	r := <-done
+	if r.code != 0 {
+		t.Fatalf("%v", r)
+	}
+	oneLineWith(t, r.stderr, "warning", folder, "by hand", "files")
+	text, cfg := f.read()
+	if !slices.Equal(cfg.Gates, []string{"task lint", "task test"}) || !strings.Contains(r.stdout, "wrote "+filepath.Join(f.owner, initFile)) {
+		t.Errorf("config = %+v\n%s\n%s", cfg, text, r.stdout)
+	}
+	if !exists(folder) {
+		t.Errorf("%s was removed", folder)
+	}
+}
+
 // What the gateway says is wrong is told, and nothing is written.
 func TestInitGatewayFails(t *testing.T) {
 	f := newRepo(t)
