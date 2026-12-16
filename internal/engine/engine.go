@@ -8,10 +8,10 @@
 // object store or refs, and not files that are ignored, untracked or in an
 // embedded repository. So the program takes only commits from the clone, and
 // merges the base branch, and what others pushed to the job's branch at
-// origin, looks for protected paths and runs the checks in a
+// origin, looks for protected paths and runs the gates in a
 // repository of its own, the job's verify directory, made afresh each time.
 // What is published is the commit that passed there. The reviewers read a fresh
-// checkout of it, with nothing that the checks have left.
+// checkout of it, with nothing that the gates have left.
 //
 // Nor may anything in there make the program change files elsewhere. Once it
 // has made the clone, its own git writes nothing in it, and runs no command
@@ -22,7 +22,7 @@
 // the verify directory.
 //
 // Out of scope is a builder that writes outside its clone, since the owner
-// chose to run it without isolation, and so is committed code or a check
+// chose to run it without isolation, and so is committed code or a gate
 // that reads or writes a path outside its checkout. That is in the diff, which
 // the reviewers and the owner read. Committed symbolic links are not a way
 // out of the checkout: one that the job adds or changes may not be absolute or
@@ -461,8 +461,8 @@ func (e *Engine) configChanged(ctx context.Context, j job.Job) (bool, error) {
 	return hash != j.ConfigHash, err
 }
 
-// errConfigChanged is why a job whose config has changed goes back to its checks.
-var errConfigChanged = errors.New("the config has changed since the checks")
+// errConfigChanged is why a job whose config has changed goes back to its gates.
+var errConfigChanged = errors.New("the config has changed since the gates")
 
 // memoryDir is the directory of one agent's memory in a job.
 func (e *Engine) memoryDir(id int, agent runtime.Agent) string {

@@ -158,7 +158,7 @@ func TestLocalConfigEditedAfterChecks(t *testing.T) {
 				if len(f.pushes()) != 0 || len(fakebin.GHCalls(t)) != 0 {
 					t.Errorf("pushed %v, gh calls %+v", f.pushes(), fakebin.GHCalls(t))
 				}
-				contains(t, f.out.String(), "the config has changed since the checks")
+				contains(t, f.out.String(), "the config has changed since the gates")
 				// The checks record the config as it is now.
 				if j := f.steps(h, job.Reviewing, job.Publishing); j.ConfigHash == before.ConfigHash || !strings.HasPrefix(j.ConfigHash, "local:") {
 					t.Errorf("job = %+v, before %+v", j, before)
@@ -534,5 +534,5 @@ exec '`+filepath.Join(real, "git")+`' "$@"
 	if n := len(callsTo(t, "reviewer")); n != 0 {
 		t.Errorf("%d reviewer calls", n)
 	}
-	contains(t, f.out.String(), "back to the checks: the config has changed since the checks")
+	contains(t, f.out.String(), "back to the gates: the config has changed since the gates")
 }

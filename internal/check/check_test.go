@@ -479,7 +479,7 @@ func TestReportCommandWithBackticksAndNewlines(t *testing.T) {
 
 func TestReportNothingRanIsNotAPass(t *testing.T) {
 	r := Report(nil)
-	if strings.Contains(r, "PASS") || !strings.Contains(strings.ToLower(r), "no checks") {
+	if strings.Contains(r, "PASS") || !strings.Contains(strings.ToLower(r), "no gates") {
 		t.Errorf("report = %q", r)
 	}
 }

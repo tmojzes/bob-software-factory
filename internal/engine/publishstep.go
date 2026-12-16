@@ -18,11 +18,11 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/review"
 )
 
-// maxBaseReturns is how often a job may go back to its checks because the
+// maxBaseReturns is how often a job may go back to its gates because the
 // base branch has moved. On a busy one it would never be published otherwise.
 const maxBaseReturns = 3
 
-// maxTail is how many bytes of a check's output the PR shows at most, and
+// maxTail is how many bytes of a gate's output the PR shows at most, and
 // maxTailLines how many lines.
 const (
 	maxTail      = 8 << 10
@@ -30,7 +30,7 @@ const (
 )
 
 // errUnproven means there is no proof that the commit to publish has passed
-// the checks and all reviewers.
+// the gates and all reviewers.
 var errUnproven = errors.New("the commit may not be published")
 
 // proof is the evidence that a commit may be published.
@@ -46,7 +46,7 @@ type proof struct {
 	messages map[string]string
 }
 
-// publishStep pushes the commit that has passed the checks and all reviewers,
+// publishStep pushes the commit that has passed the gates and all reviewers,
 // and opens a PR for it or updates the one there is. It may be repeated at any
 // point. Without proof it pushes nothing and calls gh for nothing.
 func (e *Engine) publishStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
@@ -114,10 +114,10 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		return proof{}, fmt.Errorf("%w: "+format, append([]any{errUnproven}, args...)...)
 	}
 	if j.CheckedHead == "" || j.CheckedBase == "" {
-		return missing("no commit has passed the checks")
+		return missing("no commit has passed the gates")
 	}
 	if j.ReviewedHead != j.CheckedHead {
-		return missing("%s has passed the checks, but the reviewers have passed %q", j.CheckedHead, j.ReviewedHead)
+		return missing("%s has passed the gates, but the reviewers have passed %q", j.CheckedHead, j.ReviewedHead)
 	}
 	current, err := e.planCurrent(ctx, h)
 	if err != nil {
@@ -168,7 +168,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	}
 	for _, o := range p.outcomes {
 		if !o.Passed() {
-			return missing("the check %q has not passed", o.Command)
+			return missing("the gate %q has not passed", o.Command)
 		}
 	}
 	if len(p.cfg.Reviewers) == 0 {
@@ -230,7 +230,7 @@ func (e *Engine) baseMoved(ctx context.Context, p proof, branch string) (bool, e
 // asked what it has, before and after: what a push that was interrupted, or
 // that failed, has done there cannot be known otherwise, and what is there has
 // to be in all later commits, since nothing is ever forced: if it is not, the
-// job goes back to its checks, which merge it. If the push fails for a reason
+// job goes back to its gates, which merge it. If the push fails for a reason
 // that is the job's own, the job is stuck.
 func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) error {
 	j := &h.Job
@@ -277,7 +277,7 @@ func (e *Engine) push(ctx context.Context, h *job.Handle, host string, p proof) 
 
 // builtOn tells whether the commit to publish has at, what origin has on the
 // job's branch, in its history, so that a push of it is not forced. If not,
-// the job goes back to its checks, which merge at, so each commit that arrives
+// the job goes back to its gates, which merge at, so each commit that arrives
 // at origin leads here once at most.
 func (e *Engine) builtOn(ctx context.Context, h *job.Handle, p proof, at string) (bool, error) {
 	if at == "" {
@@ -328,7 +328,7 @@ func (e *Engine) notPublished(ctx context.Context, h *job.Handle, host string, e
 }
 
 // body is the description of the PR. It is errUnproven if the output of a
-// check cannot be read.
+// gate cannot be read.
 func (e *Engine) body(ctx context.Context, p proof) (string, error) {
 	paths, err := p.repo.ChangedPaths(ctx, p.base)
 	if err != nil {
@@ -343,9 +343,9 @@ func (e *Engine) body(ctx context.Context, p proof) (string, error) {
 	}
 	tails := map[string]string{}
 	for _, o := range p.outcomes {
-		// The checks write it again.
+		// The gates write it again.
 		if tails[o.Command], err = tail(o.OutputPath); err != nil {
-			return "", fmt.Errorf("%w: the output of the check %q cannot be read: %v", errUnproven, o.Command, err)
+			return "", fmt.Errorf("%w: the output of the gate %q cannot be read: %v", errUnproven, o.Command, err)
 		}
 	}
 	return forge.Body(forge.Evidence{

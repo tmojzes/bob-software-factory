@@ -40,7 +40,7 @@ const (
 var errPlanChanged = errors.New("the plan has changed since it was approved")
 
 // buildStep has the builder implement the plan, or fix what the last round
-// found, and moves the job on to its checks. It may be repeated at any point:
+// found, and moves the job on to its gates. It may be repeated at any point:
 // what an interrupted attempt committed is still on the branch, and the
 // findings and notes are kept until the builder has finished.
 func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
@@ -256,7 +256,7 @@ func cut(s string, n int) string {
 	return s
 }
 
-// forgetResults makes earlier checks and reviews of the job stop counting.
+// forgetResults makes earlier gate runs and reviews of the job stop counting.
 func forgetResults(j *job.Job) {
 	j.CheckedHead, j.CheckedBase, j.ConfigHash, j.ReviewedHead = "", "", "", ""
 }

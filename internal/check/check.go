@@ -1,5 +1,5 @@
-// Package check runs a repo's own checks (build, tests, lint) and records
-// what happened. A check that could not run is never reported as a pass.
+// Package check runs a repo's own gates (build, tests, lint) and records
+// what happened. A gate that could not run is never reported as a pass.
 package check
 
 import (
@@ -24,14 +24,14 @@ const (
 
 	resultsFile = "checks.json"
 
-	// tailLines is how many lines of a failed check's output Report shows.
+	// tailLines is how many lines of a failed gate's output Report shows.
 	tailLines = 200
 	// tailBytes bounds what Report reads from the end of a log, so that a
 	// huge log, or one huge line, costs little.
 	tailBytes = 128 << 10
 )
 
-// Outcome is what one check did. ExitCode is -1 when a signal ended it.
+// Outcome is what one gate did. ExitCode is -1 when a signal ended it.
 type Outcome struct {
 	Command  string `json:"command"`
 	ExitCode int    `json:"exitCode"`
@@ -42,7 +42,7 @@ type Outcome struct {
 	TimedOut   bool   `json:"timedOut"`
 }
 
-// Passed reports whether the check ran to an exit code of 0 in time.
+// Passed reports whether the gate ran to an exit code of 0 in time.
 func (o Outcome) Passed() bool { return o.ExitCode == 0 && !o.TimedOut }
 
 var staleLog = regexp.MustCompile(`^[0-9]+\.log$`)
@@ -50,24 +50,24 @@ var staleLog = regexp.MustCompile(`^[0-9]+\.log$`)
 // Run runs each command with sh -c in dir, one after another, each with its
 // own timeout. The combined output of the nth goes to <outDir>/<n>.log as it
 // arrives, and the outcomes so far go to <outDir>/checks.json after every
-// check. The environment is inherited, but for the key for Bob.
+// gate. The environment is inherited, but for the key for Bob.
 //
-// A failing check, a timeout and a signal each end up in the Outcome, and
-// the next check still runs. A cancelled ctx stops the run: the error wraps
-// ctx's error, and the outcomes are those of the checks that had finished.
-// So does anything that stops a check from being run or recorded.
+// A failing gate, a timeout and a signal each end up in the Outcome, and
+// the next gate still runs. A cancelled ctx stops the run: the error wraps
+// ctx's error, and the outcomes are those of the gates that had finished.
+// So does anything that stops a gate from being run or recorded.
 func Run(ctx context.Context, dir string, commands []string, outDir, pidFile string, timeout time.Duration) ([]Outcome, error) {
 	if len(commands) == 0 {
-		return nil, errors.New("no checks to run")
+		return nil, errors.New("no gates to run")
 	}
 	for i, c := range commands {
 		// sh -c "" succeeds without checking anything.
 		if strings.TrimSpace(c) == "" {
-			return nil, fmt.Errorf("check %d is empty", i+1)
+			return nil, fmt.Errorf("gate %d is empty", i+1)
 		}
 	}
 	if timeout <= 0 {
-		return nil, errors.New("no timeout given for the checks")
+		return nil, errors.New("no timeout given for the gates")
 	}
 	if err := os.MkdirAll(outDir, dirPerm); err != nil {
 		return nil, err
@@ -80,11 +80,11 @@ func Run(ctx context.Context, dir string, commands []string, outDir, pidFile str
 	for i, command := range commands {
 		n := i + 1
 		if err := ctx.Err(); err != nil {
-			return outcomes, fmt.Errorf("stopped before check %d (%s): %w", n, command, err)
+			return outcomes, fmt.Errorf("stopped before gate %d (%s): %w", n, command, err)
 		}
 		o, err := runOne(ctx, dir, command, filepath.Join(outDir, fmt.Sprintf("%d.log", n)), pidFile, timeout)
 		if err != nil {
-			return outcomes, fmt.Errorf("check %d (%s): %w", n, command, err)
+			return outcomes, fmt.Errorf("gate %d (%s): %w", n, command, err)
 		}
 		outcomes = append(outcomes, o)
 		if err := save(filepath.Join(outDir, resultsFile), outcomes); err != nil {
@@ -132,7 +132,7 @@ func runOne(ctx context.Context, dir, command, logPath, pidFile string, timeout 
 	closeErr := log.Close()
 
 	if err != nil && ctx.Err() != nil {
-		// The run was cut short; that is no verdict on this check, whether
+		// The run was cut short; that is no verdict on this gate, whether
 		// proc calls it a cancel or, for a deadline, a timeout.
 		if !errors.Is(err, ctx.Err()) {
 			err = errors.Join(ctx.Err(), err)
@@ -191,14 +191,14 @@ func save(path string, outcomes []Outcome) error {
 	return nil
 }
 
-// Report describes outcomes in Markdown: a line per check, then the last
+// Report describes outcomes in Markdown: a line per gate, then the last
 // lines of the output of each one that failed.
 func Report(outcomes []Outcome) string {
 	if len(outcomes) == 0 {
-		return "No checks ran.\n"
+		return "No gates ran.\n"
 	}
 	var b strings.Builder
-	b.WriteString("## Checks\n\n")
+	b.WriteString("## Gates\n\n")
 	for _, o := range outcomes {
 		status, how := "PASS", fmt.Sprintf("exit %d", o.ExitCode)
 		if !o.Passed() {
@@ -222,7 +222,7 @@ func Report(outcomes []Outcome) string {
 		case err != nil:
 			fmt.Fprintf(&b, "The output cannot be read (%s).\n", printable(err.Error()))
 		case text == "":
-			b.WriteString("The check wrote no output.\n")
+			b.WriteString("The gate wrote no output.\n")
 		default:
 			what := "Output"
 			if cut {

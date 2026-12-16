@@ -46,7 +46,7 @@ func TestBodyOrder(t *testing.T) {
 		"Make downloads retry.",
 		"## Unproven behaviour", "- retries are not tested", "- timeouts are not tested",
 		"## Protected files changed", "+x",
-		"1 of 3 checks passed:", "`go vet ./...`: fail (exit 1)", "`sleep 99`: timed out",
+		"1 of 3 gates passed:", "`go vet ./...`: fail (exit 1)", "`sleep 99`: timed out",
 		"Reviews: correctness: APPROVE: fine", "security: REJECT: leaks",
 		"<summary>The full plan</summary>", "Do the thing.",
 	}
@@ -63,7 +63,7 @@ func TestBodyOrder(t *testing.T) {
 	}
 	for _, want := range []string{"<summary>Output of go vet ./...</summary>", "```\nvet output\n```\n"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("checks lack %q:\n%s", want, body)
+			t.Errorf("gates lack %q:\n%s", want, body)
 		}
 	}
 }
@@ -84,7 +84,7 @@ func TestBodyMentionsNoJobFolder(t *testing.T) {
 
 func TestBodyLeavesOutWhatIsNotThere(t *testing.T) {
 	body := Body(Evidence{Goal: "Do the thing."})
-	for _, want := range []string{"## Unproven behaviour", "Protected files", "checks passed", "Reviews:", "The full plan"} {
+	for _, want := range []string{"## Unproven behaviour", "Protected files", "gates passed", "Reviews:", "The full plan"} {
 		if strings.Contains(body, want) {
 			t.Errorf("body has %q without content:\n%s", want, body)
 		}
@@ -277,7 +277,7 @@ func TestBodyKeepsReviewerNamesAndCommandsInertInHeadingsAndSummaries(t *testing
 	if !strings.Contains(body, nameSummary) {
 		t.Errorf("the reviewer's summary is not escaped:\n%s", body)
 	}
-	// The command is code in the checks line, and the output is fenced.
+	// The command is code in the gates line, and the output is fenced.
 	rest := strings.NewReplacer(summaryLine, "", "```\nout\n```\n", "").Replace(body)
 	rest = strings.Replace(rest, nameSummary, "<summary>reviewer-x", 1)
 	inert(t, rest)
@@ -297,10 +297,10 @@ func TestBodyEscapesCommandsInTheChecksLine(t *testing.T) {
 	cs := []check.Outcome{{Command: "echo a | wc -l\nmake `x`", ExitCode: 1}}
 	body := Body(Evidence{Checks: cs})
 	if !strings.Contains(body, "``echo a | wc -l make `x```") && !strings.Contains(body, "`` echo a | wc -l make `x` ``") {
-		t.Errorf("command is not shown as it is in the checks line:\n%s", body)
+		t.Errorf("command is not shown as it is in the gates line:\n%s", body)
 	}
 	if !strings.Contains(body, ": fail (exit 1)") {
-		t.Errorf("the failing check is not named:\n%s", body)
+		t.Errorf("the failing gate is not named:\n%s", body)
 	}
 }
 
@@ -318,12 +318,12 @@ func TestBodyLeadsWithTheGoal(t *testing.T) {
 func TestBodyNamesChecksThatDidNotPass(t *testing.T) {
 	cs := []check.Outcome{{Command: "make build", ExitCode: 2}, {Command: "make test"}}
 	body := Body(Evidence{Checks: cs, CheckTails: map[string]string{"make build": "boom"}})
-	for _, want := range []string{"1 of 2 checks passed:", "`make build`: fail (exit 2)"} {
+	for _, want := range []string{"1 of 2 gates passed:", "`make build`: fail (exit 2)"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "All 2 checks passed.") {
+	if strings.Contains(body, "All 2 gates passed.") {
 		t.Errorf("body:\n%s", body)
 	}
 }
@@ -354,7 +354,7 @@ func evidenceOf(tails, diff, plan int) Evidence {
 func mustKeep(t *testing.T, body string) {
 	t.Helper()
 	for _, want := range []string{
-		"Keep the goal in view.", "All 3 checks passed.",
+		"Keep the goal in view.", "All 3 gates passed.",
 		"APPROVE: ok", "REJECT: no", "reasons", "unproven one", "unproven two",
 	} {
 		if !strings.Contains(body, want) {
@@ -465,8 +465,8 @@ func TestBodyReducesVerdictsToTheirFirstLineWhenNothingElseCanGo(t *testing.T) {
 	if strings.Contains(body, "a long explanation") {
 		t.Error("verdicts were not reduced")
 	}
-	if !strings.Contains(body, "All 1 checks passed.") {
-		t.Error("the checks line was cut")
+	if !strings.Contains(body, "All 1 gates passed.") {
+		t.Error("the gates line was cut")
 	}
 }
 

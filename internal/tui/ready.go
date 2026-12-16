@@ -30,7 +30,7 @@ const (
 	checksJSON    = "checks.json"
 	reviewPrefix  = "review-"
 	// verifyDirName is the engine's own checkout, which holds the commit that
-	// passed the checks.
+	// passed the gates.
 	verifyDirName = "verify"
 )
 
@@ -111,7 +111,7 @@ type readyReview struct {
 	text    string
 }
 
-// readyCheck is one check of the checked round, with the end of its output.
+// readyCheck is one gate of the checked round, with the end of its output.
 type readyCheck struct {
 	status  string
 	command string
@@ -150,7 +150,7 @@ type readyProof struct {
 }
 
 // loadProof reads a job's proof from the engine's files: every review of
-// every round, the checks of the checked round, and the diff from the verify
+// every round, the gates of the checked round, and the diff from the verify
 // checkout. It does file and git work, so Bubble Tea runs it in a command.
 func loadProof(store *job.Store, j job.Job, diffFn func(job.Job) (string, error)) readyProof {
 	p := readyProof{job: j, reviews: readReviews(store, j.ID)}
@@ -259,7 +259,7 @@ func readReviews(store *job.Store, id int) []readyReview {
 }
 
 // readChecks reads the outcomes of the checked round, with the end of each
-// check's output. A round with no checks file has no checks; a file that
+// gate's output. A round with no gates file has no gates; a file that
 // cannot be read is an error the view names.
 func readChecks(store *job.Store, j job.Job) ([]readyCheck, error) {
 	if j.Round <= 0 {
@@ -543,12 +543,12 @@ func (m readyModel) View() string {
 		writeIndented(&b, clipText(m.diff, maxDiffShown), "  ")
 	}
 
-	b.WriteString("\nchecks:\n")
+	b.WriteString("\ngates:\n")
 	switch {
 	case m.checksErr != nil:
-		fmt.Fprintf(&b, "  cannot read the checks: %s\n", clean.String(oneLine(m.checksErr)))
+		fmt.Fprintf(&b, "  cannot read the gates: %s\n", clean.String(oneLine(m.checksErr)))
 	case len(m.checks) == 0:
-		b.WriteString("  (no checks are recorded)\n")
+		b.WriteString("  (no gates are recorded)\n")
 	}
 	for _, c := range m.checks {
 		fmt.Fprintf(&b, "  %s %s (%s)\n", clean.String(c.status), clean.String(c.command), clean.String(c.how))
@@ -586,7 +586,7 @@ func (m readyModel) View() string {
 }
 
 // writeIndented writes text line by line, each after indent. The text is
-// cleaned first, because a diff, a check's output and a review are all text
+// cleaned first, because a diff, a gate's output and a review are all text
 // that a repository or an agent wrote.
 func writeIndented(b *strings.Builder, text, indent string) {
 	for _, line := range strings.Split(strings.TrimRight(clean.String(text), "\n"), "\n") {

@@ -462,7 +462,7 @@ func printable(s string) string {
 	return s
 }
 
-// BadLinks lists the symbolic links in HEAD through which a check could find
+// BadLinks lists the symbolic links in HEAD through which a gate could find
 // what is not in the commit. Those are the links that HEAD adds or changes
 // compared with base, unless they plainly lead further down and are checked
 // out as they are, and those that lead outside the checkout on the file

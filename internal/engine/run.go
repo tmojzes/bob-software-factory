@@ -37,7 +37,7 @@ type run struct {
 	base string
 	// busy are the jobs that were said to be in use.
 	busy map[int]bool
-	// unproven are the jobs that were sent back to their checks for want of
+	// unproven are the jobs that were sent back to their gates for want of
 	// proof.
 	unproven map[int]bool
 	// failed are the jobs that got stuck last, if that is because Bob failed.
@@ -46,7 +46,7 @@ type run struct {
 
 // Run works on all jobs that are approved or begun, the oldest first, until
 // there is none left that it can work on. A job that gets stuck does not stop
-// it, nor does one that cannot be proven after its checks once more. The
+// it, nor does one that cannot be proven after its gates once more. The
 // error is ErrHalted if something else does, ctx's own if ctx is done, and
 // job.ErrRunLocked if there is another run.
 func (e *Engine) Run(ctx context.Context) error {
@@ -156,7 +156,7 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 	case errors.Is(err, errUnproven):
 		// It is the job's alone, so the others go on.
 		what := strings.TrimPrefix(err.Error(), fmt.Sprintf("job %d: ", j.ID))
-		err = r.stick(h, "it went back to its checks in this run already, and still: "+what, job.Checking)
+		err = r.stick(h, "it went back to its gates in this run already, and still: "+what, job.Checking)
 	}
 	if err != nil {
 		return err

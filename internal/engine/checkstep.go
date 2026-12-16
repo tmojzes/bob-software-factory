@@ -40,7 +40,7 @@ type verdict struct {
 }
 
 // checkStep merges the base branch into what the builder committed and runs
-// the checks on the result, in a repository of the program's own. It may be
+// the gates on the result, in a repository of the program's own. It may be
 // repeated at any point, since it starts from nothing.
 func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	clone, err := e.openClone(h.Job.ID)
@@ -81,7 +81,7 @@ func (e *Engine) conclude(h *job.Handle, v verdict) error {
 	if err := h.Save(); err != nil {
 		return err
 	}
-	e.say("job %d: the checks passed", h.Job.ID)
+	e.say("job %d: the gates passed", h.Job.ID)
 	return nil
 }
 
@@ -266,7 +266,7 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, into []source
 	return "", repo.Renew(ctx)
 }
 
-// inspect looks for what the job may not change, then runs the checks. The
+// inspect looks for what the job may not change, then runs the gates. The
 // checkout is at j.Head.
 func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout, into []source, base, branch string, approved plan.Plan) (verdict, error) {
 	j := &h.Job
@@ -303,13 +303,13 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	}
 	outcomes, err := check.Run(ctx, repo.Dir, cfg.Gates, dir, e.path(j.ID, "checks"+pidSuffix), cfg.Limits.StepTimeout)
 	if err != nil {
-		// A check can make it impossible to run the next one.
+		// A gate can make it impossible to run the next one.
 		if _, gone := os.Stat(repo.Dir + "/."); ctx.Err() == nil && len(outcomes) > 0 && gone != nil {
 			return verdict{findings: brokenCheckout(gone, outcomes)}, nil
 		}
 		return verdict{}, err
 	}
-	// Else a check could make the config what passes it.
+	// Else a gate could make the config what passes it.
 	if hash, err := e.configHash(ctx); err != nil {
 		return verdict{}, err
 	} else if hash != pinned.hash {
@@ -333,11 +333,11 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	return verdict{}, nil
 }
 
-// configMoved is why a job is stuck whose config changed while its checks ran.
+// configMoved is why a job is stuck whose config changed while its gates ran.
 // The job's code can write to the config like to any file of the owner's.
 func (e *Engine) configMoved(id int) string {
-	return fmt.Sprintf("the config changed while the checks ran, so they did not check with the config there is now. "+
-		"The checks run the job's code, which can write to %s as to any of your files: the files there now may be what it wrote, "+
+	return fmt.Sprintf("the config changed while the gates ran, so they did not check with the config there is now. "+
+		"The gates run the job's code, which can write to %s as to any of your files: the files there now may be what it wrote, "+
 		"so look at them before `factory rework %d`", e.LocalConfig, id)
 }
 
@@ -351,7 +351,7 @@ func impure(ctx context.Context, repo *gitx.Checkout) (string, error) {
 		"or line endings that .gitattributes does not allow. Listed as by `git status --porcelain`:\n\n" + lines(strings.Split(dirty, "\n")), nil
 }
 
-// afterChecks tells what is wrong with the outcomes of the checks, or with
+// afterChecks tells what is wrong with the outcomes of the gates, or with
 // what they did to the checkout.
 func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, into []source, outcomes []check.Outcome) (string, error) {
 	var findings []string
@@ -367,25 +367,25 @@ func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, into []sou
 		return "", err
 	}
 	if after.Changes != "" {
-		findings = append(findings, "Running the checks changed tracked files, so they did not check what is committed. "+
+		findings = append(findings, "Running the gates changed tracked files, so they did not check what is committed. "+
 			"Commit what they should change, or make them leave it alone.\n\n"+
-			lines(strings.Split(after.Changes, "\n"))+"\nThe checks:\n\n"+commands(outcomes))
+			lines(strings.Split(after.Changes, "\n"))+"\nThe gates:\n\n"+commands(outcomes))
 	}
 	if after.Branch != j.Branch || after.Head != j.Head {
-		findings = append(findings, fmt.Sprintf("Running the checks moved the repository from branch %s at %s to %s at %s. "+
-			"A check must not commit, or switch branches.\n\nThe checks:\n\n%s", j.Branch, j.Head, branchName(after.Branch), after.Head, commands(outcomes)))
+		findings = append(findings, fmt.Sprintf("Running the gates moved the repository from branch %s at %s to %s at %s. "+
+			"A gate must not commit, or switch branches.\n\nThe gates:\n\n%s", j.Branch, j.Head, branchName(after.Branch), after.Head, commands(outcomes)))
 	}
 	return strings.Join(findings, "\n"), nil
 }
 
-// allRan makes sure that the outcomes are those of the configured checks.
+// allRan makes sure that the outcomes are those of the configured gates.
 func allRan(outcomes []check.Outcome, checks []string) error {
 	ran := make([]string, len(outcomes))
 	for i, o := range outcomes {
 		ran[i] = o.Command
 	}
 	if len(checks) == 0 || !slices.Equal(ran, checks) {
-		return fmt.Errorf("the checks that ran are %q, but the configured ones are %q", ran, checks)
+		return fmt.Errorf("the gates that ran are %q, but the configured ones are %q", ran, checks)
 	}
 	return nil
 }
@@ -416,12 +416,12 @@ func (e *Engine) findingsPath(j job.Job) string {
 	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), findingsFile)
 }
 
-// digestPath is the tester's account of the round's failed checks.
+// digestPath is the tester's account of the round's failed gates.
 func (e *Engine) digestPath(j job.Job) string {
 	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), checkDigestFile)
 }
 
-// digest asks the tester to explain the failed checks to the builder in plain
+// digest asks the tester to explain the failed gates to the builder in plain
 // language, and returns what it said. A digest is only an aid: a tester that
 // fails or says nothing leaves the findings to speak for themselves, and the
 // failed step is in the tester's log. An error means that the digest could not
@@ -458,7 +458,7 @@ func withDigest(findings, digest string) string {
 	if digest == "" {
 		return findings
 	}
-	return strings.TrimRight(findings, "\n") + "\n\nThe tester's digest of the failed check output:\n\n" + digest
+	return strings.TrimRight(findings, "\n") + "\n\nThe tester's digest of the failed gate output:\n\n" + digest
 }
 
 func (e *Engine) writeFindings(j job.Job, findings string) error {
@@ -469,7 +469,7 @@ func (e *Engine) writeFindings(j job.Job, findings string) error {
 	return writeAtomic(path, findings)
 }
 
-// checkedCurrent tells whether head is the commit that passed the checks. Any
+// checkedCurrent tells whether head is the commit that passed the gates. Any
 // other commit needs them again.
 func checkedCurrent(h *job.Handle, head string) bool {
 	return head != "" && h.Job.CheckedHead == head
@@ -528,7 +528,7 @@ func checkedWith(into []source, dir string) string {
 		merged = append(merged, m.what+" at "+m.commit)
 		commands = append(commands, toFetch(dir, m.ref), "git merge "+m.ref)
 	}
-	return "The checks ran on your branch merged with " + strings.Join(merged, " and ") + ". If you do not have that yet, run\n\n" + lines(commands)
+	return "The gates ran on your branch merged with " + strings.Join(merged, " and ") + ". If you do not have that yet, run\n\n" + lines(commands)
 }
 
 func conflictIn(m source, dir string, c gitx.Conflict) string {
@@ -542,8 +542,8 @@ func conflictIn(m source, dir string, c gitx.Conflict) string {
 }
 
 func brokenCheckout(err error, outcomes []check.Outcome) string {
-	return fmt.Sprintf("After the checks, the repository they ran in cannot be used: %v\n\n"+
-		"The checks must not change the checkout or its repository. Those that ran:\n\n%s", err, commands(outcomes))
+	return fmt.Sprintf("After the gates, the repository they ran in cannot be used: %v\n\n"+
+		"The gates must not change the checkout or its repository. Those that ran:\n\n%s", err, commands(outcomes))
 }
 
 func unrelated(branch string, m source, dir string) string {
@@ -580,7 +580,7 @@ func protectedChanged(paths []string, dir string, into []source) string {
 	return text + lines(commands) + "\nThe paths:\n\n" + lines(quoted(paths))
 }
 
-// commands lists the checks that ran.
+// commands lists the gates that ran.
 func commands(outcomes []check.Outcome) string {
 	list := make([]string, len(outcomes))
 	for i, o := range outcomes {

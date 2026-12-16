@@ -426,10 +426,10 @@ func (f *fixture) path(id int, name string) string {
 }
 
 // planReady adds a job with the plan, as if Bob had written it.
-func (f *fixture) planReady(plan string) job.Job {
+func (f *fixture) planReady(md string) job.Job {
 	f.t.Helper()
 	j := f.add("retry downloads")
-	writeFile(f.t, f.path(j.ID, "plan.md"), plan)
+	writeFile(f.t, f.path(j.ID, "plan.md"), md)
 	f.change(j.ID, func(j *job.Job) { j.Stage = job.PlanReady })
 	return f.job(j.ID)
 }

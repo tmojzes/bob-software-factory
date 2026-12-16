@@ -43,9 +43,9 @@ func TestCheckedUnderAnUnusableConfig(t *testing.T) {
 			if err := f.engine.Run(t.Context()); err != nil {
 				t.Fatalf("the run halted: %v", err)
 			}
-			contains(t, f.out.String(), "back to the checks", "the config at "+old[:12]+" that the job was checked with cannot be used", "the config is from an older factory")
-			if n := strings.Count(f.out.String(), "back to the checks"); n != 1 {
-				t.Errorf("back to the checks %d times:\n%s", n, f.out)
+			contains(t, f.out.String(), "back to the gates", "the config at "+old[:12]+" that the job was checked with cannot be used", "the config is from an older factory")
+			if n := strings.Count(f.out.String(), "back to the gates"); n != 1 {
+				t.Errorf("back to the gates %d times:\n%s", n, f.out)
 			}
 			f.published(1)
 			if j := f.job(1); j.CheckedBase == old {

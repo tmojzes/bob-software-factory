@@ -40,7 +40,7 @@ func Run(ctx context.Context, e *engine.Engine, cfg config.Config) error {
 	// Bubble Tea does not wait for a command's goroutine, and the engine may
 	// still be unwinding: cancel it, and do not return until its step is gone.
 	// The engine kills the step's process group synchronously after its
-	// context fires, so leaving earlier could orphan a build, check or agent.
+	// context fires, so leaving earlier could orphan a build, gate or agent.
 	run.stop()
 	run.wait()
 	// A ready-gate action may still be in flight: a publish can be mid-push.

@@ -449,7 +449,7 @@ func openStepTranscript(path string, resume bool) (*Transcript, error) {
 	tr, err := OpenTranscript(path)
 	if err != nil {
 		// A transcript that cannot be read is not a reason to halt the whole
-		// run: the plan says such a step starts over, primed with memory and
+		// run: by design, such a step starts over, primed with memory and
 		// told that earlier work may exist. The caller's resume request keeps
 		// that telling; only this file is discarded.
 		return freshTranscript(path)

@@ -75,7 +75,7 @@ func (r *reviewing) answered(res runtime.Result, err error) {
 	}
 }
 
-// reviewStep has the reviewers judge the commit that passed the checks. It
+// reviewStep has the reviewers judge the commit that passed the gates. It
 // may be repeated at any point: it makes the checkout that they read anew, and
 // keeps only reviews of the same commit, for the same plan, by the same
 // instructions.
@@ -89,7 +89,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 		return halt(ctx, h, err)
 	}
 	if j.CheckedHead == "" || j.CheckedBase == "" {
-		return e.recheck(h, "no commit has passed the checks")
+		return e.recheck(h, "no commit has passed the gates")
 	}
 	if changed, err := e.configChanged(ctx, *j); err != nil {
 		return halt(ctx, h, err)
@@ -106,7 +106,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	case errors.Is(err, errNoCheckout):
 		return e.recheck(h, err.Error())
 	case ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout):
-		return e.stick(h, "the checked commit cannot be taken from the repository that the checks ran in: "+err.Error(), job.Checking)
+		return e.stick(h, "the checked commit cannot be taken from the repository that the gates ran in: "+err.Error(), job.Checking)
 	default:
 		return e.giveUpAt(ctx, h, err, job.Reviewing)
 	}
@@ -220,19 +220,19 @@ func notTheirs(reviewers []*reviewing) error {
 	return found
 }
 
-// recheck sends the job back to its checks, which uses no round.
+// recheck sends the job back to its gates, which uses no round.
 func (e *Engine) recheck(h *job.Handle, why string) error {
 	forgetResults(&h.Job)
 	h.Job.Stage = job.Checking
 	if err := h.Save(); err != nil {
 		return fmt.Errorf("job %d: %w", h.Job.ID, err)
 	}
-	e.say("job %d: back to the checks: %s", h.Job.ID, why)
+	e.say("job %d: back to the gates: %s", h.Job.ID, why)
 	return nil
 }
 
 // renewCheckout replaces the verify directory by a checkout of nothing but
-// the commit that passed the checks. What the checks, or an interrupted
+// the commit that passed the gates. What the gates, or an interrupted
 // attempt, have left there is gone, and can have changed nothing about the
 // commit, which is fetched by its hash.
 func (e *Engine) renewCheckout(ctx context.Context, j job.Job) (*gitx.Checkout, error) {
@@ -257,7 +257,7 @@ func (e *Engine) renewCheckout(ctx context.Context, j job.Job) (*gitx.Checkout, 
 	if err := repo.Start(ctx, j.Branch, j.CheckedHead); err != nil {
 		return nil, err
 	}
-	// A crash in between means that the checks are repeated.
+	// A crash in between means that the gates are repeated.
 	if err := os.Rename(dir, dir+oldSuffix); err != nil {
 		return nil, err
 	}
@@ -489,7 +489,7 @@ func (e *Engine) saveReviews(j job.Job, reviewers []*reviewing) error {
 	return nil
 }
 
-// outcomes are those of the checks of the job's round.
+// outcomes are those of the gates of the job's round.
 func (e *Engine) outcomes(j job.Job) ([]check.Outcome, error) {
 	path := filepath.Join(e.Store.RoundDir(j.ID, j.Round), checksDir, "checks.json")
 	data, err := os.ReadFile(path)

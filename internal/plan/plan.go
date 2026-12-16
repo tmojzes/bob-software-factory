@@ -84,8 +84,8 @@ func Parse(md string) (Plan, error) {
 	if first == len(lines) || !strings.HasPrefix(lines[first], "# ") {
 		return Plan{}, errors.New("plan must start with a '# ' title line")
 	}
-	s := Plan{Title: strings.TrimSpace(lines[first][2:])}
-	if s.Title == "" {
+	p := Plan{Title: strings.TrimSpace(lines[first][2:])}
+	if p.Title == "" {
 		return Plan{}, errors.New("plan title is empty")
 	}
 
@@ -100,49 +100,49 @@ func Parse(md string) (Plan, error) {
 	}
 	section := func(name string) []string { return body[key(name)] }
 
-	if s.Goal = prose(section(secGoal)); s.Goal == "" {
+	if p.Goal = prose(section(secGoal)); p.Goal == "" {
 		return Plan{}, fmt.Errorf("%q is empty", heading(secGoal))
 	}
 	if !isNone(section(secOutOfScope)) {
-		s.OutOfScope = prose(section(secOutOfScope))
+		p.OutOfScope = prose(section(secOutOfScope))
 	}
 
-	if s.Criteria, err = texts(section(secCriteria)); err != nil {
+	if p.Criteria, err = texts(section(secCriteria)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secCriteria), err)
 	}
-	if len(s.Criteria) == 0 {
+	if len(p.Criteria) == 0 {
 		return Plan{}, fmt.Errorf("%q has no criteria", heading(secCriteria))
 	}
-	if s.Proof, err = texts(section(secProof)); err != nil {
+	if p.Proof, err = texts(section(secProof)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secProof), err)
 	}
-	for i := range s.Criteria {
-		if i >= len(s.Proof) {
+	for i := range p.Criteria {
+		if i >= len(p.Proof) {
 			return Plan{}, fmt.Errorf("criterion %d has no proof", i+1)
 		}
 	}
-	if len(s.Proof) > len(s.Criteria) {
-		return Plan{}, fmt.Errorf("proof %d has no criterion", len(s.Criteria)+1)
+	if len(p.Proof) > len(p.Criteria) {
+		return Plan{}, fmt.Errorf("proof %d has no criterion", len(p.Criteria)+1)
 	}
 
-	if s.Unproven, err = texts(section(secUnproven)); err != nil {
+	if p.Unproven, err = texts(section(secUnproven)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secUnproven), err)
 	}
-	if s.Protected, err = protected(section(secProtected)); err != nil {
+	if p.Protected, err = protected(section(secProtected)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secProtected), err)
 	}
-	if s.Unanswered, err = unanswered(section(secQuestions)); err != nil {
+	if p.Unanswered, err = unanswered(section(secQuestions)); err != nil {
 		return Plan{}, fmt.Errorf("%q: %w", heading(secQuestions), err)
 	}
-	return s, nil
+	return p, nil
 }
 
 // Approvable reports an error while any open question still lacks an answer.
-func (s Plan) Approvable() error {
-	if len(s.Unanswered) == 0 {
+func (p Plan) Approvable() error {
+	if len(p.Unanswered) == 0 {
 		return nil
 	}
-	return fmt.Errorf("open questions need answers before approval: %s", strings.Join(s.Unanswered, "; "))
+	return fmt.Errorf("open questions need answers before approval: %s", strings.Join(p.Unanswered, "; "))
 }
 
 func heading(name string) string { return "## " + name }

@@ -55,7 +55,7 @@ func TestPublish(t *testing.T) {
 		}
 	}
 	text := body(t)
-	contains(t, text, "Protected files changed", "+version: 3", "- what the cloud does", "# T", "All 1 checks passed.", "from the check", "VERDICT: PASS",
+	contains(t, text, "Protected files changed", "+version: 3", "- what the cloud does", "# T", "All 1 gates passed.", "from the check", "VERDICT: PASS",
 		"Reviews: ", "<summary>concurrency</summary>", "<summary>security</summary>", "<summary>spec</summary>", "<summary>The full plan</summary>")
 	if strings.Contains(text, "Rounds:") || strings.Contains(text, "Cost:") {
 		t.Error("the body still tells rounds and cost")

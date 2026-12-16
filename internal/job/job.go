@@ -8,7 +8,7 @@ import (
 )
 
 // Stage is where a job is in its life. Ready is the gate before publishing:
-// the checks and reviewers have passed, and the owner opens the PR with
+// the gates and reviewers have passed, and the owner opens the PR with
 // `factory publish`.
 type Stage string
 
@@ -48,14 +48,14 @@ type Job struct {
 	BuilderBegun bool
 	Branch       string
 	// BuiltHead is the builder's commit that was last taken from the clone, and
-	// Head what it became in the checks.
+	// Head what it became in the gates.
 	BuiltHead string
 	Head      string
-	// CheckedHead is the commit that passed the checks, and CheckedBase the
+	// CheckedHead is the commit that passed the gates, and CheckedBase the
 	// commit of the base branch that is merged into it.
 	CheckedHead string
 	CheckedBase string
-	// ConfigHash is what the local config was when the checks passed, or ""
+	// ConfigHash is what the local config was when the gates passed, or ""
 	// if it was the repo's.
 	ConfigHash string
 	// PushedHead is the commit that was last pushed. Later ones descend from
@@ -64,7 +64,7 @@ type Job struct {
 	// PushingHead is a commit whose push was begun, if origin is not known to
 	// have it. It may have arrived.
 	PushingHead string
-	// BaseReturns is how often the job went back from publishing to its checks
+	// BaseReturns is how often the job went back from publishing to its gates
 	// because the base branch had moved, since it was last published, approved
 	// or reworked.
 	BaseReturns int

@@ -57,7 +57,7 @@ func (a *app) show(ctx context.Context, args []string) error {
 
 // readable are the files of a job that are made to be read: the plan, why it
 // is stuck, and then by round what the builder said, what was found, the
-// checks and the reviews. The logs of Bob are not.
+// gates and the reviews. The logs of Bob are not.
 func readable(dir string) ([]string, error) {
 	files := []string{filepath.Join(dir, "plan.md"), filepath.Join(dir, "stuck.md")}
 	rounds, err := list(filepath.Join(dir, "rounds"), "*")

@@ -62,7 +62,7 @@ func TestHappyPath(t *testing.T) {
 	if j := f.job(1); j.Cost != tokens(0.75) || j.Round != 1 || j.RoundsLeft != 3 {
 		t.Errorf("job = %+v", j)
 	}
-	contains(t, body(t), "Downloads are retried.", "All 1 checks passed.", "Reviews: ", "VERDICT: PASS")
+	contains(t, body(t), "Downloads are retried.", "All 1 gates passed.", "Reviews: ", "VERDICT: PASS")
 	if strings.Contains(body(t), "Rounds:") || strings.Contains(body(t), "Cost:") {
 		t.Errorf("body:\n%s", body(t))
 	}
@@ -517,7 +517,7 @@ func TestRunChecksAgainWithoutCheckOutput(t *testing.T) {
 	removeCheckOutput(t, f.path(1, "rounds/1/checks/checks.json"))
 	f.run()
 	f.published(1)
-	contains(t, f.out.String(), "back to the checks")
+	contains(t, f.out.String(), "back to the gates")
 }
 
 // removeCheckOutput removes the output files of the checks whose results are
@@ -553,7 +553,7 @@ func TestUnprovenJobDoesNotBlock(t *testing.T) {
 	if j.Stage != job.Stuck || j.Next != job.Checking || !strings.Contains(j.StuckReason, ".log") {
 		t.Errorf("job = %+v\n%s", j, f.out)
 	}
-	if f.pushes() == nil || strings.Count(f.out.String(), "job 1: back to the checks") != 1 {
+	if f.pushes() == nil || strings.Count(f.out.String(), "job 1: back to the gates") != 1 {
 		t.Errorf("pushes %v\n%s", f.pushes(), f.out)
 	}
 	f.published(2)

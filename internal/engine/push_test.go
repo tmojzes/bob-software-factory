@@ -400,7 +400,7 @@ func TestForeignCommitArrivesDuringThePush(t *testing.T) {
 	f.published(1)
 	f.notForced()
 	git(t, f.origin, "cat-file", "-e", f.job(1).Branch+":fix.txt")
-	contains(t, f.out.String(), "back to the checks")
+	contains(t, f.out.String(), "back to the gates")
 }
 
 // Otherwise origin may be asked before the push arrives.
@@ -463,7 +463,7 @@ func TestLateArrivalIsBuiltOn(t *testing.T) {
 		f.published(1)
 		f.notForced()
 		// For the base branch, and then for what has arrived.
-		if n := strings.Count(f.out.String(), "back to the checks"); n != 2 || f.job(1).CheckedHead == a {
+		if n := strings.Count(f.out.String(), "back to the gates"); n != 2 || f.job(1).CheckedHead == a {
 			t.Errorf("back %d times\n%s", n, f.out)
 		}
 		if n := len(callsTo(t, "builder")); n != 1 {

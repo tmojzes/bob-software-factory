@@ -17,7 +17,7 @@ import (
 // runes, so the limit is applied to both: size is the larger of the two.
 const maxBody = 65_000
 
-// maxCommand is how much of a check's command the non-passing check lines
+// maxCommand is how much of a gate's command the non-passing gate lines
 // show; the details summaries clip commands to 100 (see checkDetails).
 const maxCommand = 300
 
@@ -27,7 +27,7 @@ type Evidence struct {
 	PlanMD, Goal, ProtectedDiff string
 	Unproven                    []string
 	Checks                      []check.Outcome
-	// CheckTails holds the end of each check's output, by command.
+	// CheckTails holds the end of each gate's output, by command.
 	CheckTails map[string]string
 	// Verdicts holds each reviewer's full message by reviewer name. The first
 	// line of a message is its verdict.
@@ -37,7 +37,7 @@ type Evidence struct {
 // Body writes the PR description for e. It is at most 65,000 characters, by
 // Go's count and by GitHub's. When the evidence is longer, output tails are
 // cut first (largest first), then the plan, then the protected diff; each
-// says that it was cut. The checks line, the verdicts, the unproven behaviour
+// says that it was cut. The gates line, the verdicts, the unproven behaviour
 // and the goal stay, unless they alone are too long, and then verdicts
 // shrink to their first line, and after that the lists say how many items
 // they leave out.
@@ -297,13 +297,13 @@ func (l *layout) checks() string {
 	}
 	var s string
 	if passed == len(l.e.Checks) {
-		s = fmt.Sprintf("All %d checks passed", len(l.e.Checks))
+		s = fmt.Sprintf("All %d gates passed", len(l.e.Checks))
 		if omitted > 0 {
 			s += fmt.Sprintf(", %d not shown", omitted)
 		}
 		s += ".\n"
 	} else {
-		s = fmt.Sprintf("%d of %d checks passed", passed, len(l.e.Checks))
+		s = fmt.Sprintf("%d of %d gates passed", passed, len(l.e.Checks))
 		if omitted > 0 {
 			s += fmt.Sprintf(", %d not shown", omitted)
 		}
@@ -318,7 +318,7 @@ func (l *layout) checks() string {
 	return s + l.checkDetails(rows)
 }
 
-// checkDetails gives the output of each check that has a tail, in a block of
+// checkDetails gives the output of each gate that has a tail, in a block of
 // its own.
 func (l *layout) checkDetails(rows []check.Outcome) string {
 	s := ""
