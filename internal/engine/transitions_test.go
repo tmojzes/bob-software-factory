@@ -371,3 +371,127 @@ func TestDropNeverLeavesTheJobDirectory(t *testing.T) {
 		}
 	}
 }
+
+// plannedAtBase is a plan-ready job whose plan's gates come from the base as
+// it is on the origin now.
+func (f *fixture) plannedAtBase(md string) job.Job {
+	f.t.Helper()
+	j := f.planReady(md)
+	base := git(f.t, f.origin, "rev-parse", "main")
+	f.change(j.ID, func(j *job.Job) { j.GatesBase = base })
+	return f.job(j.ID)
+}
+
+// dropUpstream removes a file from the origin's main branch.
+func (f *fixture) dropUpstream(path string) {
+	f.t.Helper()
+	git(f.t, f.other, "rm", "--quiet", "--", path)
+	git(f.t, f.other, "commit", "--quiet", "-m", "remove "+path)
+	git(f.t, f.other, "push", "--quiet", "origin", "HEAD:main")
+}
+
+func TestApproveAfterTheBaseBrokeAGate(t *testing.T) {
+	f := newFixture(t)
+	f.upstream("ok", "x\n")
+	f.checks(`"test -f ok"`)
+	j := f.plannedAtBase(gatedPlan("T", "- `test -f ok`: green at base, must pass"))
+	f.dropUpstream("ok")
+
+	err := f.engine.Approve(t.Context(), j.ID)
+	if err == nil {
+		t.Fatal("approve took a plan with a gate the base broke")
+	}
+	contains(t, err.Error(), "test -f ok", "must pass", "not this task")
+	got := f.job(j.ID)
+	if got.Stage != job.PlanReady || got.PlanHash != "" {
+		t.Errorf("job = %+v", got)
+	}
+	if want := git(t, f.origin, "rev-parse", "main"); got.GatesBase != want {
+		t.Errorf("GatesBase = %q, want %q", got.GatesBase, want)
+	}
+	md := readFile(t, f.path(j.ID, "plan.md"))
+	contains(t, md, "- `test -f ok`: red at base, <must pass | not this task: reason>")
+	contains(t, f.out.String(), "`test -f ok` is red on the base now")
+
+	edited := strings.Replace(md, "<must pass | not this task: reason>", "not this task: broken upstream", 1)
+	writeFile(t, f.path(j.ID, "plan.md"), edited)
+	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.job(j.ID); got.Stage != job.Approved || got.PlanHash != hashOf(edited) {
+		t.Errorf("job = %+v", got)
+	}
+	if got := readFile(t, f.path(j.ID, "plan.md")); got != edited {
+		t.Errorf("approve rewrote the owner's choice: %q", got)
+	}
+}
+
+func TestApproveAfterAGateTurnedGreen(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"test -f ok"`)
+	j := f.plannedAtBase(gatedPlan("T", "- `test -f ok`: red at base, not this task: not yet"))
+	f.upstream("ok", "x\n")
+
+	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
+		t.Fatal(err)
+	}
+	md := readFile(t, f.path(j.ID, "plan.md"))
+	contains(t, md, "- `test -f ok`: green at base, must pass")
+	if strings.Contains(md, "not this task") {
+		t.Errorf("plan.md = %q", md)
+	}
+	contains(t, f.out.String(), "`test -f ok` is green on the base now, so it must pass")
+	got := f.job(j.ID)
+	if got.Stage != job.Approved || got.PlanHash != hashOf(md) {
+		t.Errorf("job = %+v, plan hash %s", got, hashOf(md))
+	}
+	if want := git(t, f.origin, "rev-parse", "main"); got.GatesBase != want {
+		t.Errorf("GatesBase = %q, want %q", got.GatesBase, want)
+	}
+}
+
+func TestApproveAfterTheGatesChanged(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true", "false"`)
+	// The plan was written for the gate "true" alone, on this very base.
+	j := f.plannedAtBase(planText("T"))
+
+	err := f.engine.Approve(t.Context(), j.ID)
+	if err == nil {
+		t.Fatal("approve took a plan that has no choice for a new red gate")
+	}
+	contains(t, err.Error(), "gates need a choice before approval: false")
+	md := readFile(t, f.path(j.ID, "plan.md"))
+	contains(t, md, "- `true`: green at base, must pass\n- `false`: red at base, <must pass | not this task: reason>")
+	if got := f.job(j.ID); got.Stage != job.PlanReady || got.PlanHash != "" {
+		t.Errorf("job = %+v", got)
+	}
+
+	// The gate is dropped from the config again: its line goes, and the plan holds.
+	f.checks(`"true"`)
+	f.change(j.ID, func(j *job.Job) { j.GatesBase = git(t, f.origin, "rev-parse", "main") })
+	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
+		t.Fatal(err)
+	}
+	md = readFile(t, f.path(j.ID, "plan.md"))
+	if strings.Contains(md, "`false`") {
+		t.Errorf("plan.md still has the removed gate: %q", md)
+	}
+	if got := f.job(j.ID); got.Stage != job.Approved || got.PlanHash != hashOf(md) {
+		t.Errorf("job = %+v", got)
+	}
+}
+
+func TestApproveRefusesAGreenGateLeftAside(t *testing.T) {
+	f := newFixture(t)
+	j := f.plannedAtBase(gatedPlan("T", "- `true`: green at base, not this task: it is slow"))
+
+	err := f.engine.Approve(t.Context(), j.ID)
+	if err == nil {
+		t.Fatal("approve let a green gate be left aside")
+	}
+	contains(t, err.Error(), `gate "true" is green at the base, so it must pass`)
+	if got := f.job(j.ID); got.Stage != job.PlanReady || got.PlanHash != "" {
+		t.Errorf("job = %+v", got)
+	}
+}

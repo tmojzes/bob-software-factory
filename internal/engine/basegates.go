@@ -10,11 +10,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
+	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 )
@@ -146,4 +148,103 @@ func gatesNow(run baseRun) (section, tmpl string, err error) {
 	section = plan.GatesSection(run.States(), nil)
 	tmpl, err = plan.ReplaceGates(plan.Template(), section)
 	return section, tmpl, err
+}
+
+// reconcileBase brings the Gates section of the job's plan.md up to the gates
+// on base, a commit of the base branch. It does so when base is not the commit
+// that the section came from (j.GatesBase), or when the gates of cfg are not
+// the section's. Then the gates run on base, once per commit and gate list.
+// A choice is kept for a gate that was red and still is. A gate that is
+// green must pass, and a new red gate has no choice yet.
+//
+// It writes plan.md when it changed, saves GatesBase, and says on Out what
+// changed, one line per gate. It returns the plan as it is on disk, and the
+// red gates that have no choice: the job may not go on while there is one.
+func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Config, base string) (md string, unassigned []string, err error) {
+	path := e.path(h.Job.ID, planFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	md = string(data)
+	p, err := plan.Parse(md)
+	if err != nil {
+		return "", nil, err
+	}
+	if h.Job.GatesBase == base && slices.Equal(planGates(p), cfg.Gates) {
+		return md, p.Unassigned, nil
+	}
+
+	run, err := e.baseGates(ctx, cfg, base)
+	if err != nil {
+		return "", nil, err
+	}
+	section, unassigned := plan.Reconcile(p, run.States())
+	rewritten, err := plan.ReplaceGates(md, section)
+	if err != nil {
+		return "", nil, err
+	}
+	if rewritten != md {
+		if err := writeAtomic(path, rewritten); err != nil {
+			return "", nil, err
+		}
+		md = rewritten
+	}
+	changes, err := plan.Parse(md)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, line := range gateChanges(p.Gates, changes.Gates) {
+		e.say("job %d: %s", h.Job.ID, line)
+	}
+	if h.Job.GatesBase != base {
+		h.Job.GatesBase = base
+		if err := h.Save(); err != nil {
+			return "", nil, err
+		}
+	}
+	return md, unassigned, nil
+}
+
+// planGates are the commands of the plan's gates, in order.
+func planGates(p plan.Plan) []string {
+	cmds := make([]string, len(p.Gates))
+	for i, g := range p.Gates {
+		cmds[i] = g.Command
+	}
+	return cmds
+}
+
+// gateChanges say, one line per gate, what is different in the Gates section
+// from before to after.
+func gateChanges(before, after []plan.Gate) (lines []string) {
+	was := map[string]plan.Gate{}
+	for _, g := range before {
+		was[g.Command] = g
+	}
+	now := map[string]bool{}
+	for _, g := range after {
+		now[g.Command] = true
+		old, ok := was[g.Command]
+		switch {
+		case !ok && g.RedAtBase && !g.MustPass && g.Reason == "":
+			lines = append(lines, fmt.Sprintf("gate `%s` is new and red on the base: choose %q or %q in plan.md", g.Command, "must pass", "not this task"))
+		case !ok && g.RedAtBase:
+			lines = append(lines, fmt.Sprintf("gate `%s` is new and red on the base", g.Command))
+		case !ok:
+			lines = append(lines, fmt.Sprintf("gate `%s` is new and green on the base, so it must pass", g.Command))
+		case old.RedAtBase && !g.RedAtBase:
+			lines = append(lines, fmt.Sprintf("gate `%s` is green on the base now, so it must pass", g.Command))
+		case !old.RedAtBase && g.RedAtBase:
+			lines = append(lines, fmt.Sprintf("gate `%s` is red on the base now: choose %q or %q in plan.md", g.Command, "must pass", "not this task"))
+		case !g.RedAtBase && !old.MustPass:
+			lines = append(lines, fmt.Sprintf("gate `%s` is green on the base, so it must pass", g.Command))
+		}
+	}
+	for _, g := range before {
+		if !now[g.Command] {
+			lines = append(lines, fmt.Sprintf("gate `%s` is not a gate of the config any more", g.Command))
+		}
+	}
+	return lines
 }

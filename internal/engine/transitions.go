@@ -44,17 +44,23 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	case mustChange && hash == h.Job.PlanHash:
 		return fmt.Errorf("job %d is in stage %s and its plan has not changed: edit %s first, or use `factory rework %d`", id, h.Job.Stage, path, id)
 	}
-	parsed, err := plan.Parse(string(data))
-	if err == nil {
-		err = parsed.Approvable()
-	}
-	if err != nil {
-		return fmt.Errorf("job %d: %s: %w", id, path, err)
-	}
 	cfg, err := e.loadConfig(ctx)
 	if err != nil {
 		return err
 	}
+	// The gates are as they are on the base now, which may not be as they were.
+	base, err := e.Owner.BaseCommit(ctx, cfg.Base)
+	if err != nil {
+		return err
+	}
+	md, unassigned, err := e.reconcileBase(ctx, h, cfg, base)
+	if err != nil {
+		return fmt.Errorf("job %d: %s: %w", id, path, err)
+	}
+	if err := e.approvable(ctx, cfg, base, md, unassigned); err != nil {
+		return fmt.Errorf("job %d: %s: %w", id, path, err)
+	}
+	hash = plan.Hash([]byte(md))
 
 	h.Job.Stage, h.Job.PlanHash = job.Approved, hash
 	h.Job.StuckReason, h.Job.Next = "", ""
@@ -69,6 +75,28 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	}
 	e.say("job %d: approved", id)
 	return nil
+}
+
+// approvable reports why the plan md, which reconcileBase has just written, is
+// not ready to approve. A gate that has no choice comes first, as plan.md now
+// has it for the owner to fill in.
+func (e *Engine) approvable(ctx context.Context, cfg config.Config, base, md string, unassigned []string) error {
+	parsed, err := plan.Parse(md)
+	if err != nil {
+		return err
+	}
+	if len(unassigned) > 0 {
+		return fmt.Errorf("%w: write %q or %q for each", parsed.Approvable(), "must pass", "not this task: reason")
+	}
+	// Cached by now: reconcileBase ran the gates, or the plan has them from this base.
+	run, err := e.baseGates(ctx, cfg, base)
+	if err != nil {
+		return err
+	}
+	if err := parsed.CheckGates(run.States()); err != nil {
+		return err
+	}
+	return parsed.Approvable()
 }
 
 // renew lets a job that the owner sends on use up its limits anew.
