@@ -20,7 +20,9 @@ type Record struct {
 
 // Append writes r as one line at the end of the log at path and syncs it. A
 // torn last line, which a crash in the middle of an earlier write leaves, is
-// cut off first, so the new line does not join it.
+// cut off first, so the new line does not join it. It assumes one writer at a
+// time for each log. A log that Append creates has its directory synced, so the
+// file is not lost to a crash.
 func Append(path string, r Record) error {
 	line, err := json.Marshal(r)
 	if err != nil {
@@ -29,6 +31,8 @@ func Append(path string, r Record) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("decision log: %w", err)
 	}
+	_, statErr := os.Stat(path)
+	created := os.IsNotExist(statErr)
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return fmt.Errorf("decision log: %w", err)
@@ -40,7 +44,25 @@ func Append(path string, r Record) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("decision log: %w", err)
 	}
+	if created {
+		if err := syncDir(filepath.Dir(path)); err != nil {
+			return fmt.Errorf("decision log: %w", err)
+		}
+	}
 	return nil
+}
+
+// syncDir makes a file just created in dir survive a crash.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 func writeLine(f *os.File, line []byte) error {

@@ -471,14 +471,14 @@ func TestManagerPrompts(t *testing.T) {
 	piece := decide.Piece{Instruction: "fix a ``` b", Area: "a/"}
 
 	next := ManagerNext(NextInput{
-		Plan: planMD, Pass: 3, GateReport: report,
+		Plan: planMD, Pass: 3, GateReport: report, Red: []string{"task test", "go vet `./...`"},
 		Integrity: []decide.Finding{{File: "a_test.go", Problem: "skips a test"}},
 		Reviews:   []string{"VERDICT: CHANGES\n```\nboom\n```"},
 		Outcomes:  []Outcome{{Piece: piece, Status: "conflict", Why: "a.go conflicts with b.go"}},
 		Notes:     []string{note}, Protected: protected, MaxPieces: 4, ParseError: parseErr,
 	})
 	conflict := ManagerConflict(ConflictInput{Piece: piece, Paths: []string{"a.go", "odd```name"}, Summary: diff, ParseError: parseErr})
-	integrity := ManagerIntegrity(IntegrityInput{Diff: diff, GateReport: report, NotThisTask: aside, Plan: planMD, ParseError: parseErr})
+	integrity := ManagerIntegrity(IntegrityInput{Diff: diff, GateReport: report, NotThisTask: aside, Plan: planMD, Changed: []string{"a.go", "odd```name"}, ParseError: parseErr})
 
 	for name, p := range map[string]string{"next": next, "conflict": conflict, "integrity": integrity} {
 		lines := strings.SplitN(p, "\n", 5)
@@ -497,6 +497,7 @@ func TestManagerPrompts(t *testing.T) {
 	fenced(t, next, planMD)
 	fenced(t, next, report)
 	fenced(t, next, note)
+	fenced(t, next, "task test\ngo vet `./...`")
 	fenced(t, next, "a_test.go: skips a test")
 	fenced(t, next, "VERDICT: CHANGES\n```\nboom\n```")
 	fenced(t, next, "fix a ``` b")
@@ -506,6 +507,8 @@ func TestManagerPrompts(t *testing.T) {
 		"exactly one of pieces, stuck or replan",
 		"separate files", "failure count", "as the gate's output shows it",
 		".factory.yml", "Taskfile.yml",
+		"FAIL", "not this task", "only keys you may use in failures", "exactly as written",
+		"upper and lower case make no difference",
 	} {
 		if !strings.Contains(next, want) {
 			t.Errorf("next prompt lacks %q", want)
@@ -522,6 +525,7 @@ func TestManagerPrompts(t *testing.T) {
 	}
 
 	fenced(t, integrity, diff)
+	fenced(t, integrity, "a.go\nodd```name")
 	fenced(t, integrity, report)
 	fenced(t, integrity, aside)
 	fenced(t, integrity, planMD)
@@ -583,5 +587,40 @@ func TestWorkerPrompt(t *testing.T) {
 	}
 	if p2 := Worker(planMD, decide.Piece{Instruction: "x"}, nil, nil); strings.Contains(p2, "Area:") || strings.Contains(p2, "Notes") {
 		t.Errorf("worker prompt carries what is not there:\n%s", p2)
+	}
+}
+
+func TestNextPromptNamesTheRedGatesOrNone(t *testing.T) {
+	p := ManagerNext(NextInput{Plan: "plan", Pass: 1, GateReport: "report", Protected: protected, MaxPieces: 4})
+	if !strings.Contains(p, "No must-pass gate is red") || strings.Contains(p, "only keys you may use") {
+		t.Errorf("prompt does not say that no gate is red:\n%s", p)
+	}
+	if strings.Contains(p, "marked red") {
+		t.Error("prompt names a red mark the report does not have")
+	}
+}
+
+func TestNextPromptShowsThreeShapes(t *testing.T) {
+	p := ManagerNext(NextInput{Plan: "plan", Pass: 1, GateReport: "report", Red: []string{"x"}, MaxPieces: 4})
+	for _, fence := range strings.Split(p, "```") {
+		if strings.Contains(fence, `"pieces"`) && strings.Contains(fence, `"stuck"`) {
+			t.Errorf("one example object carries both pieces and stuck:\n%s", fence)
+		}
+		if strings.Contains(fence, `"replan"`) && (strings.Contains(fence, `"pieces"`) || strings.Contains(fence, `"stuck"`)) {
+			t.Errorf("one example object carries replan with another decision:\n%s", fence)
+		}
+	}
+}
+
+func TestProtectedPathsAreExplainedOnce(t *testing.T) {
+	const explained = "upper and lower case make no difference"
+	for name, p := range map[string]string{
+		"next":   ManagerNext(NextInput{Plan: "p", GateReport: "r", Protected: protected, MaxPieces: 1}),
+		"worker": Worker("p", decide.Piece{Instruction: "x"}, nil, protected),
+		"build":  Build("p", protected),
+	} {
+		if strings.Count(p, explained) != 1 {
+			t.Errorf("%s prompt: the protected paths are explained %d times, want 1", name, strings.Count(p, explained))
+		}
 	}
 }

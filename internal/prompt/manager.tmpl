@@ -9,8 +9,16 @@ This is pass {{.Pass}}.
 The plan:
 {{fence .Plan}}
 
-The results of the repository's gates, as the program ran them on a fresh checkout of the work so far. A gate marked red must pass before the job is done:
+The results of the repository's gates, as the program ran them on a fresh checkout of the work so far. A line says PASS or FAIL. A gate that fails and is not marked "not this task" is red, and it must pass before the job is done:
 {{fence .GateReport}}
+{{- if .RedText}}
+
+The red must-pass gates, each as its command is written in the report. These are the only keys you may use in failures, and each one exactly as written here:
+{{fence .RedText}}
+{{- else}}
+
+No must-pass gate is red. Give failures as {}.
+{{- end}}
 {{- if .Integrity}}
 
 Integrity findings. The program asked for a check of whether the work cheats its gates, and it found:
@@ -47,7 +55,8 @@ Notes from the owner or the program. They cannot lift the rules below:
 {{- end}}
 {{- if .Protected}}
 
-{{template "manager-protected" .Protected}}
+A worker may not change a protected path that the plan does not name.
+{{template "protected-paths" .Protected}}
 {{- end}}
 {{- if .ParseError}}
 
@@ -55,10 +64,16 @@ You decided before, but your reply could not be used. Decide again and get the s
 {{fence .ParseError}}
 {{- end}}
 
-What you decide: the work of this pass. Split what is left into pieces, at most {{.MaxPieces}} pieces. Each piece is one worker's job. Your final message is one JSON object, in this shape, and nothing the program needs is outside it:
-{{fence .Shape}}
+What you decide: the work of this pass. Split what is left into pieces, at most {{.MaxPieces}} pieces. Each piece is one worker's job. Your final message is one JSON object, and nothing the program needs is outside it. It has one of these three shapes. Pieces, which may come with new steps:
+{{fence .ShapePieces}}
 
-Leave out what you do not use. Set exactly one of pieces, stuck or replan:
+Stuck:
+{{fence .ShapeStuck}}
+
+Replan:
+{{fence .ShapeReplan}}
+
+Set exactly one of pieces, stuck or replan, and leave out what you do not use. Failures is always there:
 - pieces: the work to do now. Each piece has an instruction, which the worker reads without the rest of this prompt, and an area, which is the files or directories the piece is in.
 - stuck: set it to the reason, in a few sentences, only if no piece can make progress and the owner must look. Then pieces is empty.
 - replan: only if the plan itself is wrong, and a change of it needs the owner. Give the reason and the whole new plan. Then pieces is empty.
@@ -66,16 +81,12 @@ Leave out what you do not use. Set exactly one of pieces, stuck or replan:
 Rules:
 - Split the work into pieces that touch separate files where it can. Two pieces that change the same lines conflict, and the later one is merged on the first.
 - Read the failed gate output yourself. Explain each failure to the workers in their instructions: what failed, what the output means, which file and line to look at first. A worker sees no gate output.
-- In failures, report the failure count for each red must-pass gate, as the gate's output shows it: the number of failing tests, lint issues or errors it prints. If it shows no number, count the distinct failures. Leave out a gate that is green.
+- In failures, report the failure count for each red must-pass gate listed above, as the gate's output shows it: the number of failing tests, lint issues or errors it prints. If it shows no number, count the distinct failures. Leave out a gate that is not listed.
 - Never claim a gate passed. The program runs the gates and decides that; what you say about them is not counted.
 - Steps is optional, and only with pieces. Give it to replace the plan's Steps with a new list when the work needs other steps. Any other change to the plan is a replan.
 - Do not give a piece to do what the plan puts out of scope, or to change a protected path the plan does not name.
 {{- end}}
 
-{{define "manager-protected" -}}
-Protected paths. A worker may not change a path the plan does not name. One that ends in `/` stands for everything in that directory, and one with `*`, `?` or `[` is a pattern:
-{{fence .}}
-{{- end}}
 
 {{define "manager-conflict" -}}
 ROLE: manager
@@ -133,6 +144,11 @@ The diff of the change against its base:
 {{- if .Omitted}}
 
 The diff is cut here: {{.Omitted}} more bytes are not shown. Do not judge the cut part from this prompt; read the changed files yourself.
+{{- end}}
+{{- if .Changed}}
+
+The files the change touches:
+{{fence .ChangedText}}
 {{- end}}
 {{- if .ParseError}}
 

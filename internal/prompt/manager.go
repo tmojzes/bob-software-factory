@@ -8,12 +8,18 @@ import (
 
 // The JSON the manager's prompts ask for, one shape for each decision.
 const (
-	nextShape = `{
+	shapePieces = `{
   "failures": {"<command of a red must-pass gate>": <failure count>},
   "pieces": [{"instruction": "<what the worker does>", "area": "<files or directories>"}],
-  "steps": ["<a new step of the plan>"],
-  "replan": {"reason": "<why the plan must change>", "plan": "<the whole new plan>"},
+  "steps": ["<a new step of the plan>"]
+}`
+	shapeStuck = `{
+  "failures": {"<command of a red must-pass gate>": <failure count>},
   "stuck": "<why the owner must look>"
+}`
+	shapeReplan = `{
+  "failures": {"<command of a red must-pass gate>": <failure count>},
+  "replan": {"reason": "<why the plan must change>", "plan": "<the whole new plan>"}
 }`
 	conflictShape  = `{"redo": <true or false>, "instruction": "<what the worker does on the merged head, or empty>"}`
 	integrityShape = `{"findings": [{"file": "<path>", "problem": "<the concrete problem>"}]}`
@@ -34,6 +40,10 @@ type NextInput struct {
 	Pass int
 	// GateReport is the gates' results, the red ones marked.
 	GateReport string
+	// Red is the command of each red must-pass gate: one that FAILs in the
+	// report and is not marked "not this task". They are the only keys the
+	// manager may use in failures.
+	Red []string
 	// Integrity and Reviews are the open findings of the last pass.
 	Integrity []decide.Finding
 	Reviews   []string
@@ -61,8 +71,9 @@ func ManagerNext(in NextInput) string {
 	}
 	return render("manager-next", struct {
 		NextInput
-		IntegrityText, Protected, Shape string
-	}{in, strings.Join(findings, "\n"), protectedLines(in.Protected), nextShape})
+		IntegrityText, RedText, Protected    string
+		ShapePieces, ShapeStuck, ShapeReplan string
+	}{in, strings.Join(findings, "\n"), strings.Join(in.Red, "\n"), protectedLines(in.Protected), shapePieces, shapeStuck, shapeReplan})
 }
 
 // ConflictInput is what the manager is told about a piece that conflicts.
@@ -93,7 +104,9 @@ type IntegrityInput struct {
 	// aside printed at the base and now, or "" if there are none.
 	NotThisTask string
 	Plan        string
-	ParseError  string
+	// Changed are the paths the change touches.
+	Changed    []string
+	ParseError string
 }
 
 // ManagerIntegrity asks the manager to check a change for what the gates
@@ -103,7 +116,7 @@ func ManagerIntegrity(in IntegrityInput) string {
 	kept := cutDiff(in.Diff)
 	return render("manager-integrity", struct {
 		IntegrityInput
-		Diff, Shape string
-		Omitted     int
-	}{in, kept, integrityShape, len(in.Diff) - len(kept)})
+		Diff, Shape, ChangedText string
+		Omitted                  int
+	}{in, kept, integrityShape, strings.Join(in.Changed, "\n"), len(in.Diff) - len(kept)})
 }

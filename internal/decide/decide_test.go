@@ -47,6 +47,20 @@ func TestParseNext(t *testing.T) {
 		{"pieces and stuck", `{"pieces":[{"instruction":"x"}],"stuck":"why"}`, 4, "exactly one of pieces, stuck or replan", nil},
 		{"pieces and replan", `{"pieces":[{"instruction":"x"}],"replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck or replan", nil},
 		{"stuck and replan", `{"stuck":"why","replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck or replan", nil},
+		{"blank stuck beside pieces", `{"pieces":[{"instruction":"x"}],"stuck":"   "}`, 4, "",
+			func(t *testing.T, n Next) {
+				if n.Stuck != "" || len(n.Pieces) != 1 || n.Replan != nil {
+					t.Errorf("got %+v", n)
+				}
+			}},
+		{"empty replan beside pieces", `{"pieces":[{"instruction":"x"}],"replan":{"reason":" ","plan":""}}`, 4, "",
+			func(t *testing.T, n Next) {
+				if n.Replan != nil || len(n.Pieces) != 1 {
+					t.Errorf("got %+v", n)
+				}
+			}},
+		{"blank stuck alone", `{"stuck":"  "}`, 4, "exactly one of pieces, stuck or replan", nil},
+		{"empty replan alone", `{"replan":{}}`, 4, "exactly one of pieces, stuck or replan", nil},
 		{"none of them", `{"failures":{}}`, 4, "exactly one of pieces, stuck or replan", nil},
 		{"too many pieces", `{"pieces":[{"instruction":"a"},{"instruction":"b"},{"instruction":"c"}]}`, 2, "pieces: 3 pieces, at most 2", nil},
 		{"failure for a gate that is not red", `{"failures":{"task fmt":1},"pieces":[{"instruction":"a"}]}`, 4, `failures["task fmt"]: not a red gate`, nil},
@@ -188,5 +202,19 @@ func TestDecisionLog(t *testing.T) {
 	}
 	if _, _, err := Last(bad, 2, "next"); err == nil {
 		t.Error("Last ignored a bad line")
+	}
+}
+
+func TestAppendSyncsANewLogsDirectory(t *testing.T) {
+	// A log in a directory that does not exist yet is created with it.
+	path := filepath.Join(t.TempDir(), "a", "b", "decisions.jsonl")
+	if err := Append(path, rec(1, "next", `{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(path, rec(1, "integrity", `{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Read(path); err != nil || len(got) != 2 {
+		t.Fatalf("Read = %v, %v", got, err)
 	}
 }

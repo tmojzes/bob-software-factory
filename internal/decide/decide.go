@@ -75,8 +75,13 @@ func ParseNext(final string, red []string, maxPieces int) (Next, error) {
 	if err := object(final, &n); err != nil {
 		return Next{}, err
 	}
+	// A blank stuck and an empty replan are not set.
+	n.Stuck = strings.TrimSpace(n.Stuck)
+	if n.Replan != nil && strings.TrimSpace(n.Replan.Reason) == "" && strings.TrimSpace(n.Replan.Plan) == "" {
+		n.Replan = nil
+	}
 	set := 0
-	for _, is := range []bool{len(n.Pieces) > 0, strings.TrimSpace(n.Stuck) != "", n.Replan != nil} {
+	for _, is := range []bool{len(n.Pieces) > 0, n.Stuck != "", n.Replan != nil} {
 		if is {
 			set++
 		}
