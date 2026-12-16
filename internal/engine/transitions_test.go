@@ -482,6 +482,23 @@ func TestApproveAfterTheGatesChanged(t *testing.T) {
 	}
 }
 
+// A gate that the plan has as red on this very base, which is green when the
+// gates run there again, must pass, and the plan is approved. So it is after
+// base-gates/ is deleted, or for a gate that was red only because of where it ran.
+func TestApproveAfterAGateRanGreenOnTheSameBase(t *testing.T) {
+	f := newFixture(t)
+	j := f.plannedAtBase(gatedPlan("T", "- `true`: red at base, not this task: it failed here"))
+
+	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
+		t.Fatal(err)
+	}
+	md := readFile(t, f.path(j.ID, "plan.md"))
+	contains(t, md, "- `true`: green at base, must pass")
+	if got := f.job(j.ID); got.Stage != job.Approved || got.PlanHash != hashOf(md) {
+		t.Errorf("job = %+v, plan hash %s", got, hashOf(md))
+	}
+}
+
 func TestApproveRefusesAGreenGateLeftAside(t *testing.T) {
 	f := newFixture(t)
 	j := f.plannedAtBase(gatedPlan("T", "- `true`: green at base, not this task: it is slow"))

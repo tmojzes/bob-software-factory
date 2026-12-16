@@ -53,6 +53,11 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	if err != nil {
 		return err
 	}
+	// The plan is held to this run of the gates on the base. Run them again if
+	// base-gates/ has lost it: reconcileBase then holds plan.md to it too.
+	if _, err := e.baseGates(ctx, cfg, base); err != nil {
+		return fmt.Errorf("job %d: %w", id, err)
+	}
 	// The hash below is of the plan as reconciled, changed or not.
 	md, _, unassigned, err := e.reconcileBase(ctx, h, cfg, base, string(data))
 	if errors.Is(err, errPlanChanged) {
@@ -62,7 +67,8 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 		return fmt.Errorf("job %d: %s: %w", id, path, err)
 	}
 	if err := e.approvable(ctx, cfg, base, md, unassigned); err != nil {
-		return fmt.Errorf("job %d: %s: %w", id, path, err)
+		// plan.md is for the gates on base now, and so is the job.
+		return errors.Join(fmt.Errorf("job %d: %s: %w", id, path, err), h.Save())
 	}
 	hash = plan.Hash([]byte(md))
 
@@ -92,7 +98,7 @@ func (e *Engine) approvable(ctx context.Context, cfg config.Config, base, md str
 	if len(unassigned) > 0 {
 		return fmt.Errorf("%w: write %q or %q for each", parsed.Approvable(), "must pass", "not this task: reason")
 	}
-	// Cached by now: reconcileBase ran the gates, or the plan has them from this base.
+	// Cached by now: Approve ran the gates there.
 	run, err := e.baseGates(ctx, cfg, base)
 	if err != nil {
 		return err

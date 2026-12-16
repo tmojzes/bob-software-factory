@@ -168,6 +168,7 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 // why the plan goes back to the owner instead: a gate has no choice, or the
 // owner has edited plan.md since it was read as planMD.
 func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Config, base, planMD string) (approved plan.Plan, replan string, err error) {
+	was := h.Job.GatesBase
 	md, changed, unassigned, err := e.reconcileBase(ctx, h, cfg, base, planMD)
 	if errors.Is(err, errPlanChanged) {
 		return plan.Plan{}, errPlanChanged.Error(), nil
@@ -176,11 +177,15 @@ func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Confi
 		return plan.Plan{}, "", err
 	}
 	if len(unassigned) > 0 {
+		// The caller saves the job, as it sends it to the owner.
 		return plan.Plan{}, fmt.Sprintf("the gates on the base branch at %.12s changed, and %s %s no choice in %s",
 			base, strings.Join(codeSpans(unassigned), ", "), has(len(unassigned)), e.path(h.Job.ID, planFile)), nil
 	}
 	if changed {
 		h.Job.PlanHash = plan.Hash([]byte(md))
+	}
+	// In one save, so that a crash leaves both or neither.
+	if changed || h.Job.GatesBase != was {
 		if err := h.Save(); err != nil {
 			return plan.Plan{}, "", err
 		}

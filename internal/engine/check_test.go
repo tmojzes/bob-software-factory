@@ -970,12 +970,35 @@ func TestBaseMovedDuringChecksPromotesAGate(t *testing.T) {
 	contains(t, md, "- `"+gate+"`: green at base, must pass")
 	contains(t, f.out.String(), "is green on the base now, so it must pass")
 	// The plan as rewritten is the approved one, so the job goes on.
-	if j.PlanHash != hashOf(md) {
-		t.Errorf("PlanHash %s, plan.md hashes to %s", j.PlanHash, hashOf(md))
+	if j.PlanHash != hashOf(md) || j.GatesBase != f.base() {
+		t.Errorf("PlanHash %s, plan.md hashes to %s; GatesBase %s", j.PlanHash, hashOf(md), j.GatesBase)
 	}
 	contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "### Failed: `"+gate+"`")
 	if j = f.steps(h, job.Checking); j.Round != 2 {
 		t.Errorf("job = %+v", j)
+	}
+}
+
+// reconcileBase does not save the job: the check step saves the base that
+// the gates came from with the plan's new hash, at once. Else a crash in
+// between would leave a plan that looks edited since its approval.
+func TestReconcileBaseLeavesTheSaveToTheCaller(t *testing.T) {
+	const gate = "test -f ok"
+	f := newFixture(t)
+	f.checks(`"true", "` + gate + `"`)
+	h := f.building(withGates("- `true`: green at base, must pass", "- `"+gate+"`: red at base, not this task: ok is not there yet"))
+	saved := f.job(1)
+	f.upstream("ok", "x\n")
+	base := f.base()
+	_, changed, _, err := f.engine.reconcileBase(t.Context(), h, f.config(), base, readFile(t, f.path(1, "plan.md")))
+	if err != nil || !changed {
+		t.Fatalf("changed %v, err %v", changed, err)
+	}
+	if h.Job.GatesBase != base {
+		t.Errorf("GatesBase = %q, want %q", h.Job.GatesBase, base)
+	}
+	if got := f.job(1); got.GatesBase != saved.GatesBase || got.PlanHash != saved.PlanHash {
+		t.Errorf("reconcileBase saved the job: %+v", got)
 	}
 }
 

@@ -121,6 +121,19 @@ func (e *Engine) baseGates(ctx context.Context, cfg config.Config, commit string
 	return baseRun{Commit: commit, Outcomes: outcomes}, nil
 }
 
+// cachedBaseGates is the run of the gates of cfg on commit, if there is one
+// already. It runs nothing.
+func (e *Engine) cachedBaseGates(cfg config.Config, commit string) (run baseRun, ok bool, err error) {
+	key := baseKey(commit, cfg.Gates)
+	release, err := e.Store.Lock("base-gates-" + key)
+	if err != nil {
+		return baseRun{}, false, err
+	}
+	defer release()
+	outcomes, ok, err := cachedRun(filepath.Join(e.FactoryRoot(), baseGatesDir, key), cfg.Gates)
+	return baseRun{Commit: commit, Outcomes: outcomes}, ok, err
+}
+
 // cachedRun reads a run of gates from dir. It is there only if it is
 // complete: one outcome per gate, in order. What an interrupted run left is
 // not, and the next run replaces it.
@@ -154,18 +167,21 @@ func gatesNow(run baseRun) (section, tmpl string, err error) {
 // on base, a commit of the base branch. It does so when base is not the commit
 // that the section came from (j.GatesBase), or when the gates of cfg are not
 // the section's. Then the gates run on base, once per commit and gate list.
-// A choice is kept for a gate that was red and still is. A gate that is
-// green must pass, and a new red gate has no choice yet.
+// It does so too when the gates have run on base again since, as after
+// base-gates/ was deleted, and their states are not the section's. A choice
+// is kept for a gate that was red and still is. A gate that is green must
+// pass, and a new red gate has no choice yet.
 //
 // from is the plan that the caller holds the job to. plan.md must be that
 // text when it is read, and still be when it is written, since the owner can
 // edit it at any time, also while the gates run: else the error is
 // errPlanChanged, and plan.md is left as the owner has it.
 //
-// It writes plan.md when it changed, saves GatesBase, and says on Out what
+// It writes plan.md when it changed, sets GatesBase, and says on Out what
 // changed, one line per gate. It returns the plan as it is on disk, whether
 // it wrote it, and the red gates that have no choice: the job may not go on
-// while there is one. It does not change PlanHash: that is the caller's.
+// while there is one. It neither changes PlanHash nor saves the job: the
+// caller saves both at once.
 func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Config, base, from string) (md string, changed bool, unassigned []string, err error) {
 	path := e.path(h.Job.ID, planFile)
 	if err := samePlan(path, from); err != nil {
@@ -176,12 +192,17 @@ func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Co
 	if err != nil {
 		return "", false, nil, err
 	}
+	var run baseRun
 	if h.Job.GatesBase == base && slices.Equal(planGates(p), cfg.Gates) {
-		return md, false, p.Unassigned, nil
-	}
-
-	run, err := e.baseGates(ctx, cfg, base)
-	if err != nil {
+		cached, ok, err := e.cachedBaseGates(cfg, base)
+		if err != nil {
+			return "", false, nil, err
+		}
+		if !ok || slices.Equal(planStates(p), cached.States()) {
+			return md, false, p.Unassigned, nil
+		}
+		run = cached
+	} else if run, err = e.baseGates(ctx, cfg, base); err != nil {
 		return "", false, nil, err
 	}
 	section, unassigned := plan.Reconcile(p, run.States())
@@ -206,12 +227,7 @@ func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Co
 	for _, line := range gateChanges(p.Gates, changes.Gates) {
 		e.say("job %d: %s", h.Job.ID, line)
 	}
-	if h.Job.GatesBase != base {
-		h.Job.GatesBase = base
-		if err := h.Save(); err != nil {
-			return "", false, nil, err
-		}
-	}
+	h.Job.GatesBase = base
 	return md, changed, unassigned, nil
 }
 
@@ -234,6 +250,16 @@ func planGates(p plan.Plan) []string {
 		cmds[i] = g.Command
 	}
 	return cmds
+}
+
+// planStates are the plan's gates and whether each is green at the base, as
+// the plan says.
+func planStates(p plan.Plan) []plan.GateState {
+	states := make([]plan.GateState, len(p.Gates))
+	for i, g := range p.Gates {
+		states[i] = plan.GateState{Command: g.Command, Green: !g.RedAtBase}
+	}
+	return states
 }
 
 // gateChanges say, one line per gate, what is different in the Gates section
