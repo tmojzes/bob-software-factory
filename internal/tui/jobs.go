@@ -43,7 +43,7 @@ func (m *jobsModel) reload() {
 			ID:       j.ID,
 			Feature:  job.Title(j.Feature),
 			Stage:    string(j.Stage),
-			Round:    j.Round,
+			Pass:     j.Pass,
 			Cost:     j.Cost,
 			NeedsYou: needsYou(j),
 		})

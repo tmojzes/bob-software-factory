@@ -30,9 +30,6 @@ const (
 
 // Limits bound a job. Tokens are counted but never limited.
 type Limits struct {
-	// Rounds is only an internal default until the manager replaces the
-	// builder's rounds. A config file cannot set it.
-	Rounds int
 	// Workers caps the pieces of one pass, and StallPasses is how many passes
 	// in a row without progress make a job stuck.
 	Workers     int
@@ -76,7 +73,7 @@ var alwaysProtected = []string{".factory.yml", ".factory/", ".github/workflows/"
 
 var (
 	defaultReviewers = []string{"spec", "concurrency", "security"}
-	defaultLimits    = Limits{Rounds: 2, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
+	defaultLimits    = Limits{Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	// defaultGateway is the bob profile with its own base. It is what a config
 	// that says nothing about a gateway uses.
 	defaultGateway = Gateway{Profile: "bob", Base: gatewayBase("bob")}
@@ -460,7 +457,7 @@ func (c Config) ProtectedMatches(paths []string) []string {
 // WithAlwaysProtected returns protected with the paths that are protected
 // whatever the file says in front of them. The engine's check and the tools a
 // step runs use the same list, so a config that lists its own protected paths
-// cannot open .factory.yml, .factory/ or .github/workflows/ to a builder.
+// cannot open .factory.yml, .factory/ or .github/workflows/ to a worker.
 func WithAlwaysProtected(protected []string) []string {
 	out := make([]string, 0, len(alwaysProtected)+len(protected))
 	out = append(out, alwaysProtected...)

@@ -15,8 +15,8 @@ import (
 )
 
 // TestReadyView renders the proof of a job at the ready gate from the files
-// the engine wrote: the diff, every review of every round, and the checks of
-// the checked round. Without an engine, the three actions are stubs: each one
+// the engine wrote: the diff, every review of every pass, and the gates of
+// the checked pass. Without an engine, the three actions are stubs: each one
 // asks for confirmation first, and then calls the stub with the job and, for a
 // rework, the note that was typed.
 func TestReadyView(t *testing.T) {
@@ -32,7 +32,7 @@ func TestReadyView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Job.Stage, h.Job.Round = job.Ready, 1
+	h.Job.Stage, h.Job.Pass = job.Ready, 1
 	h.Job.CheckedHead, h.Job.CheckedBase = "abc123", "base456"
 	if err := h.Save(); err != nil {
 		h.Release()
@@ -43,8 +43,8 @@ func TestReadyView(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	round := store.RoundDir(j.ID, 1)
-	checks := filepath.Join(round, "checks")
+	pass := store.PassDir(j.ID, 1)
+	checks := filepath.Join(pass, "gates")
 	if err := os.MkdirAll(checks, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestReadyView(t *testing.T) {
 		"review-arch.md": "VERDICT: PASS\n\nLooks good.\n",
 		"review-sec.md":  "VERDICT: CHANGES\n\nFix the token handling.\n",
 	} {
-		if err := os.WriteFile(filepath.Join(round, name), []byte(text), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(pass, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -206,7 +206,7 @@ func TestReadyViewMarksGatesSetAside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Job.Stage, h.Job.Round, h.Job.PlanHash = job.Ready, 1, plan.Hash([]byte(planMD))
+	h.Job.Stage, h.Job.Pass, h.Job.PlanHash = job.Ready, 1, plan.Hash([]byte(planMD))
 	if err := h.Save(); err != nil {
 		h.Release()
 		t.Fatal(err)
@@ -215,7 +215,7 @@ func TestReadyViewMarksGatesSetAside(t *testing.T) {
 	if j, err = store.Get(j.ID); err != nil {
 		t.Fatal(err)
 	}
-	checks := filepath.Join(store.RoundDir(j.ID, 1), "checks")
+	checks := filepath.Join(store.PassDir(j.ID, 1), "gates")
 	if err := os.MkdirAll(checks, 0o700); err != nil {
 		t.Fatal(err)
 	}

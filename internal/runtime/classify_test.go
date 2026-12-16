@@ -54,8 +54,8 @@ func TestAgentNames(t *testing.T) {
 		want string
 	}{
 		{Planner, "planner"},
-		{Builder, "builder"},
-		{Tester, "tester"},
+		{Manager, "manager"},
+		{Worker(2), "worker-2"},
 		{Reviewer("spec"), "reviewer-spec"},
 	}
 	for _, tt := range tests {

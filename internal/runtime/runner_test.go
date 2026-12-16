@@ -32,7 +32,7 @@ func newTestRunner(t *testing.T) (*Runner, *fakegw.Server) {
 func stepRequest(t *testing.T, dir, transcript string) Request {
 	t.Helper()
 	return Request{
-		Agent:          Builder,
+		Agent:          Worker(1),
 		Model:          "test-model",
 		Dir:            dir,
 		Prime:          "prime text",

@@ -56,10 +56,10 @@ func TestHappyPath(t *testing.T) {
 	f.approved()
 	f.run()
 	f.published(1)
-	if len(callsTo(t, "builder")) != 1 || len(callsTo(t, "reviewer")) != 3 || created(t) != 1 {
+	if len(callsTo(t, "manager")) != 1 || len(callsTo(t, "worker")) != 1 || len(callsTo(t, "reviewer")) != 3 || created(t) != 1 {
 		t.Errorf("calls = %+v", calls(t))
 	}
-	if j := f.job(1); j.Cost != tokens(0.75) || j.Round != 1 || j.RoundsLeft != testRounds {
+	if j := f.job(1); j.Cost != tokens(0.75) || j.Pass != 1 || j.Progress != nil {
 		t.Errorf("job = %+v", j)
 	}
 	contains(t, body(t), "Downloads are retried.", "All 1 gates passed.", "Reviews: ", "VERDICT: PASS")
@@ -67,11 +67,13 @@ func TestHappyPath(t *testing.T) {
 		t.Errorf("body:\n%s", body(t))
 	}
 	for _, line := range []string{
-		"job 1 (retry downloads): building, round 0, cost 0\n",
-		"job 1 (retry downloads): checking, round 1, cost 500\n",
-		"job 1 (retry downloads): reviewing, round 1, cost 500\n",
-		"job 1 (retry downloads): publishing, round 1, cost 750\n",
-		"job 1 (retry downloads): pr-open, round 1, cost 750\n",
+		"job 1 (retry downloads): working, next, pass 1, cost 0\n",
+		"job 1: pass 1, the manager decides\n",
+		"job 1: pass 1, 1 workers\n",
+		"job 1: pass 1, verify\n",
+		"job 1: pass 1, review\n",
+		"job 1 (retry downloads): publishing, pass 1, cost 750\n",
+		"job 1 (retry downloads): pr-open, pass 1, cost 750\n",
 	} {
 		if strings.Count(f.out.String(), line) != 1 {
 			t.Errorf("no %q in:\n%s", line, f.out)
@@ -79,7 +81,8 @@ func TestHappyPath(t *testing.T) {
 	}
 }
 
-func TestRoundsUntilThePR(t *testing.T) {
+// A red gate takes another pass, and so do the reviewers' findings.
+func TestPassesUntilThePR(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
 	f.checks(`"test -f second.txt"`)
@@ -88,8 +91,14 @@ func TestRoundsUntilThePR(t *testing.T) {
 	f.approved()
 	f.run()
 	f.published(1)
-	if j := f.job(1); j.Round != 3 || j.RoundsLeft != testRounds-2 || len(callsTo(t, "builder")) != 3 || len(callsTo(t, "reviewer")) != 6 {
+	j := f.job(1)
+	if j.Pass != 3 || len(j.Progress) != 2 || len(callsTo(t, "manager")) != 3 || len(callsTo(t, "worker")) != 3 || len(callsTo(t, "reviewer")) != 6 {
 		t.Errorf("job = %+v", j)
+	}
+	// The second pass turned the gate green, and the third left nothing for
+	// the reviewers.
+	if len(j.Progress[0].Red) != 1 || j.Progress[0].Findings != 0 || len(j.Progress[1].Red) != 0 || j.Progress[1].Findings != 1 {
+		t.Errorf("progress = %+v", j.Progress)
 	}
 }
 
@@ -105,15 +114,15 @@ func TestRunWithNothingToDo(t *testing.T) {
 func TestPlanEditedMidRun(t *testing.T) {
 	// Where the plan is edited.
 	for name, c := range map[string]struct {
-		builder, reviewer, check string
+		worker, reviewer, check string
 		// pr is whether the job has a PR already.
 		pr bool
 	}{
-		"while building":  {builder: "echo >> ../plan.md"},
+		"while working":   {worker: "echo >> ../../plan.md"},
 		"while checking":  {check: "echo >> ../plan.md"},
 		"while reviewing": {reviewer: "echo >> ../plan.md"},
-		"of an open PR":   {builder: "echo >> ../plan.md", pr: true},
-		"removed":         {builder: "rm ../plan.md"},
+		"of an open PR":   {worker: "echo >> ../../plan.md", pr: true},
+		"removed":         {worker: "rm ../../plan.md"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -123,7 +132,7 @@ func TestPlanEditedMidRun(t *testing.T) {
 			if c.reviewer != "" {
 				// A reviewer is read-only, so the test edits the plan itself
 				// at the same point.
-				f.bobs([]answer{{Sh: work + ";" + c.builder}}, nil)
+				f.bobs([]answer{{Sh: work + ";" + c.worker}}, nil)
 				real := f.engine.Runner
 				f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 					if strings.HasPrefix(r.Prompt, "ROLE: reviewer spec") {
@@ -133,7 +142,7 @@ func TestPlanEditedMidRun(t *testing.T) {
 					return real.Run(ctx, r)
 				})
 			} else {
-				f.bobs([]answer{{Sh: work + ";" + c.builder}}, nil)
+				f.bobs([]answer{{Sh: work + ";" + c.worker}}, nil)
 			}
 			f.approved()
 			if c.pr {
@@ -170,7 +179,7 @@ func TestPlanEditedAtTheLastMoment(t *testing.T) {
 	f.approved()
 	r := run{Engine: f.engine, base: "main", busy: map[int]bool{}, unproven: map[int]bool{}}
 	h := f.acquire(1)
-	f.set(h, func(j *job.Job) { j.Stage = job.Building })
+	f.set(h, func(j *job.Job) { j.Stage, j.Phase = job.Working, job.PhaseNext })
 	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	if err := r.step(t.Context(), h, f.config()); !errors.Is(err, errPlanChanged) {
 		t.Fatalf("err = %v", err)
@@ -181,16 +190,16 @@ func TestPlanEditedAtTheLastMoment(t *testing.T) {
 }
 
 func TestHaltLeavesJobs(t *testing.T) {
-	for _, stage := range []job.Stage{job.Approved, job.Rework, job.Building} {
+	for _, stage := range []job.Stage{job.Approved, job.Rework, job.Working} {
 		t.Run(string(stage), func(t *testing.T) {
 			f := newFixture(t)
-			f.bobs([]answer{{Stderr: noKey, NoResult: true, Exit: 1}}, nil)
+			f.rules(manager(answer{Stderr: noKey, NoResult: true, Exit: 1}))
 			f.approved()
 			f.approved()
 			f.change(1, func(j *job.Job) {
 				j.Stage = stage
 				if stage == job.Rework {
-					j.Next, j.StuckReason = job.Building, "why"
+					j.Next, j.StuckReason = at(job.PhaseNext), "why"
 				}
 			})
 			err := f.engine.Run(t.Context())
@@ -202,7 +211,7 @@ func TestHaltLeavesJobs(t *testing.T) {
 			if one.Stage != stage || two.Stage != job.Approved || len(calls(t)) != 1 {
 				t.Errorf("jobs = %+v, %+v", one, two)
 			}
-			if stage == job.Rework && (one.Next != job.Building || one.StuckReason != "why") {
+			if stage == job.Rework && (one.Next != at(job.PhaseNext) || one.StuckReason != "why") {
 				t.Errorf("job = %+v", one)
 			}
 			if stage == job.Rework {
@@ -237,7 +246,7 @@ func TestRunHaltsWithoutOrigin(t *testing.T) {
 
 func TestRunHaltsWhenAJobCannotBeSaved(t *testing.T) {
 	f := newFixture(t)
-	f.bobs([]answer{{Sh: work + " && " + breakSaving}}, nil)
+	f.bobs([]answer{{Sh: work + " && " + fromWorker(breakSaving)}}, nil)
 	f.approved()
 	f.approved()
 	err := f.engine.Run(t.Context())
@@ -250,9 +259,10 @@ func TestRunHaltsWhenAJobCannotBeSaved(t *testing.T) {
 	}
 }
 
+// The manager failing is Bob failing.
 func TestBreaker(t *testing.T) {
 	f := newFixture(t)
-	f.bobs([]answer{failure}, nil)
+	f.team([]answer{failure}, works, nil)
 	for range 3 {
 		f.approved()
 	}
@@ -273,14 +283,14 @@ func TestBreaker(t *testing.T) {
 
 func TestBreakerCountsOnlyInARow(t *testing.T) {
 	for name, between := range map[string]answer{
-		"works":               {Sh: work},
-		"stuck for itself":    {Final: "STUCK: no"},
+		"works":               onePiece,
+		"stuck for itself":    {Final: `{"failures": {}, "stuck": "no"}`},
 		"stuck at its limits": {ErrorEvent: "limit", Cost: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.forge()
-			f.bobs([]answer{failure, failure, between, failure, failure}, nil)
+			f.team([]answer{failure, failure, between, failure, failure}, works, nil)
 			for range 3 {
 				f.approved()
 			}
@@ -295,11 +305,11 @@ func TestBreakerCountsOnlyInARow(t *testing.T) {
 func TestStuckDoesNotBlock(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	f.bobs([]answer{{Final: "STUCK: no"}, {Sh: work}}, nil)
+	f.team([]answer{{Final: `{"failures": {}, "stuck": "no"}`}, onePiece}, works, nil)
 	f.approved()
 	f.approved()
 	f.run()
-	if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Building {
+	if j := f.job(1); j.Stage != job.Stuck || j.Next != at(job.PhaseNext) || j.StuckReason != "the manager is stuck: no" {
 		t.Errorf("job = %+v", j)
 	}
 	f.published(2)
@@ -312,7 +322,7 @@ func TestPicksUpNewWork(t *testing.T) {
 	f.approved()
 	f.approved()
 	f.change(2, func(j *job.Job) { j.Stage = job.PlanReady })
-	f.during("builder", func() {
+	f.during("worker", func() {
 		if err := f.elsewhere().Approve(t.Context(), 2); err != nil {
 			t.Error(err)
 		}
@@ -387,7 +397,7 @@ func TestRunLocked(t *testing.T) {
 	f.forge()
 	f.bobs(works, nil)
 	f.approved()
-	f.during("builder", func() {
+	f.during("worker", func() {
 		if err := f.elsewhere().Run(t.Context()); !errors.Is(err, job.ErrRunLocked) {
 			t.Errorf("err = %v", err)
 		}
@@ -400,13 +410,13 @@ func TestRunLocked(t *testing.T) {
 func TestRunCancelled(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	f.bobs([]answer{{Sh: "touch ../started", Sleep: time.Minute}, {Sh: work}}, nil)
+	f.bobs([]answer{{Sh: "touch ../../started", Sleep: time.Minute}, {Sh: work}}, nil)
 	f.approved()
 	f.approved()
 	if err := f.engine.Run(cancelWhen(t, f.path(1, "started"))); err != context.Canceled {
 		t.Fatalf("err = %v", err)
 	}
-	if f.job(1).Stage != job.Building || f.job(2).Stage != job.Approved || exists(f.path(1, "stuck.md")) {
+	if j := f.job(1); j.Stage != job.Working || j.Phase != job.PhaseWork || f.job(2).Stage != job.Approved || exists(f.path(1, "stuck.md")) {
 		t.Errorf("job = %+v", f.job(1))
 	}
 	f.run()
@@ -422,7 +432,12 @@ func TestReworkGoesToItsStage(t *testing.T) {
 		h := f.publishingJob()
 		before := f.job(1)
 		writeFile(t, f.path(1, "stuck.md"), "stuck")
-		f.set(h, func(j *job.Job) { j.Stage, j.Next, j.StuckReason = job.Rework, next, "why" })
+		f.set(h, func(j *job.Job) {
+			j.Stage, j.Next, j.StuckReason = job.Rework, next, "why"
+			if next == at(job.PhaseNext) {
+				j.Pass++ // as Rework does
+			}
+		})
 		h.Release()
 		f.run()
 		if next != job.Queued {
@@ -440,27 +455,28 @@ func TestReworkGoesToItsStage(t *testing.T) {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})
-	t.Run("reviewing", func(t *testing.T) {
-		f, before := setup(t, job.Reviewing)
+	t.Run("review", func(t *testing.T) {
+		f, before := setup(t, at(job.PhaseReview))
 		if len(calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})
-	t.Run("checking", func(t *testing.T) {
-		setup(t, job.Checking)
-		if len(callsTo(t, "builder")) != 0 {
-			t.Error("it was built again")
+	t.Run("verify", func(t *testing.T) {
+		f, before := setup(t, at(job.PhaseVerify))
+		// The reviews of the same commit count.
+		if len(calls(t)) != 0 || f.job(1).CheckedHead != before.CheckedHead {
+			t.Errorf("job = %+v", f.job(1))
 		}
 	})
-	t.Run("building", func(t *testing.T) {
-		f, _ := setup(t, job.Building)
-		if len(callsTo(t, "builder")) != 1 || f.job(1).Round != 2 {
+	t.Run("next", func(t *testing.T) {
+		f, _ := setup(t, at(job.PhaseNext))
+		if len(callsTo(t, "manager")) != 1 || len(callsTo(t, "worker")) != 1 || f.job(1).Pass != 2 {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})
 	t.Run("queued", func(t *testing.T) {
 		f, _ := setup(t, job.Queued)
-		if f.job(1).Stage != job.Queued || len(callsTo(t, "builder")) != 0 {
+		if f.job(1).Stage != job.Queued || len(callsTo(t, "worker")) != 0 {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})
@@ -469,7 +485,7 @@ func TestReworkGoesToItsStage(t *testing.T) {
 		f.approved()
 		f.change(1, func(j *job.Job) { j.Stage = job.Rework })
 		f.run()
-		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Building {
+		if j := f.job(1); j.Stage != job.Stuck || j.Next != at(job.PhaseNext) {
 			t.Errorf("job = %+v", j)
 		}
 	})
@@ -495,13 +511,13 @@ func TestRunChecksAgainWithoutProof(t *testing.T) {
 	h.Release()
 	f.change(1, func(j *job.Job) { j.ReviewedHead = "" })
 	// So that it is not proven then, either.
-	f.during("builder", func() { t.Error("it was built again") })
+	f.during("worker", func() { t.Error("it was built again") })
 	r := run{Engine: f.engine, base: "main", busy: map[int]bool{}, unproven: map[int]bool{1: true}}
 	h = f.acquire(1)
 	if err := r.work(t.Context(), h); err != nil || f.pushes() != nil {
 		t.Errorf("err = %v", err)
 	}
-	if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Checking || !strings.Contains(j.StuckReason, "the reviewers have passed") {
+	if j := f.job(1); j.Stage != job.Stuck || j.Next != at(job.PhaseVerify) || !strings.Contains(j.StuckReason, "the reviewers have passed") {
 		t.Errorf("job = %+v", j)
 	}
 	contains(t, readFile(t, f.path(1, "stuck.md")), "the reviewers have passed")
@@ -514,7 +530,7 @@ func TestRunChecksAgainWithoutCheckOutput(t *testing.T) {
 	f.bobs(works, nil)
 	h := f.publishingJob()
 	h.Release()
-	removeCheckOutput(t, f.path(1, "rounds/1/checks/checks.json"))
+	removeCheckOutput(t, f.path(1, "passes/1/gates/checks.json"))
 	f.run()
 	f.published(1)
 	contains(t, f.out.String(), "back to the gates")
@@ -544,13 +560,13 @@ func TestUnprovenJobDoesNotBlock(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
 	// The checks of job 1 lose their output every time.
-	f.checks(`"case $PWD in */1/verify*) rm -f ../rounds/*/checks/*.log;; esac"`)
+	f.checks(`"case $PWD in */1/verify*) rm -f ../passes/*/gates/*.log;; esac"`)
 	f.bobs(works, nil)
 	f.approved()
 	f.approved()
 	f.run()
 	j := f.job(1)
-	if j.Stage != job.Stuck || j.Next != job.Checking || !strings.Contains(j.StuckReason, ".log") {
+	if j.Stage != job.Stuck || j.Next != at(job.PhaseVerify) || !strings.Contains(j.StuckReason, ".log") {
 		t.Errorf("job = %+v\n%s", j, f.out)
 	}
 	if f.pushes() == nil || strings.Count(f.out.String(), "job 1: back to the gates") != 1 {

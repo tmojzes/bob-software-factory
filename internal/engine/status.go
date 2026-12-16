@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
 
 // outdatedText is the comment on a PR that is not for the current plan.
@@ -197,8 +199,13 @@ func (e *Engine) commentOutdated(ctx context.Context, id int, url string) error 
 type Row struct {
 	ID             int
 	Feature, Stage string
-	Round          int
-	Cost           int64
+	// Pass is the job's pass, if it has one, and Phase the phase of a job that
+	// is working. Red are the gates that must pass and failed in the last
+	// verify of a working job.
+	Pass  int
+	Phase string
+	Red   []string
+	Cost  int64
 	// NeedsYou is what the owner has to do for it, or "".
 	NeedsYou string
 }
@@ -224,9 +231,33 @@ func (e *Engine) Rows(ctx context.Context) ([]Row, error) {
 				return err
 			}))
 		}
-		rows = append(rows, Row{ID: j.ID, Feature: job.Title(j.Feature), Stage: string(j.Stage), Round: j.Round, Cost: j.Cost, NeedsYou: needsYou(j)})
+		row := Row{ID: j.ID, Feature: job.Title(j.Feature), Stage: string(j.Stage), Pass: j.Pass, Cost: j.Cost, NeedsYou: needsYou(j)}
+		if j.Stage == job.Working {
+			row.Phase, row.Red = string(j.Phase), e.red(j)
+		}
+		rows = append(rows, row)
 	}
 	return rows, errors.Join(failed...)
+}
+
+// red are the gates that must pass and failed in the last verify of a job's
+// passes, or nil if that cannot be told.
+func (e *Engine) red(j job.Job) []string {
+	data, err := os.ReadFile(e.path(j.ID, planFile))
+	if err != nil {
+		return nil
+	}
+	approved, err := plan.Parse(string(data))
+	if err != nil {
+		return nil
+	}
+	// The verify of this pass, if it has run.
+	j.Pass++
+	last, err := e.lastVerified(j, approved)
+	if err != nil {
+		return nil
+	}
+	return last.red()
 }
 
 func needsYou(j job.Job) string {

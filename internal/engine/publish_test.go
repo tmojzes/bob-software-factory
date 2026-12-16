@@ -33,8 +33,8 @@ func TestPublish(t *testing.T) {
 	f.checks(`"echo from the check; printf 'a\\033[1mb\\n'"`)
 	f.bobs([]answer{{Sh: "echo 'version: 3' > Taskfile.yml && git add . && " + work, Cost: 0.5}}, nil)
 	planMD := strings.Replace(naming("Taskfile.yml"), "## Unproven cloud behaviour\n- none", "## Unproven cloud behaviour\n- what the cloud does", 1)
-	h := f.building(planMD)
-	f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+	h := f.started(planMD)
+	f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing)
 	f.set(h, func(j *job.Job) { j.PROutdated, j.BaseReturns = true, 2 })
 	head := f.job(1).CheckedHead
 	j := f.steps(h, job.PROpen)
@@ -85,7 +85,7 @@ func TestNothingProtectedMeansNoDiff(t *testing.T) {
 func TestNoPublishWithoutProof(t *testing.T) {
 	other := strings.Repeat("1", 40)
 	review := func(f *fixture, edit func(r *savedReview)) {
-		path := f.path(1, "rounds/1/review-security.json")
+		path := f.path(1, "passes/1/review-security.json")
 		var r savedReview
 		if err := json.Unmarshal([]byte(readFile(f.t, path)), &r); err != nil {
 			f.t.Fatal(err)
@@ -104,8 +104,8 @@ func TestNoPublishWithoutProof(t *testing.T) {
 	if good.PushedHead != "" {
 		t.Fatal("it was published already")
 	}
-	saved := readFile(t, f.path(1, "rounds/1/review-security.json"))
-	results := readFile(t, f.path(1, "rounds/1/checks/checks.json"))
+	saved := readFile(t, f.path(1, "passes/1/review-security.json"))
+	results := readFile(t, f.path(1, "passes/1/gates/checks.json"))
 	for name, c := range map[string]struct {
 		damage func(f *fixture, j *job.Job)
 		want   error
@@ -126,8 +126,8 @@ func TestNoPublishWithoutProof(t *testing.T) {
 			}
 		}, errUnproven},
 		"plan":              {func(f *fixture, j *job.Job) { writeFile(t, f.path(1, "plan.md"), planText("Other")) }, errPlanChanged},
-		"another round":     {func(f *fixture, j *job.Job) { j.Round = 2 }, errUnproven},
-		"review missing":    {func(f *fixture, j *job.Job) { os.Remove(f.path(1, "rounds/1/review-security.json")) }, errUnproven},
+		"another round":     {func(f *fixture, j *job.Job) { j.Pass = 2 }, errUnproven},
+		"review missing":    {func(f *fixture, j *job.Job) { os.Remove(f.path(1, "passes/1/review-security.json")) }, errUnproven},
 		"review CHANGES":    {func(f *fixture, j *job.Job) { review(f, func(r *savedReview) { r.Message = changes }) }, errUnproven},
 		"review not usable": {func(f *fixture, j *job.Job) { review(f, func(r *savedReview) { r.Message = "ok" }) }, errUnproven},
 		"review of another": {func(f *fixture, j *job.Job) { review(f, func(r *savedReview) { r.Head = other }) }, errUnproven},
@@ -135,16 +135,16 @@ func TestNoPublishWithoutProof(t *testing.T) {
 			review(f, func(r *savedReview) { r.PlanHash = other })
 		}, errUnproven},
 		"check failed": {func(f *fixture, j *job.Job) {
-			writeFile(t, f.path(1, "rounds/1/checks/checks.json"), strings.Replace(results, `"exitCode": 0`, `"exitCode": 1`, 1))
+			writeFile(t, f.path(1, "passes/1/gates/checks.json"), strings.Replace(results, `"exitCode": 0`, `"exitCode": 1`, 1))
 		}, errUnproven},
-		"check missing": {func(f *fixture, j *job.Job) { writeFile(t, f.path(1, "rounds/1/checks/checks.json"), "[]") }, errUnproven},
+		"check missing": {func(f *fixture, j *job.Job) { writeFile(t, f.path(1, "passes/1/gates/checks.json"), "[]") }, errUnproven},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakebin.GHScript(t, nil)
 			defer func() {
 				writeFile(t, f.path(1, "plan.md"), planText("T"))
-				writeFile(t, f.path(1, "rounds/1/review-security.json"), saved)
-				writeFile(t, f.path(1, "rounds/1/checks/checks.json"), results)
+				writeFile(t, f.path(1, "passes/1/review-security.json"), saved)
+				writeFile(t, f.path(1, "passes/1/gates/checks.json"), results)
 				os.Rename(f.path(1, "verify/git"), f.path(1, "verify/.git"))
 				git(t, f.path(1, "verify"), "reset", "--quiet", "--hard", good.CheckedHead)
 			}()
@@ -318,14 +318,14 @@ func TestMovedBase(t *testing.T) {
 	h := f.publishingJob()
 	for n := 1; n <= 3; n++ {
 		f.upstream("theirs.txt", strings.Repeat("x", n))
-		j := f.steps(h, job.Checking)
-		if j.BaseReturns != n || j.CheckedHead != "" || j.ReviewedHead != "" || j.Round != 1 || j.RoundsLeft != testRounds {
+		j := f.steps(h, job.PhaseVerify)
+		if j.BaseReturns != n || j.CheckedHead != "" || j.ReviewedHead != "" || j.Pass != 1 {
 			t.Errorf("job = %+v", j)
 		}
 		if f.pushes() != nil || len(fakebin.GHCalls(t)) != 0 {
 			t.Fatal("it was published")
 		}
-		j = f.steps(h, job.Reviewing, job.Publishing)
+		j = f.steps(h, job.PhaseReview, job.Publishing)
 		if j.CheckedBase != git(t, f.other, "rev-parse", "HEAD") {
 			t.Errorf("job = %+v", j)
 		}
@@ -355,10 +355,10 @@ func TestInterruptedPushIsBuiltOn(t *testing.T) {
 			f := newFixture(t)
 			f.forge()
 			f.bobs([]answer{{Sh: work}, {Sh: "true"}}, nil)
-			h := f.building(planText("T"))
-			f.steps(h, job.Checking)
+			h := f.started(planText("T"))
+			f.steps(h, job.PhaseVerify)
 			f.upstream("theirs.txt", "x")
-			j := f.steps(h, job.Reviewing, job.Publishing)
+			j := f.steps(h, job.PhaseReview, job.Publishing)
 			// Killed before that was saved.
 			if c.arrived {
 				if err := f.engine.Owner.Push(t.Context(), f.path(1, "verify"), j.CheckedHead, j.Branch, ""); err != nil {
@@ -369,7 +369,7 @@ func TestInterruptedPushIsBuiltOn(t *testing.T) {
 			}
 			f.set(h, func(j *job.Job) { j.PushingHead = j.CheckedHead })
 			f.upstream("theirs.txt", "y")
-			f.steps(h, job.Checking, job.Reviewing, job.Publishing, job.PROpen)
+			f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing, job.PROpen)
 			f.published(1)
 		})
 	}
@@ -401,8 +401,8 @@ func TestPublishNeedsOnlyMustPass(t *testing.T) {
 	f.forge()
 	f.checks(`"true", "false"`)
 	f.bobs(works, nil)
-	h := f.building(withGates("- `true`: green at base, must pass", "- `false`: red at base, not this task: it fails on main"))
-	f.steps(h, job.Checking, job.Reviewing, job.Publishing, job.PROpen)
+	h := f.started(withGates("- `true`: green at base, must pass", "- `false`: red at base, not this task: it fails on main"))
+	f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing, job.PROpen)
 	f.published(1)
 	contains(t, body(t), "1 of 2 gates passed", "`false`: fail (exit 1) (not this task)")
 	if strings.Contains(body(t), "`true`: pass") {

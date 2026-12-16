@@ -112,27 +112,29 @@ func TestCrashAtEveryStage(t *testing.T) {
 	for name, c := range map[string]struct {
 		// point is where the factory is killed, or else something kills it.
 		point     string
-		builder   []answer
+		workers   []answer
 		reviewers map[string][]answer
 		check     string
 		hook      func(f *fixture)
-		// want is the stage it has then.
-		want job.Stage
+		// want is the stage, or the phase, it has then.
+		want any
 		// after is what happens before the next run.
 		after  func(f *fixture)
 		orphan bool
 	}{
-		"before the builder":    {point: "before builder", want: job.Building},
-		"builder has committed": {builder: []answer{{Sh: work + "; " + killFactory}, {Sh: "true"}}, want: job.Building},
-		"after the builder":     {point: "after builder", want: job.Building},
-		"check":                 {check: orphanGone + "; test -e ../again || { touch ../again; " + hangs + "; }", want: job.Checking, orphan: true},
-		"after the checks":      {check: killFactory, want: job.Checking},
-		"before a reviewer":     {point: "before reviewer security", want: job.Reviewing},
+		"before the manager":   {point: "before manager", want: job.PhaseNext},
+		"after the manager":    {point: "after manager", want: job.PhaseNext},
+		"before the worker":    {point: "before worker", want: job.PhaseWork},
+		"worker has committed": {workers: []answer{{Sh: work + "; " + killFactory}, {Sh: work}}, want: job.PhaseWork},
+		"after the worker":     {point: "after worker", want: job.PhaseWork},
+		"check":                {check: orphanGone + "; test -e ../again || { touch ../again; " + hangs + "; }", want: job.PhaseVerify, orphan: true},
+		"after the checks":     {check: killFactory, want: job.PhaseVerify},
+		"before a reviewer":    {point: "before reviewer security", want: job.PhaseReview},
 		"after a reviewer": {point: "after reviewer security", reviewers: map[string][]answer{"security": {{Final: pass, Sleep: time.Second}}},
-			want: job.Reviewing},
+			want: job.PhaseReview},
 		"after a reviewer with findings": {point: "after reviewer security",
 			reviewers: map[string][]answer{"security": {{Final: changes, Sleep: time.Second}, {Final: changes}, {Final: pass}}},
-			want:      job.Reviewing},
+			want:      job.PhaseReview},
 		"before the push": {hook: func(f *fixture) {
 			f.hook(filepath.Join(f.owner, ".git", "hooks", "pre-push"), killFactory+" && test -z \"$"+envPID+"\"\n")
 		}, want: job.Publishing},
@@ -152,25 +154,25 @@ func TestCrashAtEveryStage(t *testing.T) {
 				// YAML takes it as it is.
 				f.checks("'" + strings.ReplaceAll(c.check, "'", "''") + "'")
 			}
-			builder := c.builder
-			if builder == nil {
-				builder = works
+			workers := c.workers
+			if workers == nil {
+				workers = works
 			}
 			// Not to repeat what other cases have shown to work.
 			switch c.want {
-			case job.Reviewing:
+			case job.PhaseReview:
 				f.reviewingJob().Release()
 			case job.Publishing:
 				f.publishingJob().Release()
 			default:
 				f.approved()
 			}
-			f.bobs(builder, c.reviewers)
+			f.bobs(workers, c.reviewers)
 			if c.hook != nil {
 				c.hook(f)
 			}
 			f.crash(cmp.Or(c.point, "a script"))
-			if j := f.job(1); j.Stage != c.want {
+			if j := f.job(1); !reached(j, c.want) {
 				t.Fatalf("job = %+v", j)
 			}
 			if c.after != nil {
@@ -199,7 +201,7 @@ func TestCrashOfTheRerun(t *testing.T) {
 	f.forge()
 	f.bobs(works, nil)
 	f.approved()
-	for _, point := range []string{"before builder", "after builder", "before reviewer spec", "before PR", "after PR"} {
+	for _, point := range []string{"before manager", "after manager", "before worker", "after worker", "before reviewer spec", "before PR", "after PR"} {
 		f.crash(point)
 	}
 	f.run()
@@ -230,35 +232,33 @@ func TestOrphanCheckKilledBeforeRerun(t *testing.T) {
 	}
 }
 
-// The builder's bash tool runs in a process group of its own, which the next
+// A worker's bash tool runs in a process group of its own, which the next
 // run kills through the step's PID file.
-func TestOrphanBuilderKilledBeforeRerun(t *testing.T) {
+func TestOrphanWorkerKilledBeforeRerun(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
-	// It commits, then hangs after it kills the factory once; the resumed
-	// attempt records whether that process was ended. The answer is one tool
-	// call (no Final, with Sleep), so a kill during it leaves no final for
-	// the resume to take instead.
-	f.bobs([]answer{{Sh: work + "; echo $$ > ../orphan.pid-seen; " + killFactory, Sleep: 5 * time.Minute},
-		{Sh: orphanGone + "; " + work}}, nil)
+	// It commits, then hangs after it kills the factory once; the worker that
+	// starts again records whether that process was ended.
+	f.bobs([]answer{{Sh: work + "; echo $$ > ../../orphan.pid-seen; " + killFactory, Sleep: 5 * time.Minute},
+		{Sh: strings.ReplaceAll(orphanGone, "../", "../../") + "; " + work}}, nil)
 	f.approved()
 	f.crash("a script")
-	if !exists(f.path(1, "build.pid")) {
-		t.Fatal("the builder's bash call wrote no build.pid, so this test proves nothing")
+	if !exists(f.path(1, "worker-1.pid")) {
+		t.Fatal("the worker's bash call wrote no worker-1.pid, so this test proves nothing")
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, f.path(1, "orphan.pid-seen"))))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatal("the builder has ended with its factory, so this test proves nothing")
+		t.Fatal("the worker has ended with its factory, so this test proves nothing")
 	}
 	f.run()
 	f.published(1)
 	if got := readFile(t, f.path(1, "orphan")); got != "dead\n" {
-		t.Errorf("when the builder was repeated, the interrupted one was %s", got)
+		t.Errorf("when the worker was repeated, the interrupted one was %s", got)
 	}
-	if exists(f.path(1, "build.pid")) {
+	if exists(f.path(1, "worker-1.pid")) {
 		t.Error("the step's PID file was left behind")
 	}
 }
@@ -268,9 +268,9 @@ func TestOrphanKilledWhenThePlanHasChanged(t *testing.T) {
 	f := newFixture(t)
 	f.bobs(works, nil)
 	f.approved()
-	f.change(1, func(j *job.Job) { j.Stage, j.Round = job.Building, 1 })
+	f.change(1, func(j *job.Job) { j.Stage, j.Phase, j.Pass = job.Working, job.PhaseWork, 1 })
 	writeFile(t, f.path(1, "plan.md"), planText("Other"))
-	ended := f.running(1, "build.pid")
+	ended := f.running(1, "worker-1.pid")
 	f.run()
 	if !ended() || f.job(1).Stage != job.PlanReady {
 		t.Errorf("job = %+v", f.job(1))

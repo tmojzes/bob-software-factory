@@ -37,8 +37,8 @@ func TestApproveUsesFileOnDisk(t *testing.T) {
 	if got.Stage != job.Approved || got.PlanHash != plan.Hash([]byte(edited)) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != testRounds || got.Cost != tokens(1.5) {
-		t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
+	if got.Pass != 1 || got.Phase != job.PhaseNext || got.Cost != tokens(1.5) {
+		t.Errorf("pass %d, phase %s, cost %v", got.Pass, got.Phase, got.Cost)
 	}
 }
 
@@ -78,8 +78,8 @@ func TestApproveRefusedWhenBusy(t *testing.T) {
 func TestApproveWrongStage(t *testing.T) {
 	f := newFixture(t)
 	j := f.planReady(planText("T"))
-	for _, stage := range []job.Stage{job.Queued, job.Planning, job.Rework, job.Building, job.Checking,
-		job.Reviewing, job.Publishing, job.Done, job.Closed, job.Dropped} {
+	for _, stage := range []job.Stage{job.Queued, job.Planning, job.Rework, job.Working,
+		job.Publishing, job.Done, job.Closed, job.Dropped} {
 		f.change(j.ID, func(j *job.Job) { j.Stage = stage; j.PlanHash = "old" })
 		if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), string(stage)) {
 			t.Errorf("%s: err = %v", stage, err)
@@ -98,9 +98,9 @@ func TestApproveStuckNeedsChangedPlan(t *testing.T) {
 			f.change(j.ID, func(j *job.Job) {
 				j.Stage, j.PlanHash = stage, plan.Hash([]byte(planText("T")))
 				j.Head, j.CheckedHead, j.ReviewedHead = "head", "head", "head"
-				j.Cost = tokens(20)
+				j.Cost, j.Pass, j.Progress = tokens(20), 3, []job.OpenWork{{Findings: 2}}
 				if stage == job.Stuck {
-					j.StuckReason, j.Next = "rounds exhausted", job.Building
+					j.StuckReason, j.Next = "no progress", at(job.PhaseVerify)
 				}
 			})
 			writeFile(t, f.path(j.ID, "stuck.md"), "stuck")
@@ -135,8 +135,9 @@ func TestApproveStuckNeedsChangedPlan(t *testing.T) {
 			if got.CheckedHead != "" || got.ReviewedHead != "" || got.StuckReason != "" || got.Next != "" {
 				t.Errorf("earlier results still count: %+v", got)
 			}
-			if got.RoundsLeft != testRounds || got.Cost != tokens(20) {
-				t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
+			// It goes on with a new pass, whose decision is for the new plan.
+			if got.Pass != 4 || got.Phase != job.PhaseNext || got.Progress != nil || got.Cost != tokens(20) {
+				t.Errorf("job = %+v", got)
 			}
 			if exists(f.path(j.ID, "stuck.md")) {
 				t.Error("stuck.md is still there")
@@ -149,14 +150,14 @@ func TestApproveStuckNeedsChangedPlan(t *testing.T) {
 func TestApproveEditedPlanOfApprovedJob(t *testing.T) {
 	f := newFixture(t)
 	j := f.approved()
-	f.change(j.ID, func(j *job.Job) { j.Cost, j.RoundsLeft = tokens(1.5), 1 })
+	f.change(j.ID, func(j *job.Job) { j.Cost, j.Progress = tokens(1.5), []job.OpenWork{{Findings: 2}} })
 
 	err := f.engine.Approve(t.Context(), j.ID)
 	if err == nil {
 		t.Fatal("an unchanged plan was approved again")
 	}
 	contains(t, err.Error(), "job 1", "already approved", string(job.Approved))
-	if got := f.job(j.ID); got.Stage != job.Approved || got.PlanHash != hashOf(planText("T")) || got.RoundsLeft != 1 {
+	if got := f.job(j.ID); got.Stage != job.Approved || got.PlanHash != hashOf(planText("T")) || got.Progress == nil {
 		t.Errorf("job = %+v", got)
 	}
 
@@ -174,8 +175,9 @@ func TestApproveEditedPlanOfApprovedJob(t *testing.T) {
 	if got.Stage != job.Approved || got.PlanHash != hashOf(changed) {
 		t.Errorf("job = %+v", got)
 	}
-	if got.RoundsLeft != testRounds || got.Cost != tokens(1.5) {
-		t.Errorf("rounds %d, cost %v", got.RoundsLeft, got.Cost)
+	// No run has started it, so it is still in its first pass.
+	if got.Progress != nil || got.Pass != 1 || got.Cost != tokens(1.5) {
+		t.Errorf("job = %+v", got)
 	}
 	contains(t, f.out.String(), "job 1: approved")
 }
@@ -258,24 +260,24 @@ func TestRejectRefused(t *testing.T) {
 	if err := f.engine.Reject(t.Context(), j.ID, " \n"); err == nil {
 		t.Error("a reason is required")
 	}
-	// Writing a new plan starts from a new clone, so it must not be possible
-	// for a job whose clone holds work.
+	// The work done is for the plan that was approved, so a job that has
+	// any may not have its plan written anew.
 	for name, edit := range map[string]func(*job.Job){
 		"commits": func(j *job.Job) { j.Head = "abc" },
 		"PR":      func(j *job.Job) { j.PRURL = "abc" },
-		"a round": func(j *job.Job) { j.Round = 1 },
+		"work":    func(j *job.Job) { j.TaskHead = "abc" },
 	} {
 		f.change(j.ID, edit)
 		if err := f.engine.Reject(t.Context(), j.ID, "why"); err == nil || !strings.Contains(err.Error(), "factory approve 1") {
 			t.Errorf("job with %s: err = %v", name, err)
 		}
-		f.change(j.ID, func(j *job.Job) { j.Head, j.PRURL, j.Round = "", "", 0 })
+		f.change(j.ID, func(j *job.Job) { j.Head, j.PRURL, j.TaskHead = "", "", "" })
 	}
-	f.change(j.ID, func(j *job.Job) { j.Stage = job.Building })
-	if err := f.engine.Reject(t.Context(), j.ID, "why"); err == nil || !strings.Contains(err.Error(), "building") {
+	f.change(j.ID, func(j *job.Job) { j.Stage = job.Working })
+	if err := f.engine.Reject(t.Context(), j.ID, "why"); err == nil || !strings.Contains(err.Error(), "working") {
 		t.Errorf("err = %v", err)
 	}
-	if got := f.job(j.ID); got.Stage != job.Building || got.RejectReason != "" {
+	if got := f.job(j.ID); got.Stage != job.Working || got.RejectReason != "" {
 		t.Errorf("job = %+v", got)
 	}
 }
@@ -311,7 +313,7 @@ func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 	}
 
 	// A step of a factory that was killed may still be writing to the clone.
-	ended := f.running(1, "build.pid")
+	ended := f.running(1, "worker-1.pid")
 	if err := f.engine.Drop(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
@@ -338,8 +340,8 @@ func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 func TestDropAllowedFromAnyStageExceptDone(t *testing.T) {
 	f := newFixture(t)
 	f.add("feature")
-	for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Building,
-		job.Checking, job.Reviewing, job.Publishing, job.PROpen, job.Stuck, job.Closed, job.Done} {
+	for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Working,
+		job.Publishing, job.PROpen, job.Stuck, job.Closed, job.Done} {
 		f.change(1, func(j *job.Job) { j.Stage = stage })
 		writeFile(t, f.path(1, "task/x"), "x")
 		err := f.engine.Drop(t.Context(), 1)
@@ -355,15 +357,15 @@ func TestDropNeverLeavesTheJobDirectory(t *testing.T) {
 	f.add("feature")
 	outside := t.TempDir()
 	writeFile(t, filepath.Join(outside, "precious"), "x")
-	writeFile(t, f.path(1, "rounds/1/x"), "x")
-	for _, target := range []string{outside, f.path(1, "rounds")} {
+	writeFile(t, f.path(1, "passes/1/x"), "x")
+	for _, target := range []string{outside, f.path(1, "passes")} {
 		if err := os.Symlink(target, f.path(1, "task")); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.engine.Drop(t.Context(), 1); err == nil {
 			t.Errorf("%s: no error", target)
 		}
-		if !exists(filepath.Join(outside, "precious")) || !exists(f.path(1, "rounds/1/x")) {
+		if !exists(filepath.Join(outside, "precious")) || !exists(f.path(1, "passes/1/x")) {
 			t.Errorf("removed through a link to %s", target)
 		}
 		if err := os.Remove(f.path(1, "task")); err != nil {

@@ -15,8 +15,6 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
-	"github.com/tmojzes/bob-software-factory/internal/prompt"
-	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 const (
@@ -28,10 +26,10 @@ const (
 	maxExcerptLine = 200
 )
 
-// verdict is what the check step found. A round passes if it has neither
+// verdict is what the verify found. The pass's work passes if it has neither
 // findings nor protected paths.
 type verdict struct {
-	// findings tell the builder why the round failed.
+	// findings tell the manager what is wrong with the work.
 	findings string
 	// protected are the paths that make the job stuck instead.
 	protected []string
@@ -41,76 +39,75 @@ type verdict struct {
 	replan string
 }
 
-// checkStep merges the base branch into what the builder committed and runs
-// the gates on the result, in a repository of the program's own. It may be
-// repeated at any point, since it starts from nothing.
-func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
-	clone, err := e.openClone(h.Job.ID)
-	if err != nil {
-		return e.giveUp(ctx, h, err)
+// verifyPhase merges the base branch into the task head and runs the gates
+// on the result, in a repository of the program's own. The task branch moves
+// on to that merge. It may be repeated at any point, since it starts from
+// nothing.
+func (e *Engine) verifyPhase(ctx context.Context, h *job.Handle, cfg config.Config) error {
+	// The gates of an interrupted verify may still run.
+	if err := e.killLeftovers(h.Job.ID); err != nil {
+		return halt(ctx, h, err)
 	}
 	planMD, _, err := e.approvedPlan(h.Job)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
+	task, err := e.openTask(ctx, h, cfg)
+	if err != nil {
+		return e.giveUpAt(ctx, h, err, at(job.PhaseVerify))
+	}
 	forgetResults(&h.Job)
 	if err := h.Save(); err != nil {
 		return halt(ctx, h, err)
 	}
-	e.say("job %d: checking, round %d", h.Job.ID, h.Job.Round)
-	v, err := e.verify(ctx, h, cfg, clone, planMD)
+	e.say("job %d: pass %d, verify", h.Job.ID, h.Job.Pass)
+	v, err := e.verify(ctx, h, cfg, task, planMD)
 	if err != nil {
-		return e.giveUp(ctx, h, err)
+		return e.giveUpAt(ctx, h, err, at(job.PhaseVerify))
 	}
-	return e.conclude(h, v)
+	return e.conclude(ctx, h, v)
 }
 
 // conclude moves the job on to where the verdict sends it.
-func (e *Engine) conclude(h *job.Handle, v verdict) error {
+func (e *Engine) conclude(ctx context.Context, h *job.Handle, v verdict) error {
 	switch {
 	case v.replan != "":
 		return e.toPlanReady(h, v.replan)
 	case v.stuck != "":
-		return e.stick(h, v.stuck, job.Checking)
+		return e.stick(h, v.stuck, at(job.PhaseVerify))
 	case len(v.protected) > 0:
-		// For the builder, if the owner has it continue.
+		// For the manager, if the owner has it go on.
 		if err := e.writeFindings(h.Job, v.findings); err != nil {
-			return fmt.Errorf("job %d: %w", h.Job.ID, err)
+			return halt(ctx, h, err)
 		}
-		return e.stick(h, "the job changed protected paths that the approved plan does not name: "+strings.Join(v.protected, ", "), job.Building)
+		return e.stick(h, "the job changed protected paths that the approved plan does not name: "+strings.Join(v.protected, ", "), at(job.PhaseNext))
 	case v.findings != "":
-		return e.failRound(h, v.findings)
+		// Before the phase, so that a crash cannot lose them.
+		if err := e.writeFindings(h.Job, v.findings); err != nil {
+			return halt(ctx, h, err)
+		}
+		e.say("job %d: pass %d has findings", h.Job.ID, h.Job.Pass)
+	default:
+		e.say("job %d: the gates passed", h.Job.ID)
 	}
-	h.Job.Stage = job.Reviewing
-	if err := h.Save(); err != nil {
-		return err
-	}
-	e.say("job %d: the gates passed", h.Job.ID)
-	return nil
+	return e.toPhase(ctx, h, job.PhaseIntegrity)
 }
 
-// verify does the work of checkStep, for the plan that was approved, planMD.
-// An error means there is no verdict. If the round passes, the job has the
-// commit that did, not saved yet.
-func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, planMD string) (verdict, error) {
+// verify does the work of verifyPhase, for the plan that was approved,
+// planMD. An error means there is no verdict. If the work passes, the job has
+// the commit that did, not saved yet.
+func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, task *gitx.Checkout, planMD string) (verdict, error) {
 	j := &h.Job
 	failed := func(findings string) (verdict, error) { return verdict{findings: findings}, nil }
 
-	// Left by an attempt that was interrupted after it had failed the round.
+	// Left by an attempt that was interrupted after it had found something.
 	if err := removeFile(e.findingsPath(*j)); err != nil {
 		return verdict{}, err
 	}
-	if err := removeFile(e.digestPath(*j)); err != nil {
+	if err := gitx.RemoveTree(e.gatesPath(*j)); err != nil {
 		return verdict{}, err
 	}
 
-	branch, err := clone.Branch()
-	if err != nil {
-		return verdict{}, err
-	}
-	if branch != j.Branch {
-		return failed(wrongBranch(branch, j.Branch))
-	}
 	if err := e.Owner.Fetch(ctx, cfg.Base); err != nil {
 		return verdict{}, err
 	}
@@ -130,25 +127,19 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if err != nil || replan != "" {
 		return verdict{replan: replan}, err
 	}
-	work, err := repo.FetchJob(ctx, clone, j.Branch)
-	if err != nil {
+	if err := e.taskTip(ctx, h, task); err != nil {
 		return verdict{}, err
 	}
-	j.BuiltHead, j.Head = work, work
-	ahead, err := repo.Ahead(ctx, base, work)
+	if err := repo.FetchFrom(ctx, task, j.TaskHead); err != nil {
+		return verdict{}, err
+	}
+	j.Head = j.TaskHead
+	ahead, err := repo.Ahead(ctx, base, j.Head)
 	if err != nil {
 		return verdict{}, err
 	}
 	if ahead == 0 {
 		return failed(nothingBuilt(j.Branch))
-	}
-	// Only advice for the builder. What it left uncommitted is not checked.
-	dirty, err := repo.Uncommitted(ctx, clone, work)
-	if err != nil {
-		return verdict{}, err
-	}
-	if len(dirty) > 0 {
-		return failed(uncommitted(dirty))
 	}
 
 	into := sources(pushed, foreign, j.Branch, cfg.Base, base)
@@ -159,7 +150,51 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 	if j.Head, err = repo.Head(ctx); err != nil {
 		return verdict{}, err
 	}
+	if err := e.advanceTask(ctx, h, task, repo); err != nil {
+		return verdict{}, err
+	}
 	return e.inspect(ctx, h, repo, into, base, pinned, approved)
+}
+
+// taskTip makes the job's task head where the task branch is. That is a
+// commit that has the task head, if a run was stopped after it had moved the
+// branch on, and before it had saved that. Anything else is an error.
+func (e *Engine) taskTip(ctx context.Context, h *job.Handle, task *gitx.Checkout) error {
+	j := &h.Job
+	tip, err := (&gitx.Clone{Dir: task.Dir}).Tip(ctx, j.Branch)
+	if err != nil || tip == j.TaskHead {
+		return err
+	}
+	lost := 1
+	if tip != "" {
+		if lost, err = task.Ahead(ctx, tip, j.TaskHead); err != nil {
+			return err
+		}
+	}
+	if lost > 0 {
+		return fmt.Errorf("the task branch %s is at %q, which does not have the job's work at %s", j.Branch, tip, j.TaskHead)
+	}
+	j.TaskHead = tip
+	return nil
+}
+
+// advanceTask moves the task branch on to the job's head, which has the base
+// branch and what others pushed merged in, so that the workers of the next
+// pass start from it. It is taken from the verify directory before anything
+// ran there.
+func (e *Engine) advanceTask(ctx context.Context, h *job.Handle, task, repo *gitx.Checkout) error {
+	j := &h.Job
+	if j.Head == j.TaskHead {
+		return nil
+	}
+	if err := task.FetchFrom(ctx, repo, j.Head); err != nil {
+		return err
+	}
+	if err := task.Advance(ctx, j.Branch, j.Head); err != nil {
+		return err
+	}
+	j.TaskHead = j.Head
+	return h.Save()
 }
 
 // holdToBase brings the approved plan, planMD, up to the gates on base, the
@@ -271,7 +306,7 @@ func (e *Engine) atOrigin(ctx context.Context, h *job.Handle) (pushed, foreign s
 	if at == "" || at == j.PushedHead {
 		return j.PushedHead, "", nil
 	}
-	// Kept in the owner's repository, which the builder cannot reach.
+	// Kept in the owner's repository, which no worker can reach.
 	if foreign, err = e.Owner.FetchBranch(ctx, j.Branch); err != nil {
 		return "", "", fmt.Errorf("origin cannot be reached: %w", err)
 	}
@@ -395,11 +430,11 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	}
 
 	// Whatever is in the place of the results is not from this run.
-	dir := filepath.Join(e.Store.RoundDir(j.ID, j.Round), checksDir)
+	dir := e.gatesPath(*j)
 	if err := gitx.RemoveTree(dir); err != nil {
 		return verdict{}, err
 	}
-	outcomes, err := check.Run(ctx, repo.Dir, cfg.Gates, dir, e.path(j.ID, "checks"+pidSuffix), cfg.Limits.StepTimeout)
+	outcomes, err := check.Run(ctx, repo.Dir, cfg.Gates, dir, e.path(j.ID, gatesDir+pidSuffix), cfg.Limits.StepTimeout)
 	if err != nil {
 		// A gate can make it impossible to run the next one.
 		if _, gone := os.Stat(repo.Dir + "/."); ctx.Err() == nil && len(outcomes) > 0 && gone != nil {
@@ -416,16 +451,8 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	if err := allRan(outcomes, cfg.Gates); err != nil {
 		return verdict{}, err
 	}
-	aside := NotThisTask(approved)
-	findings, err := afterChecks(ctx, *j, repo, into, outcomes, aside)
+	findings, err := afterChecks(ctx, *j, repo, outcomes, NotThisTask(approved))
 	if err != nil || findings != "" {
-		if must := required(outcomes, aside); err == nil && anyFailed(must) {
-			digest, dErr := e.digest(ctx, h, cfg, repo, must)
-			if dErr != nil {
-				return verdict{}, dErr
-			}
-			findings = withDigest(findings, digest)
-		}
 		return verdict{findings: findings}, err
 	}
 	j.CheckedHead, j.CheckedBase, j.ConfigHash = j.Head, base, pinned.hash
@@ -451,12 +478,12 @@ func impure(ctx context.Context, repo *gitx.Checkout) (string, error) {
 }
 
 // afterChecks tells what is wrong with the outcomes of the gates, or with
-// what they did to the checkout. Only a gate that must pass fails the round:
+// what they did to the checkout. Only a gate that must pass fails the pass:
 // those in aside are not this task.
-func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, into []source, outcomes []check.Outcome, aside map[string]bool) (string, error) {
+func afterChecks(ctx context.Context, j job.Job, repo *gitx.Checkout, outcomes []check.Outcome, aside map[string]bool) (string, error) {
 	var findings []string
 	if anyFailed(required(outcomes, aside)) {
-		findings = append(findings, checkedWith(into, repo.Dir), check.ReportAside(outcomes, aside))
+		findings = append(findings, check.ReportAside(outcomes, aside))
 	}
 	after, err := repo.After(ctx)
 	if errors.Is(err, gitx.ErrCheckout) {
@@ -490,76 +517,14 @@ func allRan(outcomes []check.Outcome, checks []string) error {
 	return nil
 }
 
-// failRound ends a round that has findings: the builder gets them in the next
-// round, or the job is stuck if there is none left.
-func (e *Engine) failRound(h *job.Handle, findings string) error {
-	j := &h.Job
-	// Before the stage, so that a crash cannot lose them.
-	if err := e.writeFindings(*j, findings); err != nil {
-		return fmt.Errorf("job %d: %w", j.ID, err)
-	}
-	forgetResults(j)
-	if j.RoundsLeft <= 0 {
-		return e.stick(h, fmt.Sprintf("all rounds are used up. The last findings are in %s and begin:\n\n%s",
-			e.findingsPath(*j), excerpt(findings)), job.Building)
-	}
-	round := j.Round
-	j.Stage, j.Round, j.RoundsLeft = job.Building, j.Round+1, j.RoundsLeft-1
-	if err := h.Save(); err != nil {
-		return err
-	}
-	e.say("job %d: round %d has findings, rounds left: %d", j.ID, round, j.RoundsLeft+1)
-	return nil
-}
-
+// findingsPath is what the verify of the job's pass found.
 func (e *Engine) findingsPath(j job.Job) string {
-	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), findingsFile)
+	return filepath.Join(e.Store.PassDir(j.ID, j.Pass), findingsFile)
 }
 
-// digestPath is the tester's account of the round's failed gates.
-func (e *Engine) digestPath(j job.Job) string {
-	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), checkDigestFile)
-}
-
-// digest asks the tester to explain the failed gates to the builder in plain
-// language, and returns what it said. outcomes are those of the gates that
-// must pass. A digest is only an aid: a tester that
-// fails or says nothing leaves the findings to speak for themselves, and the
-// failed step is in the tester's log. An error means that the digest could not
-// be saved, or that the step was cancelled.
-func (e *Engine) digest(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, outcomes []check.Outcome) (string, error) {
-	j := &h.Job
-	dir := e.Store.RoundDir(j.ID, j.Round)
-	res, err := e.runStep(ctx, h, e.primed(*j, runtime.Request{
-		Agent:          runtime.Tester,
-		Model:          cfg.Models.Manager,
-		Dir:            repo.Dir,
-		ReadOnly:       true,
-		Prompt:         prompt.Tester(check.Report(outcomes)),
-		TranscriptPath: filepath.Join(dir, testerLog),
-	}), cfg)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if err != nil || res.Final == "" {
-		return "", nil
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	if err := writeAtomic(e.digestPath(*j), res.Final); err != nil {
-		return "", err
-	}
-	return res.Final, nil
-}
-
-// withDigest adds the tester's account to the findings, so that the builder
-// reads both.
-func withDigest(findings, digest string) string {
-	if digest == "" {
-		return findings
-	}
-	return strings.TrimRight(findings, "\n") + "\n\nThe tester's digest of the failed gate output:\n\n" + digest
+// gatesPath is where the gates of the job's pass write their output.
+func (e *Engine) gatesPath(j job.Job) string {
+	return filepath.Join(e.Store.PassDir(j.ID, j.Pass), gatesDir)
 }
 
 func (e *Engine) writeFindings(j job.Job, findings string) error {
@@ -587,12 +552,8 @@ func notNamed(paths []string, named []plan.ProtectedPath) []string {
 	})
 }
 
-// The findings of the check step follow, for a builder to act on.
-
-func wrongBranch(branch, want string) string {
-	return fmt.Sprintf("The work must be on branch %s, but the repository is on %s. Check out %s, bring the work there "+
-		"if you committed it elsewhere, and leave that branch checked out.\n", want, branchName(branch), want)
-}
+// The findings of the verify follow, for the manager and the workers to act
+// on.
 
 func branchName(branch string) string {
 	if branch == "" {
@@ -605,15 +566,8 @@ func nothingBuilt(branch string) string {
 	return fmt.Sprintf("Branch %s has no changes compared to the base branch. Do the work and commit it on this branch.\n", branch)
 }
 
-func uncommitted(dirty []string) string {
-	return "The working tree is not clean. Commit or delete each of these, listed as by `git status --porcelain`. " +
-		"If `git status` does not list one, your index hides it: run `git update-index --really-refresh`, " +
-		"and `git add --renormalize .` if .gitattributes does not allow its line endings. " +
-		"This clone's own git settings and `.git/info` do not count: what is to be ignored belongs in a committed `.gitignore`.\n\n" + lines(dirty)
-}
-
-// toFetch is the command with which the builder gets a source from the
-// checkout in dir: the program writes nothing in the clone.
+// toFetch is the command with which a worker gets a source from the
+// checkout in dir: the program writes nothing in a worker's clone.
 func toFetch(dir, ref string) string {
 	return "git fetch " + shellQuote(dir) + " +" + ref + ":" + ref
 }
@@ -621,15 +575,6 @@ func toFetch(dir, ref string) string {
 // shellQuote makes one word of s for a shell.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func checkedWith(into []source, dir string) string {
-	var merged, commands []string
-	for _, m := range into {
-		merged = append(merged, m.what+" at "+m.commit)
-		commands = append(commands, toFetch(dir, m.ref), "git merge "+m.ref)
-	}
-	return "The gates ran on your branch merged with " + strings.Join(merged, " and ") + ". If you do not have that yet, run\n\n" + lines(commands)
 }
 
 func conflictIn(m source, dir string, c gitx.Conflict) string {

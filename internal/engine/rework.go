@@ -17,11 +17,11 @@ const (
 	prClosed = "CLOSED"
 )
 
-// Rework queues a job that is stuck, ready, or has an open PR, for another
-// pass, and renews its rounds. A run does the work. A stuck job goes on from
-// the step that failed. A ready job, and one with an open PR, go back to the
-// builder, who is told what the owner said about it. If nothing was queued,
-// nothing has changed.
+// Rework queues a job that is stuck, ready, or has an open PR, for more work,
+// and renews its limits. A run does the work. A stuck job goes on from the
+// phase or stage that failed. A ready job, and one with an open PR, start a
+// new pass, whose manager is told what the owner said about it. If nothing was
+// queued, nothing has changed.
 func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 	h, err := e.acquire(id)
 	if err != nil {
@@ -31,7 +31,7 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 
 	j := &h.Job
 	note = strings.TrimSpace(note)
-	next, notes := job.Building, []string{note}
+	next, notes := at(job.PhaseNext), []string{note}
 	switch j.Stage {
 	case job.Stuck:
 		next, err = e.reentry(ctx, *j, note)
@@ -40,15 +40,15 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 		// The PR is for the current plan, or there is an error.
 		j.PROutdated, j.OutdatedComment = false, false
 	case job.Ready:
-		// The owner sends it back to the builder, with anything they said.
+		// The owner sends it back to the manager, with anything they said.
 	default:
 		return fmt.Errorf("job %d is in stage %s: only a job that is stuck, ready or has an open PR can be reworked", id, j.Stage)
 	}
 	if err != nil {
 		return fmt.Errorf("job %d: %w", id, err)
 	}
-	cfg, err := e.loadConfig(ctx)
-	if err != nil {
+	// A run goes on with the config there is, so there has to be one.
+	if _, err := e.loadConfig(ctx); err != nil {
 		return err
 	}
 
@@ -64,12 +64,16 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 	} else {
 		j.Stage, j.Next = job.Rework, next
 		j.Notes = append(j.Notes, slices.DeleteFunc(notes, func(note string) bool { return note == "" })...)
+		if next == at(job.PhaseNext) {
+			// The decision of the pass it got to is made, if it is stuck there.
+			j.Pass++
+		}
 	}
 	j.StuckReason = ""
-	if next != job.Reviewing && next != job.Publishing {
+	if !slices.Contains([]job.Stage{at(job.PhaseIntegrity), at(job.PhaseReview), job.Publishing}, next) {
 		forgetResults(j)
 	}
-	renew(j, cfg.Limits)
+	renew(j)
 	if err := h.Save(); err != nil {
 		return err
 	}
@@ -81,20 +85,21 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 	if err := e.removeStuckFile(id); err != nil {
 		return fmt.Errorf("job %d is queued for rework, but: %w", id, err)
 	}
-	e.say("job %d: queued for rework from stage %s, `%s` does it", id, next, proceed)
+	e.say("job %d: queued for rework from %s, `%s` does it", id, where(next), proceed)
 	return nil
 }
 
-// reentry is the stage that a stuck job goes on from.
+// reentry is where a stuck job goes on from.
 func (e *Engine) reentry(ctx context.Context, j job.Job, note string) (job.Stage, error) {
+	phase, isPhase := phaseOf(j.Next)
 	switch {
-	case note != "" && slices.Contains([]job.Stage{job.Checking, job.Reviewing, job.Publishing}, j.Next):
-		return job.Building, nil // only the builder reads notes
+	case note != "" && (j.Next == job.Publishing || isPhase && phase != job.PhaseNext && phase != job.PhaseWork):
+		return at(job.PhaseNext), nil // the manager reads notes when it decides a pass
 	case j.Next != job.Publishing:
 		return j.Next, nil
 	}
-	// What is published is the commit that was checked. If the task
-	// repository has another by now, that is the one to publish.
+	// What is published is the commit that was checked. If the task branch
+	// has another by now, that one is verified first.
 	dir, err := e.taskPath(j.ID)
 	if err != nil {
 		return "", err
@@ -103,13 +108,13 @@ func (e *Engine) reentry(ctx context.Context, j job.Job, note string) (job.Stage
 	if err != nil {
 		return "", err
 	}
-	if j.BuiltHead == "" || tip != j.BuiltHead {
-		return job.Checking, nil
+	if j.CheckedHead == "" || tip != j.CheckedHead {
+		return at(job.PhaseVerify), nil
 	}
 	return job.Publishing, nil
 }
 
-// prNotes are what the builder is told about a PR that is to be reworked.
+// prNotes are what the manager is told about a PR that is to be reworked.
 func (e *Engine) prNotes(ctx context.Context, h *job.Handle, note string) ([]string, error) {
 	url := h.Job.PRURL
 	state, err := e.Forge.State(ctx, e.Owner.Dir, url)

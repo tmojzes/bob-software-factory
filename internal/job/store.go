@@ -59,11 +59,6 @@ func Open(stateRoot, repoID string) (*Store, error) {
 // Dir is the job's directory.
 func (s *Store) Dir(id int) string { return filepath.Join(s.dir, strconv.Itoa(id)) }
 
-// RoundDir is the directory for one build round of the job. The caller creates it.
-func (s *Store) RoundDir(id, round int) string {
-	return filepath.Join(s.Dir(id), "rounds", strconv.Itoa(round))
-}
-
 // PassDir is the directory for one pass of the job. The caller creates it.
 func (s *Store) PassDir(id, pass int) string {
 	return filepath.Join(s.Dir(id), "passes", strconv.Itoa(pass))

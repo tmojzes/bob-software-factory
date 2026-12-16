@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,7 +36,7 @@ const (
 var (
 	// errBadVerdict means a reviewer's final message has no verdict.
 	errBadVerdict = errors.New("the review has no usable verdict")
-	// errNoCheckout means the verify directory is gone. Only the check step
+	// errNoCheckout means the verify directory is gone. Only the verify
 	// makes another, since it is what merges the commit.
 	errNoCheckout = errors.New("the checkout of the checked commit is gone")
 )
@@ -76,11 +77,11 @@ func (r *reviewing) answered(res runtime.Result, err error) {
 	}
 }
 
-// reviewStep has the reviewers judge the commit that passed the gates. It
+// reviewPhase has the reviewers judge the commit that passed the gates. It
 // may be repeated at any point: it makes the checkout that they read anew, and
 // keeps only reviews of the same commit, for the same plan, by the same
 // instructions.
-func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
+func (e *Engine) reviewPhase(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	j := &h.Job
 	if err := e.killLeftovers(j.ID); err != nil {
 		return halt(ctx, h, err)
@@ -107,9 +108,9 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 	case errors.Is(err, errNoCheckout):
 		return e.recheck(h, err.Error())
 	case ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout):
-		return e.stick(h, "the checked commit cannot be taken from the repository that the gates ran in: "+err.Error(), job.Checking)
+		return e.stick(h, "the checked commit cannot be taken from the repository that the gates ran in: "+err.Error(), at(job.PhaseVerify))
 	default:
-		return e.giveUpAt(ctx, h, err, job.Reviewing)
+		return e.giveUpAt(ctx, h, err, at(job.PhaseReview))
 	}
 	reviewers, checked, err := e.reviewers(ctx, *j, cfg.Base)
 	if errors.Is(err, errConfigChanged) {
@@ -126,7 +127,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 		}
 		return halt(ctx, h, err)
 	}
-	e.say("job %d: reviewing, round %d", j.ID, j.Round)
+	e.say("job %d: pass %d, review", j.ID, j.Pass)
 	if err := e.askAll(ctx, h, cfg, checked, repo, planMD, approved, reviewers); err != nil {
 		return halt(ctx, h, err)
 	}
@@ -149,7 +150,7 @@ func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.C
 		return halt(ctx, h, err)
 	}
 	if changed != "" {
-		return e.stick(h, "what the reviewers read was changed while they did, so their reviews do not count:\n\n"+changed, job.Reviewing)
+		return e.stick(h, "what the reviewers read was changed while they did, so their reviews do not count:\n\n"+changed, at(job.PhaseReview))
 	}
 	messages, wanted := map[string]string{}, map[string]string{}
 	var failed []error
@@ -169,13 +170,18 @@ func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.C
 	}
 	switch {
 	case len(failed) > 0:
-		// For the builder, if the owner has it go on first.
+		// For the manager, if the owner has it go on first.
 		if err := e.keepFindings(h.Job, wanted); err != nil {
 			return halt(ctx, h, err)
 		}
-		return e.giveUpAt(ctx, h, errors.Join(failed...), job.Reviewing)
+		return e.giveUpAt(ctx, h, errors.Join(failed...), at(job.PhaseReview))
 	case len(wanted) > 0:
-		return e.failRound(h, review.Findings(messages))
+		// Before the phase, so that a crash cannot lose them.
+		if err := e.keepFindings(h.Job, wanted); err != nil {
+			return halt(ctx, h, err)
+		}
+		e.say("job %d: the reviewers want changes: %s", h.Job.ID, strings.Join(slices.Sorted(maps.Keys(wanted)), ", "))
+		return e.toNextPass(ctx, h)
 	case len(messages) == 0:
 		return halt(ctx, h, errors.New("there are no reviewers"))
 	}
@@ -194,13 +200,26 @@ func (e *Engine) concludeReview(ctx context.Context, h *job.Handle, repo *gitx.C
 	return nil
 }
 
-// keepFindings makes the round's findings what these reviewers want changed,
-// instead of those of an earlier attempt, if there are any.
+// keepFindings makes what the reviewers of the pass want changed what these
+// reviewers want, instead of what those of an earlier attempt wanted, if
+// there is anything. The reviews are in the order of the reviewers' names.
 func (e *Engine) keepFindings(j job.Job, wanted map[string]string) error {
+	path := filepath.Join(e.Store.PassDir(j.ID, j.Pass), reviewsFile)
 	if len(wanted) == 0 {
-		return removeFile(e.findingsPath(j))
+		return removeFile(path)
 	}
-	return e.writeFindings(j, review.Findings(wanted))
+	var reviews []string
+	for _, name := range slices.Sorted(maps.Keys(wanted)) {
+		reviews = append(reviews, wanted[name])
+	}
+	data, err := json.MarshalIndent(reviews, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(path, string(data)+"\n")
 }
 
 // notTheirs is the error that is not the job's own fault, if a reviewer has
@@ -221,10 +240,10 @@ func notTheirs(reviewers []*reviewing) error {
 	return found
 }
 
-// recheck sends the job back to its gates, which uses no round.
+// recheck sends the job back to the verify of its pass.
 func (e *Engine) recheck(h *job.Handle, why string) error {
 	forgetResults(&h.Job)
-	h.Job.Stage = job.Checking
+	h.Job.Stage, h.Job.Phase = job.Working, job.PhaseVerify
 	if err := h.Save(); err != nil {
 		return fmt.Errorf("job %d: %w", h.Job.ID, err)
 	}
@@ -577,12 +596,12 @@ func whatReviewed(j job.Job, r review.Reviewer) reviewOf {
 	return reviewOf{Head: j.CheckedHead, Base: j.CheckedBase, PlanHash: j.PlanHash, Instructions: plan.Hash([]byte(r.Instructions)), Config: j.ConfigHash}
 }
 
-// reviewPath is a file of a reviewer in the job's round.
+// reviewPath is a file of a reviewer in the job's pass.
 func (e *Engine) reviewPath(j job.Job, name, ext string) string {
-	return filepath.Join(e.Store.RoundDir(j.ID, j.Round), "review-"+name+ext)
+	return filepath.Join(e.Store.PassDir(j.ID, j.Pass), "review-"+name+ext)
 }
 
-// readReview returns a saved review of the job's round, if there is one that
+// readReview returns a saved review of the job's pass, if there is one that
 // can be read.
 func (e *Engine) readReview(j job.Job, name string) (savedReview, error) {
 	var saved savedReview
@@ -617,16 +636,7 @@ func (e *Engine) saveReviews(j job.Job, reviewers []*reviewing) error {
 	return nil
 }
 
-// outcomes are those of the gates of the job's round.
+// outcomes are those of the gates of the job's pass.
 func (e *Engine) outcomes(j job.Job) ([]check.Outcome, error) {
-	path := filepath.Join(e.Store.RoundDir(j.ID, j.Round), checksDir, "checks.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var outcomes []check.Outcome
-	if err := json.Unmarshal(data, &outcomes); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return outcomes, nil
+	return readOutcomes(filepath.Join(e.gatesPath(j), gatesFile))
 }

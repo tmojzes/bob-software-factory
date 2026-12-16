@@ -23,7 +23,7 @@ func TestJobsView(t *testing.T) {
 		needs   string
 	}{
 		{"queue a queue", job.Queued, 2100, ""},
-		{"build a builder", job.Building, 3200, ""},
+		{"work on it", job.Working, 3200, ""},
 		{"ready for the owner", job.Ready, 4300, "open the PR (yours)"},
 		{"open for review", job.PROpen, 5400, "review PR"},
 		{"stuck on a check", job.Stuck, 6500, "read stuck.md"},

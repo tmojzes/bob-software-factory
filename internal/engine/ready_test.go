@@ -28,14 +28,14 @@ func TestRunStopsAtReady(t *testing.T) {
 		f.run()
 		for id := 1; id <= 2; id++ {
 			j := f.job(id)
-			if j.Stage != job.Ready || j.Round != 1 || j.CheckedHead == "" || j.ReviewedHead != j.CheckedHead || j.PRURL != "" {
+			if j.Stage != job.Ready || j.Pass != 1 || j.CheckedHead == "" || j.ReviewedHead != j.CheckedHead || j.PRURL != "" {
 				t.Errorf("job %+v", j)
 			}
 		}
 		if f.pushes() != nil || created(t) != 0 {
 			t.Errorf("it was published: pushes %v, %d PRs", f.pushes(), created(t))
 		}
-		contains(t, f.out.String(), "job 1 (retry downloads): ready, round 1", "job 2 (retry downloads): ready, round 1")
+		contains(t, f.out.String(), "job 1 (retry downloads): ready, pass 1", "job 2 (retry downloads): ready, pass 1")
 		if got := f.needs(1); got != "open the PR (yours)" {
 			t.Errorf("needs you %q", got)
 		}
@@ -53,9 +53,9 @@ func TestRunStopsAtReady(t *testing.T) {
 	})
 }
 
-// TestReworkFromReady: the owner sending a ready job back starts it over with
-// the builder, with its rounds renewed and the note for the builder. A new
-// commit is checked and reviewed again.
+// TestReworkFromReady: the owner sending a ready job back starts a new pass,
+// with its limits renewed and the note for the manager. A new commit is
+// checked and reviewed again.
 func TestReworkFromReady(t *testing.T) {
 	f := newFixture(t)
 	f.noAutoPublish()
@@ -70,10 +70,10 @@ func TestReworkFromReady(t *testing.T) {
 	f.change(1, func(j *job.Job) { j.BaseReturns = 2 })
 	f.bobs(works, nil)
 	j := f.mustRework(1, "  use a timeout\n")
-	if j.Stage != job.Rework || j.Next != job.Building || !slices.Equal(j.Notes, []string{"use a timeout"}) {
+	if j.Stage != job.Rework || j.Next != at(job.PhaseNext) || !slices.Equal(j.Notes, []string{"use a timeout"}) {
 		t.Errorf("job = %+v", j)
 	}
-	if j.RoundsLeft != testRounds || j.BaseReturns != 0 {
+	if j.Pass != 2 || j.Progress != nil || j.BaseReturns != 0 {
 		t.Errorf("job = %+v", j)
 	}
 	if j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {
@@ -81,12 +81,12 @@ func TestReworkFromReady(t *testing.T) {
 	}
 	f.run()
 	j = f.job(1)
-	if j.Stage != job.Ready || j.Round != 2 {
+	if j.Stage != job.Ready || j.Pass != 2 {
 		t.Fatalf("job = %+v", j)
 	}
-	builders := callsTo(t, "builder")
-	if len(builders) != 1 || !strings.Contains(builders[0].Prompt, "use a timeout") {
-		t.Errorf("builder calls = %+v", builders)
+	workers := callsTo(t, "worker")
+	if len(workers) != 1 || !strings.Contains(workers[0].Prompt, "use a timeout") || !strings.Contains(callsTo(t, "manager")[0].Prompt, "use a timeout") {
+		t.Errorf("worker calls = %+v", workers)
 	}
 	if len(callsTo(t, "reviewer")) != 3 {
 		t.Errorf("the reviews were not made again: %+v", calls(t))

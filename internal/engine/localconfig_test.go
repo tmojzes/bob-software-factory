@@ -45,7 +45,7 @@ func (f *fixture) removeUpstream(path string) {
 // ran are the commands of the checks of the job's first round.
 func (f *fixture) ran(id int) string {
 	f.t.Helper()
-	return readFile(f.t, f.path(id, "rounds/1/checks/checks.json"))
+	return readFile(f.t, f.path(id, "passes/1/gates/checks.json"))
 }
 
 func TestLocalConfigWins(t *testing.T) {
@@ -91,7 +91,7 @@ func TestLocalReviewers(t *testing.T) {
 	dir := f.local(localConfig)
 	writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look as the owner says.\n")
 	f.bobs(works, nil)
-	f.steps(f.building(planText("T")), job.Checking, job.Reviewing, job.Publishing)
+	f.steps(f.started(planText("T")), job.PhaseVerify, job.PhaseReview, job.Publishing)
 	calls := callsTo(t, "reviewer security")
 	if len(calls) != 1 || !strings.Contains(calls[0].Prompt, "as the owner says") || strings.Contains(calls[0].Prompt, "as the repo says") {
 		t.Errorf("calls = %+v", calls)
@@ -105,13 +105,13 @@ func TestLocalReviewerMissing(t *testing.T) {
 	f.upstream(".factory/reviewers/extra.md", "Look.\n")
 	dir := f.local(strings.Replace(localConfig, "[security]", "[extra]", 1))
 	f.bobs(works, nil)
-	h := f.building(planText("T"))
-	f.steps(h, job.Checking, job.Reviewing)
+	h := f.started(planText("T"))
+	f.steps(h, job.PhaseVerify, job.PhaseReview)
 	err := f.step(h)
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "reviewers")) || strings.Contains(err.Error(), ".factory/") {
 		t.Fatalf("err = %v, want one naming %s", err, filepath.Join(dir, "reviewers"))
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || len(callsTo(t, "reviewer")) != 0 {
+	if j := f.job(1); j.Phase != job.PhaseReview || len(callsTo(t, "reviewer")) != 0 {
 		t.Errorf("job = %+v", j)
 	}
 }
@@ -130,8 +130,8 @@ func TestLocalConfigEditedAfterChecks(t *testing.T) {
 		},
 	}
 	for name, edit := range edits {
-		for _, stage := range []job.Stage{job.Reviewing, job.Publishing} {
-			t.Run(name+" while "+string(stage), func(t *testing.T) {
+		for _, stage := range []any{job.PhaseReview, job.Publishing} {
+			t.Run(name+" while "+fmt.Sprint(stage), func(t *testing.T) {
 				f := newFixture(t)
 				dir := f.local(localConfig)
 				if name != "new reviewer file" {
@@ -139,8 +139,8 @@ func TestLocalConfigEditedAfterChecks(t *testing.T) {
 				}
 				fakebin.GHScript(t, nil)
 				f.bobs(works, nil)
-				h := f.building(planText("T"))
-				f.steps(h, job.Checking, job.Reviewing)
+				h := f.started(planText("T"))
+				f.steps(h, job.PhaseVerify, job.PhaseReview)
 				if stage == job.Publishing {
 					f.steps(h, job.Publishing)
 				}
@@ -148,8 +148,8 @@ func TestLocalConfigEditedAfterChecks(t *testing.T) {
 				reviews := len(callsTo(t, "reviewer"))
 				edit(t, dir)
 				f.cfg = nil
-				j := f.steps(h, job.Checking)
-				if j.CheckedHead != "" || j.ConfigHash != "" || j.Round != before.Round || j.RoundsLeft != before.RoundsLeft || j.BaseReturns != 0 {
+				j := f.steps(h, job.PhaseVerify)
+				if j.CheckedHead != "" || j.ConfigHash != "" || j.Pass != before.Pass || j.BaseReturns != 0 {
 					t.Errorf("job = %+v", j)
 				}
 				if n := len(callsTo(t, "reviewer")); n != reviews {
@@ -160,7 +160,7 @@ func TestLocalConfigEditedAfterChecks(t *testing.T) {
 				}
 				contains(t, f.out.String(), "the config has changed since the gates")
 				// The checks record the config as it is now.
-				if j := f.steps(h, job.Reviewing, job.Publishing); j.ConfigHash == before.ConfigHash || !strings.HasPrefix(j.ConfigHash, "local:") {
+				if j := f.steps(h, job.PhaseReview, job.Publishing); j.ConfigHash == before.ConfigHash || !strings.HasPrefix(j.ConfigHash, "local:") {
 					t.Errorf("job = %+v, before %+v", j, before)
 				}
 			})
@@ -169,31 +169,31 @@ func TestLocalConfigEditedAfterChecks(t *testing.T) {
 }
 
 func TestSwitchingConfigCountsAsChange(t *testing.T) {
-	for _, stage := range []job.Stage{job.Reviewing, job.Publishing} {
-		t.Run("to local while "+string(stage), func(t *testing.T) {
+	for _, stage := range []any{job.PhaseReview, job.Publishing} {
+		t.Run("to local while "+fmt.Sprint(stage), func(t *testing.T) {
 			f := newFixture(t)
 			fakebin.GHScript(t, nil)
 			f.bobs(works, nil)
-			h := f.jobThrough(job.Checking, job.Reviewing)
+			h := f.jobThrough(job.PhaseReview)
 			if stage == job.Publishing {
 				f.steps(h, job.Publishing)
 			}
 			f.local(localConfig)
-			j := f.steps(h, job.Checking)
+			j := f.steps(h, job.PhaseVerify)
 			if j.CheckedHead != "" || len(f.pushes()) != 0 || len(fakebin.GHCalls(t)) != 0 {
 				t.Errorf("job = %+v", j)
 			}
-			if j := f.steps(h, job.Reviewing); !strings.HasPrefix(j.ConfigHash, "local:") {
+			if j := f.steps(h, job.PhaseReview); !strings.HasPrefix(j.ConfigHash, "local:") {
 				t.Errorf("job = %+v", j)
 			}
 		})
-		t.Run("to the repo's while "+string(stage), func(t *testing.T) {
+		t.Run("to the repo's while "+fmt.Sprint(stage), func(t *testing.T) {
 			f := newFixture(t)
 			dir := f.local(localConfig)
 			fakebin.GHScript(t, nil)
 			f.bobs(works, nil)
-			h := f.building(planText("T"))
-			f.steps(h, job.Checking, job.Reviewing)
+			h := f.started(planText("T"))
+			f.steps(h, job.PhaseVerify, job.PhaseReview)
 			if stage == job.Publishing {
 				f.steps(h, job.Publishing)
 			}
@@ -201,11 +201,11 @@ func TestSwitchingConfigCountsAsChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.cfg = nil
-			j := f.steps(h, job.Checking)
+			j := f.steps(h, job.PhaseVerify)
 			if j.CheckedHead != "" || len(f.pushes()) != 0 || len(fakebin.GHCalls(t)) != 0 {
 				t.Errorf("job = %+v", j)
 			}
-			if j := f.steps(h, job.Reviewing); j.ConfigHash != "" {
+			if j := f.steps(h, job.PhaseReview); j.ConfigHash != "" {
 				t.Errorf("job = %+v", j)
 			}
 		})
@@ -217,12 +217,12 @@ func TestSavedReviewsOnlyCountForTheSameConfig(t *testing.T) {
 	f := newFixture(t)
 	f.local(localConfig)
 	f.bobs(works, nil)
-	h := f.building(planText("T"))
-	f.steps(h, job.Checking, job.Reviewing)
+	h := f.started(planText("T"))
+	f.steps(h, job.PhaseVerify, job.PhaseReview)
 	before := f.job(1)
 	f.steps(h, job.Publishing)
 	f.set(h, func(j *job.Job) { *j = before })
-	saved := f.path(1, "rounds/1/review-security.json")
+	saved := f.path(1, "passes/1/review-security.json")
 	var review map[string]any
 	if err := json.Unmarshal([]byte(readFile(t, saved)), &review); err != nil {
 		t.Fatal(err)
@@ -346,13 +346,13 @@ func TestProofNeedsTheSameConfig(t *testing.T) {
 		dir := f.local(localConfig)
 		fakebin.GHScript(t, nil)
 		f.bobs(works, nil)
-		h := f.building(planText("T"))
-		f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+		h := f.started(planText("T"))
+		f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing)
 		return f, h, dir
 	}
 	t.Run("review under another", func(t *testing.T) {
 		f, h, _ := setup(t)
-		saved := f.path(1, "rounds/1/review-security.json")
+		saved := f.path(1, "passes/1/review-security.json")
 		var review map[string]any
 		if err := json.Unmarshal([]byte(readFile(t, saved)), &review); err != nil {
 			t.Fatal(err)
@@ -387,8 +387,8 @@ func TestLocalReviewersBrokenLink(t *testing.T) {
 	dir := f.local(localConfig)
 	writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look.\n")
 	f.bobs(works, nil)
-	h := f.building(planText("T"))
-	f.steps(h, job.Checking, job.Reviewing)
+	h := f.started(planText("T"))
+	f.steps(h, job.PhaseVerify, job.PhaseReview)
 	reviewers := filepath.Join(dir, "reviewers")
 	if err := os.RemoveAll(reviewers); err != nil {
 		t.Fatal(err)
@@ -399,7 +399,7 @@ func TestLocalReviewersBrokenLink(t *testing.T) {
 	if err := f.step(h); err == nil || !strings.Contains(err.Error(), reviewers) {
 		t.Errorf("err = %v, want one naming %s", err, reviewers)
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || len(callsTo(t, "reviewer")) != 0 {
+	if j := f.job(1); j.Phase != job.PhaseReview || len(callsTo(t, "reviewer")) != 0 {
 		t.Errorf("job = %+v", j)
 	}
 }
@@ -412,8 +412,8 @@ func TestReviewersPinnedToTheCheckedConfig(t *testing.T) {
 	dir := f.local(localConfig)
 	writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look as checked.\n")
 	f.bobs(works, nil)
-	h := f.building(planText("T"))
-	f.steps(h, job.Checking, job.Reviewing)
+	h := f.started(planText("T"))
+	f.steps(h, job.PhaseVerify, job.PhaseReview)
 	got, _, err := f.engine.reviewers(t.Context(), f.job(1), "main")
 	if err != nil || len(got) != 1 || got[0].Instructions != "Look as checked.\n" {
 		t.Fatalf("reviewers = %+v, %v", got, err)
@@ -436,12 +436,12 @@ func TestProofNeedsTheSameInstructions(t *testing.T) {
 			if mode == "local" {
 				dir := f.local(localConfig)
 				writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look.\n")
-				h = f.building(planText("T"))
-				f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+				h = f.started(planText("T"))
+				f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing)
 			} else {
 				h = f.publishingJob()
 			}
-			saved := f.path(1, "rounds/1/review-security.json")
+			saved := f.path(1, "passes/1/review-security.json")
 			var review map[string]any
 			if err := json.Unmarshal([]byte(readFile(t, saved)), &review); err != nil {
 				t.Fatal(err)
@@ -480,9 +480,9 @@ func TestConfigChangedDuringChecks(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(dir, "factory.yml"), strings.Replace(localConfig, `"echo local"`, `"`+fmt.Sprintf(check, file)+`"`, 1))
 			f.bobs(works, nil)
-			h := f.building(planText("T"))
-			j := f.steps(h, job.Checking, job.Stuck)
-			if j.Next != job.Checking || j.CheckedHead != "" || j.ConfigHash != "" || !strings.Contains(j.StuckReason, "changed while") {
+			h := f.started(planText("T"))
+			j := f.steps(h, job.PhaseVerify, job.Stuck)
+			if j.Next != at(job.PhaseVerify) || j.CheckedHead != "" || j.ConfigHash != "" || !strings.Contains(j.StuckReason, "changed while") {
 				t.Errorf("job = %+v", j)
 			}
 			// What the job's code wrote would be there again: trying again is
@@ -506,8 +506,8 @@ func TestConfigChangedBeforeTheReviewers(t *testing.T) {
 	f := newFixture(t)
 	dir := f.local(localConfig)
 	f.bobs(works, nil)
-	h := f.building(planText("T"))
-	before := f.steps(h, job.Checking, job.Reviewing)
+	h := f.started(planText("T"))
+	before := f.steps(h, job.PhaseVerify, job.PhaseReview)
 	// Git makes the new verify directory between the two looks.
 	real, err := gitExecPath()
 	if err != nil {
@@ -524,11 +524,11 @@ exec '`+filepath.Join(real, "git")+`' "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	j := f.steps(h, job.Checking)
+	j := f.steps(h, job.PhaseVerify)
 	if !exists(edited) {
 		t.Fatal("the config was not edited during the step")
 	}
-	if j.CheckedHead != "" || j.ConfigHash != "" || j.Round != before.Round || j.RoundsLeft != before.RoundsLeft || j.BaseReturns != 0 {
+	if j.CheckedHead != "" || j.ConfigHash != "" || j.Pass != before.Pass || j.BaseReturns != 0 {
 		t.Errorf("job = %+v, before %+v", j, before)
 	}
 	if n := len(callsTo(t, "reviewer")); n != 0 {

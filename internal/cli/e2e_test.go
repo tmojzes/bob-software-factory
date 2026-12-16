@@ -155,9 +155,9 @@ auto-publish: true
 		p.forge("OPEN")
 
 		p.must(0, "add", "retry downloads")
-		contains(t, p.must(0, "status").stdout, "1   retry downloads  queued  -      0\n")
+		contains(t, p.must(0, "status").stdout, "1   retry downloads  queued  -     0\n")
 		p.must(0, "plan")
-		contains(t, p.must(0, "status").stdout, "plan-ready  -      250   approve plan\n")
+		contains(t, p.must(0, "status").stdout, "plan-ready  -     250   approve plan\n")
 		if r := p.must(0, "show", "1"); !strings.Contains(r.stdout, p.plan("retry downloads")) {
 			t.Errorf("%v", r)
 		}
@@ -177,7 +177,7 @@ auto-publish: true
 		if !exists(filepath.Join(p.state, "hook")) {
 			t.Error("the hook of the owner did not run")
 		}
-		contains(t, p.must(0, "status").stdout, "pr-open  1      750   review PR\n")
+		contains(t, p.must(0, "status").stdout, "pr-open  1     750   review PR\n")
 		contains(t, p.must(0, "show", "1").stdout, "Done.", "VERDICT: PASS")
 		p.keyNowhere()
 
@@ -191,7 +191,7 @@ auto-publish: true
 	t.Run("a failing check and a weakened Taskfile", func(t *testing.T) {
 		p := newProgram(t)
 		p.upstream(map[string]string{
-			".factory.yml": "base: main\ngates: ['test ! -f broken']\nprotected: [Taskfile.yml]\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\n",
+			".factory.yml": "base: main\ngates: ['test ! -f broken']\nprotected: [Taskfile.yml]\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\nlimits: { stall-passes: 2 }\n",
 			"Taskfile.yml": "version: '3'\ntasks:\n  test: go test ./...\n",
 		})
 		p.gates = "- `test ! -f broken`: green at base, must pass"
@@ -211,12 +211,12 @@ auto-publish: true
 		p.must(0, "run")
 
 		failed, weakened, works := p.job(1), p.job(2), p.job(3)
-		if failed.Stage != job.Stuck || failed.Next != job.Building || failed.Round != 3 || !strings.Contains(failed.StuckReason, "rounds are used up") {
+		if failed.Stage != job.Stuck || failed.Next != job.Stage(job.PhaseNext) || failed.Pass != 4 || !strings.Contains(failed.StuckReason, "no progress in 2 passes") {
 			t.Errorf("job = %+v", failed)
 		}
-		contains(t, readFile(t, p.path(1, "rounds/3/findings.md")), "test ! -f broken", "FAIL")
-		contains(t, readFile(t, p.path(1, "stuck.md")), "factory rework 1")
-		if weakened.Stage != job.Stuck || !strings.Contains(weakened.StuckReason, "Taskfile.yml") || exists(p.path(2, "rounds/1/checks")) {
+		contains(t, readFile(t, p.path(1, "passes/3/findings.md")), "test ! -f broken", "FAIL")
+		contains(t, readFile(t, p.path(1, "stuck.md")), "factory rework 1", "test ! -f broken")
+		if weakened.Stage != job.Stuck || !strings.Contains(weakened.StuckReason, "Taskfile.yml") || exists(p.path(2, "passes/1/gates")) {
 			t.Errorf("job = %+v", weakened)
 		}
 		contains(t, readFile(t, p.path(2, "stuck.md")), "protected", "Taskfile.yml")
@@ -268,7 +268,7 @@ auto-publish: true
 				oneLineWith(t, r.stderr, "stopped", "job stays where it is", "`factory run`")
 				wantGone(t, pid)
 			}
-			if j := p.job(1); j.Stage != job.Building && j.Stage != job.Approved {
+			if j := p.job(1); j.Stage != job.Working && j.Stage != job.Approved {
 				t.Errorf("job = %+v", j)
 			}
 			if got := p.pushed(); len(got) > 0 {
@@ -276,10 +276,10 @@ auto-publish: true
 			}
 
 			p.must(0, "run")
-			// The killed factory left the builder's PID file, so the next run
+			// The killed factory left the worker's PID file, so the next run
 			// ends whatever its bash call left running.
 			wantGone(t, pid)
-			if j := p.job(1); j.Stage != job.PROpen || j.Round != 1 {
+			if j := p.job(1); j.Stage != job.PROpen || j.Pass != 1 {
 				t.Errorf("job = %+v", j)
 			}
 			if got := created(t); len(got) != 1 {

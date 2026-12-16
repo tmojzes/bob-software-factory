@@ -46,7 +46,7 @@ func (f *fixture) needs(id int) string {
 // records what is there to stay.
 var (
 	repositories = []string{"task", "task.partial", "task.index", "workers", "verify", "verify.new", "verify.old", "verify.index", "verify.push", "verify.push.left-123"}
-	records      = []string{"plan.md", "plan-events.jsonl", "rounds/1/findings.md", "verified/x", "task.txt/x"}
+	records      = []string{"plan.md", "plan-events.jsonl", "passes/1/findings.md", "verified/x", "task.txt/x"}
 )
 
 // fill gives a job its files.
@@ -104,7 +104,7 @@ func TestSettle(t *testing.T) {
 		}
 		f.openJob()
 		f.fill(id)
-		f.change(id, func(j *job.Job) { j.Stage, j.Next, j.StuckReason = c.stage, job.Building, "why" })
+		f.change(id, func(j *job.Job) { j.Stage, j.Next, j.StuckReason = c.stage, at(job.PhaseNext), "why" })
 		p.states[prURL(id)] = c.state
 		defer func() {
 			if j := f.job(id); j.Stage != c.want || j.CheckedHead != "checked" {
@@ -251,7 +251,7 @@ func TestSettleFinishesAnInterruptedCleanup(t *testing.T) {
 	f.cleaned(1, false)
 	f.cleaned(2, true)
 	h.Release()
-	ended := f.running(1, "build.pid")
+	ended := f.running(1, "worker-1.pid")
 	f.settle()
 	f.cleaned(1, true)
 	if !ended() || f.job(1).Stage != job.Done || f.job(2).Stage != job.Closed || len(p.calls) != 0 {
@@ -265,9 +265,9 @@ func TestSettleEndsWhatIsLeftRunning(t *testing.T) {
 	f.openJob()
 	f.fill(1)
 	p.states[prURL(1)] = "MERGED"
-	// A reviewer cannot leave a child: it runs no bash. A killed builder can,
+	// A reviewer cannot leave a child: it runs no bash. A killed worker can,
 	// and it is that kind of leftover that Settle ends.
-	ended := f.running(1, "build.pid")
+	ended := f.running(1, "worker-1.pid")
 	f.settle()
 	if !ended() {
 		t.Error("an interrupted step is still running")
@@ -469,7 +469,7 @@ func TestRunDuringAComment(t *testing.T) {
 	}
 	f.settle()
 	f.published(1)
-	if j := f.job(1); j.Round != 2 || j.PROutdated || j.OutdatedComment || len(p.comments) != 1 {
+	if j := f.job(1); j.Pass != 2 || j.PROutdated || j.OutdatedComment || len(p.comments) != 1 {
 		t.Errorf("job = %+v, comments = %q\n%s", j, p.comments, other.Out)
 	}
 }
@@ -480,7 +480,7 @@ func TestJobChangesDuringAComment(t *testing.T) {
 		change func(j *job.Job)
 		said   bool
 	}{
-		"built":      {func(j *job.Job) { j.Stage = job.Building }, true},
+		"working":    {func(j *job.Job) { j.Stage = job.Working }, true},
 		"another PR": {func(j *job.Job) { j.PRURL = prURL(3) }, false},
 		"up to date": {func(j *job.Job) { j.PROutdated = false }, false},
 	} {
@@ -547,7 +547,7 @@ func TestReworkOfAPRThatIsNotOutdatedAnyMore(t *testing.T) {
 func TestOutdatedCommentInAnyStage(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
-	stages := []job.Stage{job.PlanReady, job.Approved, job.Rework, job.Building, job.Checking, job.Reviewing, job.Publishing, job.Stuck}
+	stages := []job.Stage{job.PlanReady, job.Approved, job.Rework, job.Working, job.Publishing, job.Stuck}
 	for _, stage := range stages {
 		id := f.openJob().ID
 		f.change(id, func(j *job.Job) { j.Stage, j.PROutdated = stage, true })
@@ -595,8 +595,8 @@ func TestNeedsYou(t *testing.T) {
 	f := newFixture(t)
 	f.openJob()
 	for _, outdated := range []bool{false, true} {
-		for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Building, job.Checking,
-			job.Reviewing, job.Publishing, job.Ready, job.PROpen, job.Stuck, job.Done, job.Closed, job.Dropped} {
+		for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Working,
+			job.Publishing, job.Ready, job.PROpen, job.Stuck, job.Done, job.Closed, job.Dropped} {
 			want := map[job.Stage]string{job.PlanReady: "approve plan", job.Ready: "open the PR (yours)", job.PROpen: "review PR", job.Stuck: "read stuck.md"}[stage]
 			writeFile(t, f.path(1, "plan.md"), planText("T"))
 			if outdated && (stage == job.PlanReady || stage == job.PROpen) {
@@ -617,16 +617,37 @@ func TestRows(t *testing.T) {
 	f.add("retry downloads\n\nAll of them.")
 	f.add("second")
 	f.add("third")
-	f.change(1, func(j *job.Job) { j.Stage, j.Round, j.Cost, j.PRURL = job.Building, 2, tokens(1.5), prURL(1) })
-	f.change(3, func(j *job.Job) { j.Stage = job.Dropped })
+	f.change(1, func(j *job.Job) {
+		j.Stage, j.Phase, j.Pass, j.Cost, j.PRURL = job.Working, job.PhaseVerify, 2, tokens(1.5), prURL(1)
+	})
+	f.change(3, func(j *job.Job) { j.Stage, j.Pass = job.Dropped, 1 })
 	f.acquire(1) // as a run does
-	want := []Row{{ID: 1, Feature: "retry downloads", Stage: "building", Round: 2, Cost: tokens(1.5)}, {ID: 2, Feature: "second", Stage: "queued"},
-		{ID: 3, Feature: "third", Stage: "dropped"}}
+	want := []Row{{ID: 1, Feature: "retry downloads", Stage: "working", Pass: 2, Phase: "verify", Cost: tokens(1.5)},
+		{ID: 2, Feature: "second", Stage: "queued"}, {ID: 3, Feature: "third", Stage: "dropped", Pass: 1}}
 	if got := f.rows(); !reflect.DeepEqual(got, want) {
 		t.Errorf("rows = %+v", got)
 	}
 	if len(p.calls) != 0 || len(fakebin.GHCalls(t)) != 0 {
 		t.Error("gh was called")
+	}
+}
+
+// A working job's row has the gates that must pass and failed in its last
+// verify.
+func TestRowsShowTheRedGates(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true", "echo no; false"`)
+	f.workers(answer{Sh: work})
+	h := f.started(planText("T"))
+	f.steps(h, job.PhaseNext)
+	want := Row{ID: 1, Feature: "retry downloads", Stage: "working", Pass: 2, Phase: "next", Red: []string{"echo no; false"}}
+	if got := f.rows(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("rows = %+v", got)
+	}
+	// And so does it while that pass is verified again.
+	f.steps(h, job.PhaseVerify)
+	if got := f.rows(); len(got) != 1 || !slices.Equal(got[0].Red, want.Red) || got[0].Phase != "verify" {
+		t.Errorf("rows = %+v", got)
 	}
 }
 

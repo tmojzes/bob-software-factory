@@ -18,21 +18,25 @@ import (
 func TestSteer(t *testing.T) {
 	f := newFixture(t)
 	const note = "the owner's steer"
-	// The first model call is slow, so that the test can steer while the step
-	// runs, and the step takes a second turn for the note to land in. The fake
-	// matches on the last user message, which is the note in the second turn.
-	f.rules(
-		rule{Match: "ROLE: builder", Responses: []answer{{Sh: work, Delay: 250 * time.Millisecond}}},
-		rule{Match: note, Responses: []answer{{Final: "done it"}}},
+	// The manager's first model call is slow, so that the test can steer
+	// while the step runs, and the step takes a second turn for the note to
+	// land in. The fake matches on the last user message, which is the note
+	// in the second turn.
+	f.gw.Script(
+		fakegw.Rule{Match: askedNext, Responses: []fakegw.Response{{
+			ToolCalls: []fakegw.ToolCall{{ID: "call_1", Name: "read_file", Arguments: `{"path":".factory.yml"}`}},
+			Delay:     250 * time.Millisecond,
+		}}},
+		fakegw.Rule{Match: note, Responses: []fakegw.Response{{Final: onePiece.Final}}},
 	)
-	h := f.building(planText("T"))
+	h := f.started(planText("T"))
 	id := h.Job.ID
 	if f.engine.Steer(id, "too early") {
 		t.Fatal("Steer on a job with nothing running returned true")
 	}
 
-	// Tell the test that the build has reached the runner: the step's channel
-	// is made before that, and its first turn has not ended yet.
+	// Tell the test that the decision has reached the runner: the step's
+	// channel is made before that, and its first turn has not ended yet.
 	real := f.engine.Runner
 	started := make(chan struct{})
 	var once sync.Once
@@ -43,14 +47,14 @@ func TestSteer(t *testing.T) {
 
 	cfg := f.config()
 	errc := make(chan error, 1)
-	go func() { errc <- f.engine.buildStep(t.Context(), h, cfg) }()
+	go func() { errc <- f.engine.workingStep(t.Context(), h, cfg) }()
 	<-started
 	queued := f.engine.Steer(id, note)
 	again := f.engine.Steer(id, "a second note")
 	err := <-errc
 
 	if err != nil {
-		t.Fatalf("build: %v", err)
+		t.Fatalf("next: %v", err)
 	}
 	if !queued {
 		t.Fatal("Steer did not queue the note while the step was running")
@@ -58,8 +62,8 @@ func TestSteer(t *testing.T) {
 	if again {
 		t.Error("Steer queued a second note while one was already waiting")
 	}
-	if got := f.job(id).Stage; got != job.Checking {
-		t.Fatalf("stage = %s, want %s", got, job.Checking)
+	if got := f.job(id); got.Phase != job.PhaseWork {
+		t.Fatalf("job = %+v", got)
 	}
 
 	calls := f.gw.Calls()
@@ -145,7 +149,7 @@ func TestSteerReviewers(t *testing.T) {
 
 	cfg := f.config()
 	errc := make(chan error, 1)
-	go func() { errc <- f.engine.reviewStep(t.Context(), h, cfg) }()
+	go func() { errc <- f.engine.reviewPhase(t.Context(), h, cfg) }()
 	<-started
 	queued := f.engine.Steer(h.Job.ID, note)
 	err := <-errc

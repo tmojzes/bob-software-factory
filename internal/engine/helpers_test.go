@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/fakegw"
@@ -51,10 +52,6 @@ const tokenScale = 1000
 
 // tokens is n old cost units in tokens.
 func tokens(n float64) int64 { return int64(math.Round(n * tokenScale)) }
-
-// testRounds is how many rounds a job has after the first, which is the internal
-// default of Limits.Rounds until the manager replaces rounds.
-const testRounds = 2
 
 const testConfig = `base: main
 gates: ["true"]
@@ -441,7 +438,7 @@ func (f *fixture) planReady(md string) job.Job {
 // running starts a bash process in a group of its own and records it in a
 // job's PID file in proc's format, as a killed step of a factory leaves one
 // behind. The next run has to reap it with killLeftovers. Only a writable
-// step (the builder) runs bash, so only its steps can leave one.
+// step (a worker) runs bash, so only its steps can leave one.
 func (f *fixture) running(id int, pidFile string) (ended func() bool) {
 	f.t.Helper()
 	cmd := exec.Command("bash", "-c", "sleep 60")
@@ -616,16 +613,28 @@ func contains(t *testing.T, text string, want ...string) {
 	}
 }
 
-// work is what a builder does in its clone: one commit of one file.
+// work is what a worker does in its clone: one commit of one file.
 // The branch in the body keeps two jobs' commits apart when they are made in
-// the same second, which an in-process builder can do; the subject stays
+// the same second, which an in-process worker can do; the subject stays
 // "work", which tests check.
 const work = "echo work >> work.txt && git add work.txt && git commit --quiet -m work -m \"$(git rev-parse --abbrev-ref HEAD)\""
 
-// builder makes the fake gateway answer builder calls in order.
-func (f *fixture) builder(responses ...answer) {
+// fromWorker is a script that reaches the job's directory as "..", made to
+// reach it from a worker's clone, which is two directories below.
+func fromWorker(script string) string { return strings.ReplaceAll(script, "../", "../../") }
+
+// doTheWork is the instruction of the piece that the manager gives in every
+// pass, unless a test scripts it otherwise.
+const doTheWork = "Do the work."
+
+// onePiece is the manager's next decision with one piece, doTheWork.
+var onePiece = decision(nil, doTheWork)
+
+// workers makes the fake gateway answer the workers in order, and the
+// manager with onePiece every time.
+func (f *fixture) workers(responses ...answer) {
 	f.t.Helper()
-	f.rules(rule{Match: "ROLE: builder", Responses: responses})
+	f.rules(manager(onePiece), rule{Match: "ROLE: worker", Responses: responses})
 }
 
 // checks replaces the gates of the base branch, and more of the config.
@@ -636,19 +645,18 @@ func (f *fixture) checks(list string, replace ...string) {
 	f.cfg = nil
 }
 
-// building adds a job whose plan is approved and that is about to be built.
-// As approval would, it holds the plan to the gates of the config on the base
-// as it is now: see withConfigGates.
-func (f *fixture) building(planMD string) *job.Handle {
+// started adds a job whose plan is approved and whose first pass is about to
+// start, with the manager's decision. As approval would, it holds the plan to
+// the gates of the config on the base as it is now: see withConfigGates.
+func (f *fixture) started(planMD string) *job.Handle {
 	f.t.Helper()
 	cfg := f.config()
 	planMD = withConfigGates(f.t, planMD, cfg.Gates)
 	j := f.planReady(planMD)
 	h := f.acquire(j.ID)
 	f.giveTask(j)
-	h.Job.Stage, h.Job.PlanHash = job.Building, plan.Hash([]byte(planMD))
+	h.Job.Stage, h.Job.Phase, h.Job.Pass, h.Job.PlanHash = job.Working, job.PhaseNext, 1, plan.Hash([]byte(planMD))
 	h.Job.GatesBase = f.base()
-	h.Job.RoundsLeft = cfg.Limits.Rounds
 	if err := h.Save(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -747,36 +755,73 @@ func (f *fixture) config() config.Config {
 	return *f.cfg
 }
 
-// step runs the step of the job's stage, with the job as it was saved.
+// step runs the step of the job's stage, or of its phase, with the job as it
+// was saved.
 func (f *fixture) step(h *job.Handle) error {
 	f.t.Helper()
 	h.Job = f.job(h.Job.ID)
-	switch h.Job.Stage {
-	case job.Building:
-		return f.engine.buildStep(f.t.Context(), h, f.config())
-	case job.Reviewing:
-		return f.engine.reviewStep(f.t.Context(), h, f.config())
-	case job.Publishing:
+	if h.Job.Stage == job.Publishing {
 		return f.engine.publishStep(f.t.Context(), h, f.config())
 	}
-	return f.engine.checkStep(f.t.Context(), h, f.config())
+	return f.engine.workingStep(f.t.Context(), h, f.config())
 }
 
-// steps runs steps that must succeed and end in the stages given.
-func (f *fixture) steps(h *job.Handle, want ...job.Stage) job.Job {
+// maxSteps is how many steps steps takes to get to one place.
+const maxSteps = 40
+
+// steps runs steps that must succeed until the job gets to each place in
+// turn: a stage, or a phase of the working stage. It takes one step at least
+// for each.
+func (f *fixture) steps(h *job.Handle, want ...any) job.Job {
 	f.t.Helper()
-	for i, stage := range want {
-		if err := f.step(h); err != nil {
-			f.t.Fatalf("step %d: %v", i+1, err)
-		}
-		if got := f.job(h.Job.ID); got.Stage != stage {
-			f.t.Fatalf("step %d: stage %s, want %s (%s)", i+1, got.Stage, stage, got.StuckReason)
+	for _, place := range want {
+		for n := 1; ; n++ {
+			if err := f.step(h); err != nil {
+				f.t.Fatalf("on the way to %v, step %d: %v", place, n, err)
+			}
+			got := f.job(h.Job.ID)
+			if reached(got, place) {
+				break
+			}
+			if n == maxSteps || got.Stage != job.Working && got.Stage != job.Publishing {
+				f.t.Fatalf("on the way to %v: stage %s, phase %s, pass %d (%s)", place, got.Stage, got.Phase, got.Pass, got.StuckReason)
+			}
 		}
 	}
 	return f.job(h.Job.ID)
 }
 
-// clone runs git in the task repository of job 1, where the builder works.
+// until runs steps that must succeed until done says that the job is where it
+// should be.
+func (f *fixture) until(h *job.Handle, done func(job.Job) bool) job.Job {
+	f.t.Helper()
+	for n := 1; ; n++ {
+		if err := f.step(h); err != nil {
+			f.t.Fatalf("step %d: %v", n, err)
+		}
+		got := f.job(h.Job.ID)
+		if done(got) {
+			return got
+		}
+		if n == maxSteps || got.Stage != job.Working && got.Stage != job.Publishing {
+			f.t.Fatalf("step %d: stage %s, phase %s, pass %d (%s)", n, got.Stage, got.Phase, got.Pass, got.StuckReason)
+		}
+	}
+}
+
+// reached tells whether the job is at place: a stage, or a phase of the
+// working stage.
+func reached(j job.Job, place any) bool {
+	switch p := place.(type) {
+	case job.Stage:
+		return j.Stage == p
+	case job.Phase:
+		return j.Stage == job.Working && j.Phase == p
+	}
+	panic(fmt.Sprintf("not a place: %v", place))
+}
+
+// clone runs git in the task repository of job 1.
 func (f *fixture) clone(args ...string) string {
 	f.t.Helper()
 	return git(f.t, f.path(1, "task"), args...)
@@ -786,12 +831,12 @@ func naming(path string) string {
 	return strings.Replace(planText("T"), "## Protected paths\n- none", "## Protected paths\n- "+path+": the job is about it", 1)
 }
 
-// told runs the git commands of the findings of a round in the task
-// repository, as the builder is told to. <path> in them is path.
-func (f *fixture) told(round int, path string) {
+// told is a worker's script that runs the git commands of the findings of a
+// pass, as a worker is told to, and commits. <path> in them is path.
+func (f *fixture) told(pass int, path string) string {
 	f.t.Helper()
 	var commands []string
-	for line := range strings.Lines(readFile(f.t, f.path(1, fmt.Sprintf("rounds/%d/findings.md", round)))) {
+	for line := range strings.Lines(readFile(f.t, f.path(1, fmt.Sprintf("passes/%d/findings.md", pass)))) {
 		if command, ok := strings.CutPrefix(line, "    git "); ok {
 			commands = append(commands, "git "+strings.ReplaceAll(strings.TrimSpace(command), "<path>", path))
 		}
@@ -799,11 +844,7 @@ func (f *fixture) told(round int, path string) {
 	if len(commands) == 0 {
 		f.t.Fatal("the findings name no command")
 	}
-	cmd := exec.Command("sh", "-c", strings.Join(commands, " && "))
-	cmd.Dir = f.path(1, "task")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		f.t.Fatalf("%q: %v\n%s", commands, err, out)
-	}
+	return strings.Join(commands, " && ") + " && git commit --quiet --allow-empty -m told"
 }
 
 // The final messages of reviewers.
@@ -812,11 +853,18 @@ const (
 	changes = "VERDICT: CHANGES\n\nwork.txt:1: it does not work\n"
 )
 
-// bobs makes the fake gateway answer calls of the builder and of reviewers. A
-// reviewer that is not named passes everything.
-func (f *fixture) bobs(builder []answer, reviewers map[string][]answer) {
+// bobs makes the fake gateway answer calls of the workers and of reviewers,
+// and the manager with onePiece. A reviewer that is not named passes
+// everything.
+func (f *fixture) bobs(workers []answer, reviewers map[string][]answer) {
 	f.t.Helper()
-	rules := []rule{{Match: "ROLE: builder", Responses: builder}}
+	f.team([]answer{onePiece}, workers, reviewers)
+}
+
+// team is bobs with the manager's next decisions too.
+func (f *fixture) team(decisions, workers []answer, reviewers map[string][]answer) {
+	f.t.Helper()
+	rules := []rule{manager(decisions...), {Match: "ROLE: worker", Responses: workers}}
 	for _, name := range []string{"spec", "concurrency", "security"} {
 		responses := reviewers[name]
 		if responses == nil {
@@ -827,7 +875,7 @@ func (f *fixture) bobs(builder []answer, reviewers map[string][]answer) {
 	f.rules(rules...)
 }
 
-// works is a builder that does its work each time.
+// works is a worker that does its work each time.
 var works = []answer{{Sh: work, Cost: 0.5}}
 
 // callsTo are the steps of the runner in a role.
@@ -880,40 +928,44 @@ func (f *fixture) pushes() (commits []string) {
 	return commits
 }
 
-// reviewingJob is a job that has passed its checks.
+// reviewingJob is a job that has passed its gates, in pass 1.
 func (f *fixture) reviewingJob() *job.Handle {
 	f.t.Helper()
-	return f.jobThrough(job.Checking, job.Reviewing)
+	return f.jobThrough(job.PhaseReview)
 }
 
-// publishingJob is a job that has passed its checks and its reviews.
+// publishingJob is a job that has passed its gates and its reviews, in pass 1.
 func (f *fixture) publishingJob() *job.Handle {
 	f.t.Helper()
-	return f.jobThrough(job.Checking, job.Reviewing, job.Publishing)
+	return f.jobThrough(job.PhaseReview, job.Publishing)
 }
 
-// jobThrough is a job that has been through these stages. Getting it there
-// takes many git commands, so if the base branch is as it was in the template,
-// it is copied. This test's fake gateway gets no calls for it.
-func (f *fixture) jobThrough(stages ...job.Stage) *job.Handle {
+// jobThrough is a job that has been to these places: see steps. Getting it
+// there takes many git commands, so if the base branch is as it was in the
+// template, it is copied. This test's fake gateway gets no calls for it.
+func (f *fixture) jobThrough(places ...any) *job.Handle {
 	f.t.Helper()
 	get := func() *job.Handle {
-		h := f.building(planText("T"))
-		f.steps(h, stages...)
+		h := f.started(planText("T"))
+		f.steps(h, places...)
 		return h
 	}
 	if f.moved {
 		return get()
 	}
 	const here = "@JOB@"
-	dir, results := f.store.Dir(1), "rounds/1/checks/checks.json"
-	kept := filepath.Join(template.dir, "job-"+string(stages[len(stages)-1]))
+	dir, results := f.store.Dir(1), "passes/1/gates/checks.json"
+	kept := filepath.Join(template.dir, fmt.Sprintf("job-%v", places[len(places)-1]))
 	if !exists(kept) {
 		f.bobs(works, nil)
 		h := get()
-		f.set(h, func(j *job.Job) { j.BuilderBegun = false })
 		h.Release()
 		if err := os.CopyFS(kept, os.DirFS(dir)); err != nil {
+			f.t.Fatal(err)
+		}
+		// A worker's clone borrows the objects of the task repository of this
+		// test, which is gone in the next.
+		if err := os.RemoveAll(filepath.Join(kept, "workers")); err != nil {
 			f.t.Fatal(err)
 		}
 		writeFile(f.t, filepath.Join(kept, results), strings.ReplaceAll(readFile(f.t, filepath.Join(kept, results)), dir, here))
@@ -936,7 +988,7 @@ func (f *fixture) jobThrough(stages ...job.Stage) *job.Handle {
 // approved adds a job that is approved, for a run to take.
 func (f *fixture) approved() job.Job {
 	f.t.Helper()
-	h := f.building(planText("T"))
+	h := f.started(planText("T"))
 	defer h.Release()
 	h.Job.Stage = job.Approved
 	if err := h.Save(); err != nil {
@@ -1007,3 +1059,23 @@ func sh(t *testing.T, dir, script string) {
 }
 
 func hashOf(planMD string) string { return plan.Hash([]byte(planMD)) }
+
+// withGates is planText("T") with these lines as its Gates section.
+func withGates(lines ...string) string {
+	return strings.Replace(planText("T"), "## Gates\n- `true`: green at base, must pass\n", "## Gates\n"+strings.Join(lines, "\n")+"\n", 1)
+}
+
+// withGateFiles is planMD with these entries as its Gate files section.
+func withGateFiles(planMD string, files ...string) string {
+	return strings.Replace(planMD, "## Gate files\n- none\n", "## Gate files\n- "+strings.Join(files, "\n- ")+"\n", 1)
+}
+
+// outcomesOf reads the outcomes of a pass's gates.
+func outcomesOf(t *testing.T, f *fixture, pass int) []check.Outcome {
+	t.Helper()
+	var outcomes []check.Outcome
+	if err := json.Unmarshal([]byte(readFile(t, f.path(1, fmt.Sprintf("passes/%d/gates/checks.json", pass)))), &outcomes); err != nil {
+		t.Fatal(err)
+	}
+	return outcomes
+}

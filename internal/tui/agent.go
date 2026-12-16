@@ -23,13 +23,9 @@ const (
 	eventFinal      = "final"
 )
 
-// The names of the files the engine gives a step's transcript, in the job's
-// directory: planstep.go, buildstep.go and checkstep.go.
-const (
-	planTranscript   = "plan-events.jsonl"
-	buildTranscript  = "build.jsonl"
-	testerTranscript = "tester.jsonl"
-)
+// planTranscript is the planner's transcript, in the job's directory, as
+// planstep.go names it. The others are in the directories of the passes.
+const planTranscript = "plan-events.jsonl"
 
 // maxEventText is how much of one event's text the view keeps. A tool result
 // can be a whole test log; the transcript keeps all of it.
@@ -103,43 +99,35 @@ type stepTranscript struct {
 // finished, oldest first, for replay. A running step's transcript is left
 // out: the runtime is appending to it now, and its turns come from the
 // engine's bus instead. Reading it here could cut a line the runtime is
-// writing.
+// writing. So the pass that a run is working on is left out whole.
 func stepTranscripts(store *job.Store, j job.Job, running bool) []stepTranscript {
 	var steps []stepTranscript
-	// The stage whose step a run is in now, if one is.
-	livePlan := running && j.Stage == job.Planning
-	liveBuild := running && j.Stage == job.Building
-	liveTester := running && j.Stage == job.Checking
-	liveReviews := running && j.Stage == job.Reviewing
-
-	if !livePlan {
+	if !running || j.Stage != job.Planning {
 		steps = append(steps, stepTranscript{"plan", filepath.Join(store.Dir(j.ID), planTranscript)})
 	}
-	for round := 1; round <= j.Round; round++ {
-		dir := store.RoundDir(j.ID, round)
-		if !liveBuild || round != j.Round {
-			steps = append(steps, stepTranscript{fmt.Sprintf("build, round %d", round), filepath.Join(dir, buildTranscript)})
-		}
-		if !liveTester || round != j.Round {
-			steps = append(steps, stepTranscript{fmt.Sprintf("tester, round %d", round), filepath.Join(dir, testerTranscript)})
-		}
-		if liveReviews && round == j.Round {
+	for pass := 1; pass <= j.Pass; pass++ {
+		if running && j.Stage == job.Working && pass == j.Pass {
 			continue
 		}
+		dir := store.PassDir(j.ID, pass)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			continue // no round directory, so no reviews to replay
+			continue // no pass directory, so nothing to replay
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if !strings.HasPrefix(name, "review-") || !strings.HasSuffix(name, ".jsonl") {
-				continue
+		// The manager decides first, then the workers work, then the
+		// reviewers review.
+		for _, prefix := range []string{"manager-", "worker-", "review-"} {
+			for _, entry := range entries {
+				name := entry.Name()
+				if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".jsonl") {
+					continue
+				}
+				who := strings.Replace(strings.TrimSuffix(name, ".jsonl"), "-", " ", 1)
+				if prefix == "review-" {
+					who = "reviewer " + strings.TrimPrefix(strings.TrimSuffix(name, ".jsonl"), prefix)
+				}
+				steps = append(steps, stepTranscript{fmt.Sprintf("%s, pass %d", who, pass), filepath.Join(dir, name)})
 			}
-			reviewer := strings.TrimSuffix(strings.TrimPrefix(name, "review-"), ".jsonl")
-			steps = append(steps, stepTranscript{
-				fmt.Sprintf("reviewer %s, round %d", reviewer, round),
-				filepath.Join(dir, name),
-			})
 		}
 	}
 	return steps
@@ -166,7 +154,7 @@ func (m *agentModel) loadSteps(steps []stepTranscript) {
 }
 
 // feed adds one live event, if it is of the open job. The agent's name
-// prefixes its lines, because the reviewers of a round run at once and their
+// prefixes its lines, because the reviewers of a pass run at once and their
 // events interleave.
 func (m *agentModel) feed(se engine.StepEvent) {
 	if m.job == 0 || se.Job != m.job {

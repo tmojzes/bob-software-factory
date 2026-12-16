@@ -596,9 +596,9 @@ func TestStickWritesWhatTheOwnerCanDo(t *testing.T) {
 	}{
 		job.Queued: {"", []string{"`factory rework 1`", "`factory plan`", "`factory show 1`", "`factory drop 1`"},
 			[]string{"factory approve", "factory run"}},
-		job.Building: {"abc", []string{"`factory rework 1`", "`factory rework 1 \"<note>\"`", "`factory approve 1`", "`factory run`", "plan.md", "`factory drop 1`"},
+		at(job.PhaseNext): {"abc", []string{"`factory rework 1`", "from phase next", "tell the manager", "`factory rework 1 \"<note>\"`", "`factory approve 1`", "`factory run`", "plan.md", "`factory drop 1`"},
 			[]string{"`factory plan`"}},
-		job.Reviewing: {"abc", []string{"`factory rework 1`", "`factory rework 1 \"<note>\"`", "goes back to stage building", "`factory approve 1`", "`factory run`"},
+		at(job.PhaseReview): {"abc", []string{"`factory rework 1`", "from phase review", "`factory rework 1 \"<note>\"`", "starts a new pass", "`factory approve 1`", "`factory run`"},
 			[]string{"`factory plan`"}},
 	} {
 		t.Run(string(next), func(t *testing.T) {
@@ -606,17 +606,17 @@ func TestStickWritesWhatTheOwnerCanDo(t *testing.T) {
 			f.add("retry downloads\nsecond line")
 			h := f.acquire(1)
 			defer h.Release()
-			h.Job.Stage, h.Job.PlanHash = job.Checking, c.hash
-			if err := f.engine.stick(h, "rounds exhausted", next); err != nil {
+			h.Job.Stage, h.Job.Phase, h.Job.Pass, h.Job.PlanHash = job.Working, job.PhaseVerify, 2, c.hash
+			if err := f.engine.stick(h, "no progress", next); err != nil {
 				t.Fatal(err)
 			}
 			j := f.job(1)
-			if j.Stage != job.Stuck || j.Next != next || j.StuckReason != "rounds exhausted" {
+			if j.Stage != job.Stuck || j.Next != next || j.StuckReason != "no progress" {
 				t.Errorf("job = %+v", j)
 			}
 			path := f.path(1, "stuck.md")
 			text := readFile(t, path)
-			contains(t, text, append(c.has, "retry downloads", "Stage: checking", "rounds exhausted")...)
+			contains(t, text, append(c.has, "retry downloads", "Stage: working, pass 2, verify", "no progress")...)
 			for _, lack := range c.lack {
 				if strings.Contains(text, lack) {
 					t.Errorf("%q does not apply:\n%s", lack, text)

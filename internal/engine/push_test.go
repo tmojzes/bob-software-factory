@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,19 +15,19 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
 
-// mergedJob is a job that is about to be published, with a commit that the
-// builder does not have: a merge of the base branch.
+// mergedJob is a job that is about to be published, with a commit that no
+// worker made: a merge of the base branch.
 func (f *fixture) mergedJob() job.Job {
 	f.t.Helper()
 	f.forge()
 	f.bobs(works, nil)
-	h := f.building(planText("T"))
+	h := f.started(planText("T"))
 	defer h.Release()
-	f.steps(h, job.Checking)
+	f.steps(h, job.PhaseVerify)
 	f.upstream("theirs.txt", "x")
-	j := f.steps(h, job.Reviewing, job.Publishing)
-	if f.clone("rev-parse", "HEAD") == j.CheckedHead {
-		f.t.Fatal("the clone has the merge, so this test proves nothing")
+	j := f.steps(h, job.PhaseReview, job.Publishing)
+	if git(f.t, f.path(1, "verify"), "rev-list", "--count", "--merges", "-1", j.CheckedHead) != "1" {
+		f.t.Fatal("the commit is not a merge, so this test proves nothing")
 	}
 	return j
 }
@@ -54,7 +55,12 @@ func (f *fixture) refuseOnce() string {
 
 func (f *fixture) rework(next job.Stage) {
 	f.t.Helper()
-	f.change(1, func(j *job.Job) { j.Stage, j.Next = job.Rework, next })
+	f.change(1, func(j *job.Job) {
+		j.Stage, j.Next = job.Rework, next
+		if next == at(job.PhaseNext) {
+			j.Pass++ // as Rework does
+		}
+	})
 }
 
 // runOrRework is a run, and another after a rework if the job is stuck.
@@ -93,14 +99,14 @@ func TestArrivedThenRefused(t *testing.T) {
 		f.hook(filepath.Join(f.origin, "hooks", "post-receive"), "cat >> pushes; "+killFactory+"\n")
 		f.crash("a script")
 		f.prePush(f.refuseOnce())
-		f.runOrRework(job.Building)
+		f.runOrRework(at(job.PhaseNext))
 		f.published(1)
 		f.notForced()
 		if n := len(f.pushes()); n != 1 {
 			t.Errorf("%d pushes", n)
 		}
 	})
-	for _, next := range []job.Stage{job.Publishing, job.Building} {
+	for _, next := range []job.Stage{job.Publishing, at(job.PhaseNext)} {
 		t.Run("later commit, rework from "+string(next), func(t *testing.T) {
 			f := newFixture(t)
 			a := f.mergedJob().CheckedHead
@@ -181,7 +187,7 @@ exec "$@"
 		t.Fatal("it was pushed, so this test proves nothing")
 	}
 	f.upstream("theirs.txt", "z")
-	f.runOrRework(job.Building)
+	f.runOrRework(at(job.PhaseNext))
 	f.published(1)
 	f.notForced()
 }
@@ -206,13 +212,14 @@ func TestDeletedBranchIsPushedAgain(t *testing.T) {
 func TestOriginCannotBeAsked(t *testing.T) {
 	for name, c := range map[string]struct {
 		stage job.Stage
+		phase job.Phase
 		// contacts is how many work: the first fetches the base branch.
 		contacts int
 		prePush  string
 	}{
-		"in the check step":     {job.Checking, 1, ""},
-		"before the push":       {job.Publishing, 1, ""},
-		"after the push failed": {job.Publishing, 2, "exit 1\n"},
+		"in the verify":         {job.Working, job.PhaseVerify, 1, ""},
+		"before the push":       {job.Publishing, "", 1, ""},
+		"after the push failed": {job.Publishing, "", 2, "exit 1\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -223,14 +230,14 @@ func TestOriginCannotBeAsked(t *testing.T) {
 				f.prePush(c.prePush)
 			}
 			h := f.acquire(1)
-			f.set(h, func(j *job.Job) { j.Stage = c.stage })
+			f.set(h, func(j *job.Job) { j.Stage, j.Phase = c.stage, cmp.Or(c.phase, j.Phase) })
 			f.config()
 			repair := f.fetchFails(c.contacts + 1)
 			err := f.step(h)
 			if err == nil || isOwnFault(err) || !strings.Contains(err.Error(), "no route") {
 				t.Errorf("err = %v", err)
 			}
-			if j := f.job(1); j.Stage != c.stage || j.PushingHead != a || j.PushedHead != "" || exists(f.path(1, "stuck.md")) {
+			if j := f.job(1); j.Stage != c.stage || c.phase != "" && j.Phase != c.phase || j.PushingHead != a || j.PushedHead != "" || exists(f.path(1, "stuck.md")) {
 				t.Errorf("job = %+v", j)
 			}
 			if len(fakebin.GHCalls(t)) != 0 {
@@ -246,8 +253,9 @@ func TestOriginCannotBeAsked(t *testing.T) {
 	}
 }
 
-// What was refused may be why the builder has to start anew.
-func TestRefusedCommitIsNotBuiltOn(t *testing.T) {
+// A commit whose push was refused is not taken as pushed: the next pass
+// builds on the task branch, and what origin has decides what is merged.
+func TestRefusedCommitIsNotTakenAsPushed(t *testing.T) {
 	f := newFixture(t)
 	a := f.mergedJob().CheckedHead
 	f.prePush(f.refuseOnce())
@@ -255,13 +263,15 @@ func TestRefusedCommitIsNotBuiltOn(t *testing.T) {
 	if j := f.job(1); j.Stage != job.Stuck || j.PushingHead != a || j.PushedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
-	f.bobs([]answer{{Sh: "git reset --quiet --hard refs/factory/base && echo other > other.txt && git add . && git commit --quiet -m other"}}, nil)
-	f.rework(job.Building)
+	f.bobs([]answer{{Sh: "echo other > other.txt && git add . && git commit --quiet -m other"}}, nil)
+	f.rework(at(job.PhaseNext))
 	f.run()
 	f.published(1)
-	if log := git(t, f.origin, "log", "--format=%H %s", f.job(1).Branch); strings.Contains(log, a) || strings.Contains(log, " work") {
-		t.Errorf("it was built on:\n%s", log)
+	f.notForced()
+	if pushes := f.pushes(); len(pushes) != 1 || pushes[0] == a {
+		t.Errorf("pushes = %v", pushes)
 	}
+	git(t, f.origin, "cat-file", "-e", f.job(1).Branch+":other.txt")
 }
 
 // Someone else's commit on the branch is never overwritten: it is merged in,
@@ -277,7 +287,7 @@ func TestForeignCommitIsLeftAlone(t *testing.T) {
 	f.notForced()
 	git(t, f.origin, "merge-base", "--is-ancestor", foreign, j.Branch)
 	// The one before it was pushed.
-	if n := len(callsTo(t, "builder")); n != 1 {
+	if n := len(callsTo(t, "worker")); n != 1 {
 		t.Errorf("%d builds", n)
 	}
 }
@@ -317,7 +327,7 @@ func TestForeignCommitIsMergedIn(t *testing.T) {
 				f.upstream("base.txt", "moved\n")
 			}
 			foreign := f.theirs(c.script)
-			f.rework(job.Building)
+			f.rework(at(job.PhaseNext))
 			f.run()
 			f.published(1)
 			f.notForced()
@@ -335,16 +345,15 @@ func TestForeignCommitChangesProtectedPath(t *testing.T) {
 	f.upstream("Taskfile.yml", "strong")
 	f.publishedJob()
 	f.theirs("echo weak > Taskfile.yml && git add Taskfile.yml && git commit --quiet -m weak")
-	f.rework(job.Building)
+	f.rework(at(job.PhaseNext))
 	f.run()
 	if j := f.job(1); j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "protected") || !strings.HasSuffix(j.StuckReason, "Taskfile.yml") {
 		t.Fatalf("job = %+v", j)
 	}
-	contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), "git merge refs/factory/origin", "git checkout refs/factory/base -- <path>")
-	// The builder undoes it as it is told.
-	f.told(2, "Taskfile.yml")
-	f.bobs([]answer{{Sh: "git commit --quiet -m undo"}}, nil)
-	f.rework(job.Building)
+	contains(t, readFile(t, f.path(1, "passes/2/findings.md")), "git merge refs/factory/origin", "git checkout refs/factory/base -- <path>")
+	// A worker undoes it as it is told.
+	f.bobs([]answer{{Sh: f.told(2, "Taskfile.yml")}}, nil)
+	f.rework(at(job.PhaseNext))
 	f.run()
 	f.published(1)
 	f.notForced()
@@ -356,12 +365,12 @@ func TestForeignCommitThatConflicts(t *testing.T) {
 	foreign := f.theirs("echo theirs > work.txt && git commit --quiet -am theirs")
 	fetch := toFetch(f.path(1, "verify"), "refs/factory/origin")
 	f.bobs([]answer{{Sh: work}, {Sh: fetch + " && { git merge --quiet refs/factory/origin || { echo both > work.txt && git commit --quiet -am merged; }; }"}}, nil)
-	f.rework(job.Building)
+	f.rework(at(job.PhaseNext))
 	f.run()
-	contains(t, readFile(t, f.path(1, "rounds/2/findings.md")), foreign, fetch, "git merge refs/factory/origin", "work.txt")
+	contains(t, readFile(t, f.path(1, "passes/2/findings.md")), foreign, fetch, "git merge refs/factory/origin", "work.txt")
 	f.published(1)
 	f.notForced()
-	if n := len(callsTo(t, "builder")); n != 2 {
+	if n := len(callsTo(t, "worker")); n != 2 {
 		t.Errorf("%d builds", n)
 	}
 }
@@ -379,7 +388,7 @@ func TestReworkFromPublishingAfterForeignPush(t *testing.T) {
 	f.published(1)
 	f.notForced()
 	git(t, f.origin, "merge-base", "--is-ancestor", foreign, f.job(1).Branch)
-	if n := len(callsTo(t, "builder")); n != 0 {
+	if n := len(callsTo(t, "worker")); n != 0 {
 		t.Errorf("%d builds", n)
 	}
 }
@@ -392,7 +401,7 @@ func TestForeignCommitArrivesDuringThePush(t *testing.T) {
 	f.prePush("test -e '" + once + "' && exit 0\ntouch '" + once + "'\n" +
 		"unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX\n" +
 		"cd '" + f.other + "' && " + theirs(f.job(1).Branch, fixup) + "\n")
-	f.rework(job.Building)
+	f.rework(at(job.PhaseNext))
 	f.run()
 	if !exists(once) {
 		t.Fatal("nobody pushed, so this test proves nothing")
@@ -462,11 +471,13 @@ func TestLateArrivalIsBuiltOn(t *testing.T) {
 		f.run()
 		f.published(1)
 		f.notForced()
-		// For the base branch, and then for what has arrived.
-		if n := strings.Count(f.out.String(), "back to the gates"); n != 2 || f.job(1).CheckedHead == a {
+		// For the base branch. What has arrived is built on already: the
+		// task branch moved on to it when it was verified.
+		if n := strings.Count(f.out.String(), "back to the gates"); n != 1 || f.job(1).CheckedHead == a {
 			t.Errorf("back %d times\n%s", n, f.out)
 		}
-		if n := len(callsTo(t, "builder")); n != 1 {
+		git(t, f.origin, "merge-base", "--is-ancestor", a, f.job(1).Branch)
+		if n := len(callsTo(t, "worker")); n != 1 {
 			t.Errorf("%d builds", n)
 		}
 	})
@@ -475,7 +486,7 @@ func TestLateArrivalIsBuiltOn(t *testing.T) {
 		f, a := late(t)
 		f.during("reviewer", func() { arrives(f, a) })
 		h := f.acquire(1)
-		f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+		f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing)
 		f.set(h, func(j *job.Job) {
 			j.Stage, j.Next = job.Stuck, job.Publishing
 			j.PushedHead, j.PushingHead = a, j.CheckedHead

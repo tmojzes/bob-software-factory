@@ -23,11 +23,11 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/review"
 )
 
-// The files and directories of the proof, as buildstep.go, checkstep.go and
+// The files and directories of the proof, as working.go, checkstep.go and
 // engine.go name them.
 const (
-	roundsDirName = "rounds"
-	checksDirName = "checks"
+	passesDirName = "passes"
+	gatesDirName  = "gates"
 	checksJSON    = "checks.json"
 	planFileName  = "plan.md"
 	reviewPrefix  = "review-"
@@ -105,15 +105,15 @@ const (
 	actionDrop
 )
 
-// readyReview is one review of one round.
+// readyReview is one review of one pass.
 type readyReview struct {
-	round   int
+	pass    int
 	name    string
 	verdict string
 	text    string
 }
 
-// readyCheck is one gate of the checked round, with the end of its output.
+// readyCheck is one gate of the checked pass, with the end of its output.
 type readyCheck struct {
 	status  string
 	command string
@@ -154,7 +154,7 @@ type readyProof struct {
 }
 
 // loadProof reads a job's proof from the engine's files: every review of
-// every round, the gates of the checked round, and the diff from the verify
+// every pass, the gates of the checked pass, and the diff from the verify
 // checkout. It does file and git work, so Bubble Tea runs it in a command.
 func loadProof(store *job.Store, j job.Job, diffFn func(job.Job) (string, error)) readyProof {
 	p := readyProof{job: j, reviews: readReviews(store, j.ID)}
@@ -205,29 +205,29 @@ func (m *readyModel) reset() {
 	m.loading, m.pending = false, false
 }
 
-// readReviews reads every review-<name>.md of every round, oldest first.
+// readReviews reads every review-<name>.md of every pass, oldest first.
 func readReviews(store *job.Store, id int) []readyReview {
-	root := filepath.Join(store.Dir(id), roundsDirName)
+	root := filepath.Join(store.Dir(id), passesDirName)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
 	}
-	var rounds []int
+	var passes []int
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		round, err := strconv.Atoi(entry.Name())
+		pass, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		rounds = append(rounds, round)
+		passes = append(passes, pass)
 	}
-	sort.Ints(rounds)
+	sort.Ints(passes)
 
 	var reviews []readyReview
-	for _, round := range rounds {
-		dir := store.RoundDir(id, round)
+	for _, pass := range passes {
+		dir := store.PassDir(id, pass)
 		files, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -246,13 +246,13 @@ func readReviews(store *job.Store, id int) []readyReview {
 			if err != nil {
 				// Named in the view, not fatal to it: the rest of the proof
 				// still tells the owner what there is.
-				reviews = append(reviews, readyReview{round: round, name: name, verdict: "unreadable", text: err.Error()})
+				reviews = append(reviews, readyReview{pass: pass, name: name, verdict: "unreadable", text: err.Error()})
 				continue
 			}
 			text := strings.TrimSpace(string(data))
 			verdict, _ := review.ParseVerdict(text)
 			reviews = append(reviews, readyReview{
-				round:   round,
+				pass:    pass,
 				name:    name,
 				verdict: string(verdict),
 				text:    text,
@@ -262,15 +262,15 @@ func readReviews(store *job.Store, id int) []readyReview {
 	return reviews
 }
 
-// readChecks reads the outcomes of the checked round, with the end of each
-// gate's output. A round with no gates file has no gates; a file that
+// readChecks reads the outcomes of the checked pass, with the end of each
+// gate's output. A pass with no gates file has no gates; a file that
 // cannot be read is an error the view names. A gate that the approved plan
 // sets aside is marked so.
 func readChecks(store *job.Store, j job.Job) ([]readyCheck, error) {
-	if j.Round <= 0 {
+	if j.Pass <= 0 {
 		return nil, nil
 	}
-	dir := filepath.Join(store.RoundDir(j.ID, j.Round), checksDirName)
+	dir := filepath.Join(store.PassDir(j.ID, j.Pass), gatesDirName)
 	path := filepath.Join(dir, checksJSON)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -409,7 +409,7 @@ func (m readyModel) noteKey(msg tea.KeyMsg) (readyModel, tea.Cmd, bool) {
 		return m, nil, true
 	case tea.KeyEnter:
 		if strings.TrimSpace(string(m.note)) == "" {
-			m.result = "type what the builder should change first"
+			m.result = "type what the manager should change first"
 			return m, nil, true
 		}
 		m.mode = readyConfirm
@@ -522,7 +522,7 @@ func (a readyAction) progress() string {
 	case actionPublish:
 		return "publishing: pushing the branch and opening the PR..."
 	case actionRework:
-		return "reworking: queueing the job for the builder..."
+		return "reworking: queueing the job for a new pass..."
 	case actionDrop:
 		return "dropping: removing the job's clone..."
 	}
@@ -535,7 +535,7 @@ func (m readyModel) question() string {
 	case actionPublish:
 		return fmt.Sprintf("publish job %d: it opens the PR?", m.job)
 	case actionRework:
-		return fmt.Sprintf("send job %d back to the builder with that note?", m.job)
+		return fmt.Sprintf("send job %d back to the manager with that note?", m.job)
 	case actionDrop:
 		return fmt.Sprintf("drop job %d and remove its clone?", m.job)
 	}
@@ -591,7 +591,7 @@ func (m readyModel) View() string {
 		if verdict == "" {
 			verdict = "no verdict"
 		}
-		fmt.Fprintf(&b, "  round %d, %s: %s\n", r.round, clean.String(r.name), clean.String(verdict))
+		fmt.Fprintf(&b, "  pass %d, %s: %s\n", r.pass, clean.String(r.name), clean.String(verdict))
 		writeIndented(&b, clipText(r.text, maxReviewShown), "    ")
 	}
 

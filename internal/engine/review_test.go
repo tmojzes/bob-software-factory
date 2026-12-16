@@ -27,7 +27,7 @@ func TestReviewPasses(t *testing.T) {
 		"concurrency": {{Final: pass, Cost: 0.125}},
 	})
 	j := f.steps(h, job.Publishing)
-	if j.ReviewedHead != j.CheckedHead || j.CheckedHead == "" || j.Cost != tokens(0.875) || j.Round != 1 || j.RoundsLeft != testRounds {
+	if j.ReviewedHead != j.CheckedHead || j.CheckedHead == "" || j.Cost != tokens(0.875) || j.Pass != 1 {
 		t.Errorf("job = %+v", j)
 	}
 	calls := callsTo(t, "reviewer")
@@ -47,34 +47,38 @@ func TestReviewPasses(t *testing.T) {
 		}
 		contains(t, c.Prompt, planText("T"), "+work", "- PASS `true`")
 	}
-	if got := readFile(t, f.path(1, "rounds/1/review-spec.md")); got != pass {
+	if got := readFile(t, f.path(1, "passes/1/review-spec.md")); got != pass {
 		t.Errorf("review = %q", got)
 	}
-	log := readFile(t, f.path(1, "rounds/1/review-spec.jsonl"))
+	log := readFile(t, f.path(1, "passes/1/review-spec.jsonl"))
 	contains(t, log, `"kind":"final"`)
-	if exists(f.path(1, "rounds/1/findings.md")) {
+	if exists(f.path(1, "passes/1/findings.md")) {
 		t.Error("there are findings")
 	}
 }
 
-func TestAllReviewersFinishBeforeBuilder(t *testing.T) {
+func TestAllReviewersFinishBeforeTheNextPass(t *testing.T) {
 	f := newFixture(t)
 	h := f.reviewingJob()
 	f.bobs(works, map[string][]answer{
 		"security": {{Final: changes}},
 		"spec":     {{Final: pass, Delay: 2 * time.Second}},
 	})
-	j := f.steps(h, job.Building)
-	if n := len(callsTo(t, "builder")); n != 0 {
-		t.Errorf("%d calls of the builder", n)
+	j := f.steps(h, job.PhaseNext)
+	if n := len(callsTo(t, "manager")); n != 0 {
+		t.Errorf("%d calls of the manager", n)
 	}
-	if j.Round != 2 || j.RoundsLeft != testRounds-1 || j.CheckedHead != "" || j.ReviewedHead != "" {
+	if j.Pass != 2 || j.CheckedHead != "" || j.ReviewedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
-	findings := readFile(t, f.path(1, "rounds/1/findings.md"))
-	contains(t, findings, "## concurrency", "## security", "## spec", "it does not work", "Nothing to change.")
-	f.steps(h, job.Checking)
-	contains(t, callsTo(t, "builder")[0].Prompt, strings.TrimSpace(findings))
+	reviews := readFile(t, f.path(1, "passes/1/reviews.json"))
+	contains(t, reviews, "it does not work")
+	if strings.Contains(reviews, "Nothing to change.") {
+		t.Errorf("a review that wants no change is among them: %s", reviews)
+	}
+	// The manager is told what the reviewers want.
+	f.steps(h, job.PhaseWork)
+	contains(t, callsTo(t, "manager")[0].Prompt, "Reviewer findings", "work.txt:1: it does not work")
 }
 
 func TestBadVerdictRetriedOnce(t *testing.T) {
@@ -98,18 +102,18 @@ func TestBadVerdictRetriedOnce(t *testing.T) {
 		h := f.reviewingJob()
 		f.bobs(works, map[string][]answer{"security": {bad, bad, {Final: pass}}})
 		j := f.steps(h, job.Stuck)
-		if j.Next != job.Reviewing || j.BobFailed || j.Cost != tokens(1) || j.CheckedHead == "" || j.ReviewedHead != "" {
+		if j.Next != at(job.PhaseReview) || j.BobFailed || j.Cost != tokens(1) || j.CheckedHead == "" || j.ReviewedHead != "" {
 			t.Errorf("job = %+v", j)
 		}
 		contains(t, j.StuckReason, "reviewer security", "Looks good to me.")
 		for _, name := range []string{"spec", "concurrency"} {
-			if got := readFile(t, f.path(1, "rounds/1/review-"+name+".md")); got != pass {
+			if got := readFile(t, f.path(1, "passes/1/review-"+name+".md")); got != pass {
 				t.Errorf("review = %q", got)
 			}
 		}
 		// Only that one is asked when it is reworked.
 		before := len(callsTo(t, "reviewer"))
-		f.set(h, func(j *job.Job) { j.Stage = job.Reviewing })
+		f.set(h, func(j *job.Job) { j.Stage, j.Phase = job.Working, job.PhaseReview })
 		f.steps(h, job.Publishing)
 		if n := len(callsTo(t, "reviewer")) - before; n != 1 || len(callsTo(t, "reviewer security")) != 3 {
 			t.Errorf("%d more calls", n)
@@ -138,7 +142,7 @@ func TestFailedReviewerRetriedOnce(t *testing.T) {
 			if n := len(callsTo(t, "reviewer spec")); n != 2 || len(callsTo(t, "reviewer")) != 4 {
 				t.Errorf("%d calls", n)
 			}
-			if j.Cost != tokens(c.cost) || j.BobFailed != c.bobFailed || j.Stage == job.Stuck && j.Next != job.Reviewing {
+			if j.Cost != tokens(c.cost) || j.BobFailed != c.bobFailed || j.Stage == job.Stuck && j.Next != at(job.PhaseReview) {
 				t.Errorf("job = %+v", j)
 			}
 		})
@@ -166,7 +170,7 @@ func TestReviewLimits(t *testing.T) {
 				f.checks(`"true"`, "30s", "2s")
 			}
 			j := f.steps(h, job.Stuck)
-			if j.Next != job.Reviewing || j.Cost != tokens(1+c.response.Cost) || j.Round != 1 || j.CheckedHead == "" {
+			if j.Next != at(job.PhaseReview) || j.Cost != tokens(1+c.response.Cost) || j.Pass != 1 || j.CheckedHead == "" {
 				t.Errorf("job = %+v", j)
 			}
 			contains(t, j.StuckReason, "reviewer concurrency", c.reason)
@@ -174,7 +178,7 @@ func TestReviewLimits(t *testing.T) {
 				t.Errorf("%d calls", n)
 			}
 			for _, name := range []string{"spec", "security"} {
-				if !exists(f.path(1, "rounds/1/review-"+name+".json")) {
+				if !exists(f.path(1, "passes/1/review-"+name+".json")) {
 					t.Errorf("the review of %s is not saved", name)
 				}
 			}
@@ -199,7 +203,7 @@ func TestReviewHaltsWhenBobIsUnavailable(t *testing.T) {
 	if took := time.Since(begin); took > 30*time.Second {
 		t.Errorf("it took %s", took)
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || j.Cost != tokens(0.75) || j.ReviewedHead != "" {
+	if j := f.job(1); j.Phase != job.PhaseReview || j.Cost != tokens(0.75) || j.ReviewedHead != "" {
 		t.Errorf("job = %+v", j)
 	}
 	if left, _ := filepath.Glob(f.path(1, "*.pid")); len(left) != 0 {
@@ -231,7 +235,7 @@ func TestReviewHaltsOnWhatIsNotTheJobsFault(t *testing.T) {
 	if err == nil || isOwnFault(err) || !strings.Contains(err.Error(), "security") {
 		t.Fatalf("err = %v", err)
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || j.Cost != tokens(0.75) {
+	if j := f.job(1); j.Phase != job.PhaseReview || j.Cost != tokens(0.75) {
 		t.Errorf("job = %+v", j)
 	}
 	if n := len(callsTo(t, "reviewer")); n != 3 {
@@ -265,10 +269,10 @@ func TestReviewCancelled(t *testing.T) {
 		}
 		return real.Run(ctx, r)
 	})
-	if err := f.engine.reviewStep(ctx, h, f.config()); !errors.Is(err, context.Canceled) {
+	if err := f.engine.reviewPhase(ctx, h, f.config()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if j := f.job(1); j.Stage != job.Reviewing || j.Cost != tokens(0.75) || exists(f.path(1, "stuck.md")) {
+	if j := f.job(1); j.Phase != job.PhaseReview || j.Cost != tokens(0.75) || exists(f.path(1, "stuck.md")) {
 		t.Errorf("job = %+v", j)
 	}
 	f.engine.Runner = real
@@ -299,7 +303,7 @@ func TestReviewerChangedTree(t *testing.T) {
 				return real.Run(ctx, r)
 			})
 			j := f.steps(h, job.Stuck)
-			if j.Next != job.Reviewing || j.ReviewedHead != "" {
+			if j.Next != at(job.PhaseReview) || j.ReviewedHead != "" {
 				t.Errorf("job = %+v", j)
 			}
 			contains(t, j.StuckReason, "was changed")
@@ -307,13 +311,13 @@ func TestReviewerChangedTree(t *testing.T) {
 				t.Error("it was published")
 			}
 			// What any of them said may be about the change.
-			if left, _ := filepath.Glob(f.path(1, "rounds/1/review-*.json")); len(left) != 0 {
+			if left, _ := filepath.Glob(f.path(1, "passes/1/review-*.json")); len(left) != 0 {
 				t.Errorf("saved: %v", left)
 			}
 			if name == "breaks it" {
 				return // the commit was only there
 			}
-			f.set(h, func(j *job.Job) { j.Stage = job.Reviewing })
+			f.set(h, func(j *job.Job) { j.Stage, j.Phase = job.Working, job.PhaseReview })
 			if j = f.steps(h, job.Publishing); git(t, f.path(1, "verify"), "rev-parse", "HEAD") != j.ReviewedHead {
 				t.Error("the checkout has another commit")
 			}
@@ -347,7 +351,7 @@ func TestReviewersReadTheCheckedCommit(t *testing.T) {
 			)
 			sh(t, f.path(1, "verify"), damage)
 			j := f.steps(h, job.Publishing)
-			log := readFile(t, f.path(1, "rounds/1/review-spec.jsonl"))
+			log := readFile(t, f.path(1, "passes/1/review-spec.jsonl"))
 			contains(t, log, `"kind":"tool-result"`, "work\\n")
 			if git(t, f.path(1, "verify"), "rev-parse", "HEAD") != j.ReviewedHead || exists(f.path(1, "verify.new")) || exists(f.path(1, "verify.old")) {
 				t.Error("the checkout was not replaced")
@@ -363,17 +367,17 @@ func TestReviewWithoutCheckoutGoesBackToTheChecks(t *testing.T) {
 	if err := os.RemoveAll(f.path(1, "verify")); err != nil {
 		t.Fatal(err)
 	}
-	j := f.steps(h, job.Checking)
-	if j.CheckedHead != "" || j.Round != 1 || j.RoundsLeft != testRounds || len(callsTo(t, "reviewer")) != 0 {
+	j := f.steps(h, job.PhaseVerify)
+	if j.CheckedHead != "" || j.Pass != 1 || len(callsTo(t, "reviewer")) != 0 {
 		t.Errorf("job = %+v", j)
 	}
-	f.steps(h, job.Reviewing)
+	f.steps(h, job.PhaseReview)
 	f.set(h, func(j *job.Job) { j.CheckedHead = "" })
-	f.steps(h, job.Checking, job.Reviewing)
+	f.steps(h, job.PhaseVerify, job.PhaseReview)
 	if err := os.RemoveAll(f.path(1, "verify/.git/objects")); err != nil {
 		t.Fatal(err)
 	}
-	if j = f.steps(h, job.Stuck); j.Next != job.Checking {
+	if j = f.steps(h, job.Stuck); j.Next != at(job.PhaseVerify) {
 		t.Errorf("job = %+v", j)
 	}
 }
@@ -401,9 +405,9 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 		f.bobs(works, map[string][]answer{"spec": {{Final: changes}}})
 		h := f.reviewingJob()
 		before := f.job(1)
-		f.steps(h, job.Building)
+		f.steps(h, job.PhaseNext)
 		f.set(h, func(j *job.Job) { *j = before })
-		f.steps(h, job.Building)
+		f.steps(h, job.PhaseNext)
 		if n := len(callsTo(t, "reviewer")); n != 3 {
 			t.Errorf("%d calls", n)
 		}
@@ -411,8 +415,8 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 	t.Run("another commit", func(t *testing.T) {
 		f, h := setup(t)
 		f.upstream("theirs.txt", "x")
-		f.set(h, func(j *job.Job) { j.Stage = job.Checking })
-		f.steps(h, job.Reviewing, job.Publishing)
+		f.set(h, func(j *job.Job) { j.Phase = job.PhaseVerify })
+		f.steps(h, job.PhaseReview, job.Publishing)
 		if n := len(callsTo(t, "reviewer")); n != 6 {
 			t.Errorf("%d calls", n)
 		}
@@ -431,7 +435,7 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 	t.Run("other instructions", func(t *testing.T) {
 		f, h := setup(t)
 		// As a review by a built-in reviewer of an earlier factory.
-		saved := f.path(1, "rounds/1/review-security.json")
+		saved := f.path(1, "passes/1/review-security.json")
 		var review map[string]any
 		if err := json.Unmarshal([]byte(readFile(t, saved)), &review); err != nil {
 			t.Fatal(err)
@@ -449,7 +453,7 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 	})
 	t.Run("cannot be read", func(t *testing.T) {
 		f, h := setup(t)
-		writeFile(t, f.path(1, "rounds/1/review-spec.json"), "{")
+		writeFile(t, f.path(1, "passes/1/review-spec.json"), "{")
 		f.steps(h, job.Publishing)
 		if n := len(callsTo(t, "reviewer")); n != 4 {
 			t.Errorf("%d calls", n)
@@ -484,7 +488,8 @@ func TestReviewerGoneFromBaseRepeatsTheChecks(t *testing.T) {
 	f.upstream(".factory.yml", testConfig+"reviewers: [spec, extra]\n")
 	f.cfg = nil
 	f.rules(
-		rule{Match: "ROLE: builder", Responses: works},
+		manager(onePiece),
+		rule{Match: "ROLE: worker", Responses: works},
 		rule{Match: "ROLE: reviewer spec", Responses: []answer{{Final: pass}}},
 		rule{Match: "ROLE: reviewer extra", Responses: []answer{{Final: pass}}},
 	)
@@ -493,11 +498,11 @@ func TestReviewerGoneFromBaseRepeatsTheChecks(t *testing.T) {
 	f.upstream(".factory.yml", testConfig+"reviewers: [spec]\n")
 	f.cfg = nil
 	f.steps(h, job.Publishing)
-	j := f.steps(h, job.Checking)
-	if j.CheckedHead != "" || j.RoundsLeft != testRounds {
+	j := f.steps(h, job.PhaseVerify)
+	if j.CheckedHead != "" || j.Pass != 1 {
 		t.Errorf("job = %+v", j)
 	}
-	f.steps(h, job.Reviewing, job.Publishing)
+	f.steps(h, job.PhaseReview, job.Publishing)
 	if n, extra := len(callsTo(t, "reviewer")), len(callsTo(t, "reviewer extra")); n != 3 || extra != 1 {
 		t.Errorf("%d calls, %d of extra", n, extra)
 	}
@@ -507,10 +512,10 @@ func TestFindingsOfInterruptedReviewDoNotStay(t *testing.T) {
 	f := newFixture(t)
 	f.bobs(works, nil)
 	h := f.reviewingJob()
-	writeFile(t, f.path(1, "rounds/1/findings.md"), "stale")
+	writeFile(t, f.path(1, "passes/1/reviews.json"), `["stale"]`)
 	f.steps(h, job.Publishing)
-	if exists(f.path(1, "rounds/1/findings.md")) {
-		t.Error("the next build would start from them")
+	if exists(f.path(1, "passes/1/reviews.json")) {
+		t.Error("the next pass would start from them")
 	}
 }
 
@@ -522,8 +527,8 @@ func TestReviewersSeeNotThisTaskGates(t *testing.T) {
 	f := newFixture(t)
 	f.checks(`"true", "` + worseOnTheJob + `"`)
 	f.bobs([]answer{{Sh: strings.ReplaceAll(work, "work.txt", "a.go")}}, nil)
-	h := f.building(withGates("- `true`: green at base, must pass", "- `"+worseOnTheJob+"`: red at base, not this task: it fails on main"))
-	f.steps(h, job.Checking, job.Reviewing, job.Publishing)
+	h := f.started(withGates("- `true`: green at base, must pass", "- `"+worseOnTheJob+"`: red at base, not this task: it fails on main"))
+	f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing)
 	calls := callsTo(t, "reviewer")
 	if len(calls) != 3 {
 		t.Fatalf("%d calls", len(calls))
@@ -555,8 +560,8 @@ func (f *fixture) notThisTaskJob() *job.Handle {
 	f.t.Helper()
 	f.checks(`"true", "` + worseOnTheJob + `"`)
 	f.bobs([]answer{{Sh: strings.ReplaceAll(work, "work.txt", "a.go")}}, nil)
-	h := f.building(withGates("- `true`: green at base, must pass", "- `"+worseOnTheJob+"`: red at base, not this task: it fails on main"))
-	f.steps(h, job.Checking, job.Reviewing)
+	h := f.started(withGates("- `true`: green at base, must pass", "- `"+worseOnTheJob+"`: red at base, not this task: it fails on main"))
+	f.steps(h, job.PhaseVerify, job.PhaseReview)
 	return h
 }
 

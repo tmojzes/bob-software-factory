@@ -13,10 +13,11 @@
 // clone, which the task repository fetches and merges. It merges the base
 // branch, and what others pushed to the job's branch at origin, looks for
 // protected paths and runs the gates in a repository of its own, the job's
-// verify directory, made afresh each time. What is published is the commit
-// that passed there. The reviewers read a fresh checkout of it, with nothing
-// that the gates have left. The manager and the planner only read the task
-// repository.
+// verify directory, made afresh each time. The task branch then moves on to
+// that merge, which the task repository fetches from there before anything
+// has run in it. What is published is the commit that passed there. The
+// reviewers read a fresh checkout of it, with nothing that the gates have
+// left. The manager and the planner only read the task repository.
 //
 // Nor may anything in a worker's clone make the program change files
 // elsewhere. Once it has made the clone, its own git writes nothing in it, and
@@ -25,11 +26,6 @@
 // reads. Uncommitted work is found with the task repository, by looking at the
 // clone's files. A clone shares the task repository's objects, so the task
 // repository is never removed or made again while the job has clones.
-//
-// Until the working stage replaces it, the builder still works in the task
-// repository itself, as it did in a clone of its own, and the verify
-// directory takes its commits from there. Once the builder has begun, the
-// program's git only asks where the job's branch is there, and fetches it.
 //
 // Out of scope is an agent that writes outside its clone, since the owner
 // chose to run it without isolation, and so is committed code or a gate
@@ -132,7 +128,7 @@ type StepEvent struct {
 // is observation only: the runtime still writes each event to the step's
 // transcript. The sink is called from the step's own goroutine, so it should
 // not block. A nil sink discards the events. SetBus is safe to call from any
-// goroutine, and so must the sink be: the reviewers of a round call it at
+// goroutine, and so must the sink be: the reviewers of a pass call it at
 // once.
 func (e *Engine) SetBus(sink func(StepEvent)) {
 	e.busMu.Lock()
@@ -525,8 +521,8 @@ func (e *Engine) logStep(j job.Job, agent runtime.Agent, res runtime.Result, run
 		return nil // not a step of an agent
 	}
 	where := string(j.Stage)
-	if j.Round > 0 {
-		where = fmt.Sprintf("%s round %d", where, j.Round)
+	if j.Stage == job.Working {
+		where = fmt.Sprintf("pass %d, %s", j.Pass, j.Phase)
 	}
 	outcome := "finished"
 	if runErr != nil {
@@ -570,8 +566,8 @@ func (e *Engine) Steer(id int, note string) bool {
 	}
 }
 
-// Stepping reports whether a step of job id is running: the builder, the
-// tester or a reviewer. It is safe to call from any goroutine.
+// Stepping reports whether a step of job id is running: the planner, the
+// manager or a reviewer. It is safe to call from any goroutine.
 func (e *Engine) Stepping(id int) bool {
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
@@ -665,12 +661,23 @@ func isOwnFault(err error) bool {
 // stick makes the job stuck: it tells the owner why and what to do about it
 // in stuck.md, then saves the stage. next is where rework continues.
 func (e *Engine) stick(h *job.Handle, reason string, next job.Stage) error {
-	return e.stickFor(h, reason, next, false)
+	return e.stickFor(h, reason, "", next, false)
 }
 
-// stickFor is stick for a job that, if bobFailed, is stuck because Bob failed.
-func (e *Engine) stickFor(h *job.Handle, reason string, next job.Stage, bobFailed bool) error {
-	if err := writeAtomic(e.path(h.Job.ID, stuckFile), e.stuckText(h.Job, reason, next)); err != nil {
+// stickWith is stick with more for the owner to read in stuck.md, detail,
+// than the reason has.
+func (e *Engine) stickWith(h *job.Handle, reason, detail string, next job.Stage) error {
+	return e.stickFor(h, reason, detail, next, false)
+}
+
+// stickFor is stickWith for a job that, if bobFailed, is stuck because Bob
+// failed.
+func (e *Engine) stickFor(h *job.Handle, reason, detail string, next job.Stage, bobFailed bool) error {
+	text := e.stuckText(h.Job, reason, next)
+	if detail != "" {
+		text += "\n## More\n\n" + strings.TrimSpace(detail) + "\n"
+	}
+	if err := writeAtomic(e.path(h.Job.ID, stuckFile), text); err != nil {
 		return err
 	}
 	h.Job.Stage, h.Job.Next, h.Job.StuckReason, h.Job.BobFailed = job.Stuck, next, reason, bobFailed
@@ -703,24 +710,36 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 		proceed = "factory plan"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Job %d is stuck: %s\n\nStage: %s\n\n## Why\n\n%s\n\n", j.ID, job.Title(j.Feature), j.Stage, strings.TrimSpace(reason))
+	stage := string(j.Stage)
+	if j.Stage == job.Working {
+		stage = fmt.Sprintf("%s, pass %d, %s", j.Stage, j.Pass, j.Phase)
+	}
+	fmt.Fprintf(&b, "# Job %d is stuck: %s\n\nStage: %s\n\n## Why\n\n%s\n\n", j.ID, job.Title(j.Feature), stage, strings.TrimSpace(reason))
 	fmt.Fprintf(&b, "## What you can do\n\n")
 	fmt.Fprintf(&b, "- See the job's files, which are in %s: `factory show %d`\n", e.Store.Dir(j.ID), j.ID)
-	fmt.Fprintf(&b, "- Try again from stage %s: `factory rework %d`, then `%s`\n", next, j.ID, proceed)
+	fmt.Fprintf(&b, "- Try again from %s: `factory rework %d`, then `%s`\n", where(next), j.ID, proceed)
 	note := fmt.Sprintf("`factory rework %d \"<note>\"`, then `%s`", j.ID, proceed)
 	switch next {
-	case job.Building:
-		fmt.Fprintf(&b, "- Try again and tell the builder what to do: %s\n", note)
+	case at(job.PhaseNext), at(job.PhaseWork):
+		fmt.Fprintf(&b, "- Try again and tell the manager what to do: %s\n", note)
 	case job.Queued:
 		fmt.Fprintf(&b, "- Try again and say what the plan is to be like: %s\n", note)
 	default:
-		fmt.Fprintf(&b, "- Tell the builder what to do: %s. Only the builder reads notes, so with one the job goes back to stage %s\n", note, job.Building)
+		fmt.Fprintf(&b, "- Tell the manager what to do: %s. The manager reads notes when it decides a pass, so with one the job starts a new pass\n", note)
 	}
 	if j.PlanHash != "" {
 		fmt.Fprintf(&b, "- Change the plan: edit %s, then `factory approve %d`, then `factory run`\n", e.path(j.ID, planFile), j.ID)
 	}
 	fmt.Fprintf(&b, "- Give up on the job: `factory drop %d`\n", j.ID)
 	return b.String()
+}
+
+// where names where a job goes on: a stage, or a phase of the working stage.
+func where(next job.Stage) string {
+	if _, ok := phaseOf(next); ok {
+		return "phase " + string(next)
+	}
+	return "stage " + string(next)
 }
 
 // removeStuckFile removes stuck.md. The caller has saved a stage that is not

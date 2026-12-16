@@ -152,11 +152,8 @@ func TestAddStoresFeatureUnchangedAndPrivate(t *testing.T) {
 	}
 }
 
-func TestDirAndRoundDir(t *testing.T) {
+func TestDir(t *testing.T) {
 	s := newStore(t)
-	if got, want := s.RoundDir(7, 2), filepath.Join(s.Dir(7), "rounds", "2"); got != want {
-		t.Errorf("RoundDir = %q, want %q", got, want)
-	}
 	if filepath.Base(s.Dir(7)) != "7" {
 		t.Errorf("Dir(7) = %q", s.Dir(7))
 	}
@@ -322,7 +319,7 @@ func TestSavePersistsAndAcquireRereads(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Job.Stage = Stuck
-	h.Job.Next = Building
+	h.Job.Next = Stage(PhaseVerify)
 	h.Job.Cost = 1500
 	h.Job.Notes = append(h.Job.Notes, "hello")
 	if err := h.Save(); err != nil {
@@ -335,7 +332,7 @@ func TestSavePersistsAndAcquireRereads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h2.Release()
-	if h2.Job.Stage != Stuck || h2.Job.Next != Building || h2.Job.Cost != 1500 || len(h2.Job.Notes) != 1 {
+	if h2.Job.Stage != Stuck || h2.Job.Next != Stage(PhaseVerify) || h2.Job.Cost != 1500 || len(h2.Job.Notes) != 1 {
 		t.Errorf("reloaded job = %+v", h2.Job)
 	}
 	got, err := s.Get(j.ID)

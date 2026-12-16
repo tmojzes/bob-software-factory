@@ -13,10 +13,10 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
 
-// Approve approves the plan as it is on disk, and renews the job's rounds. A
+// Approve approves the plan as it is on disk, and renews the job's limits. A
 // stuck job, or one with an open PR, needs a plan that has changed since it was
-// approved. What such a job has built so far is kept. So does an approved job
-// that no run has started yet.
+// approved. What such a job has done so far is kept, and it goes on with a new
+// pass. So does an approved job that no run has started yet.
 func (e *Engine) Approve(ctx context.Context, id int) error {
 	h, err := e.acquire(id)
 	if err != nil {
@@ -72,11 +72,15 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	}
 	hash = plan.Hash([]byte(md))
 
-	h.Job.Stage, h.Job.PlanHash = job.Approved, hash
+	if !waits {
+		// A pass whose decision was made for another plan is over.
+		h.Job.Pass++
+	}
+	h.Job.Stage, h.Job.Phase, h.Job.PlanHash = job.Approved, job.PhaseNext, hash
 	h.Job.StuckReason, h.Job.Next = "", ""
 	forgetResults(&h.Job)
 	h.Job.PROutdated = h.Job.PROutdated || h.Job.PRURL != ""
-	renew(&h.Job, cfg.Limits)
+	renew(&h.Job)
 	if err := h.Save(); err != nil {
 		return err
 	}
@@ -109,9 +113,10 @@ func (e *Engine) approvable(ctx context.Context, cfg config.Config, base, md str
 	return parsed.Approvable()
 }
 
-// renew lets a job that the owner sends on use up its limits anew.
-func renew(j *job.Job, limits config.Limits) {
-	j.RoundsLeft, j.BaseReturns = limits.Rounds, 0
+// renew lets a job that the owner sends on use up its limits anew: passes
+// without progress count from now on.
+func renew(j *job.Job) {
+	j.Progress, j.BaseReturns = nil, 0
 }
 
 // Publish opens the PR of a job that is ready. It runs the same step that
@@ -161,9 +166,9 @@ func (e *Engine) Reject(ctx context.Context, id int, why string) error {
 	if h.Job.Stage != job.PlanReady {
 		return fmt.Errorf("job %d is in stage %s, which has no plan to reject", id, h.Job.Stage)
 	}
-	// The plan step replaces the clone, and with it what has been built.
-	if h.Job.Round > 0 || h.Job.Head != "" || h.Job.PRURL != "" {
-		return fmt.Errorf("job %d has been built already: edit %s and use `factory approve %d`, or use `factory drop %d`",
+	// The work done so far is for the plan that was approved.
+	if h.Job.TaskHead != "" || h.Job.Head != "" || h.Job.PRURL != "" {
+		return fmt.Errorf("job %d has been worked on already: edit %s and use `factory approve %d`, or use `factory drop %d`",
 			id, e.path(id, planFile), id, id)
 	}
 	h.Job.Stage, h.Job.RejectReason, h.Job.PlanHash = job.Queued, why, ""

@@ -47,7 +47,11 @@ func (a *app) show(ctx context.Context, args []string) error {
 				return fmt.Errorf("job %d: %w", id, err)
 			}
 		}
-		a.stdout.printf("job %d (%s): %s, round %d, cost %d tokens\n", id, job.Title(j.Feature), j.Stage, j.Round, j.Cost)
+		stage := string(j.Stage)
+		if j.Stage == job.Working {
+			stage += ", " + string(j.Phase)
+		}
+		a.stdout.printf("job %d (%s): %s, pass %d, cost %d tokens\n", id, job.Title(j.Feature), stage, j.Pass, j.Cost)
 		if j.PRURL != "" {
 			a.stdout.printf("PR: %s\n", j.PRURL)
 		}
@@ -64,7 +68,7 @@ func (a *app) show(ctx context.Context, args []string) error {
 
 // gatesTable tells, for each gate of the job's plan in dir, how it is on the
 // base commit that the plan's states are of, what the plan chose for it, and
-// how it did in the newest round that ran the gates. Before approval, it says
+// how it did in the newest pass that ran the gates. Before approval, it says
 // that the choices are the planner's proposal. It is "" if the plan cannot be
 // read.
 func gatesTable(dir string, j job.Job) string {
@@ -108,16 +112,16 @@ func gatesTable(dir string, j job.Job) string {
 	return table
 }
 
-// lastRun tells, by command, whether each gate passed in the newest round
-// that ran the gates. It is empty if none did, or that round's results
+// lastRun tells, by command, whether each gate passed in the newest pass
+// that ran the gates. It is empty if none did, or that pass's results
 // cannot be read.
 func lastRun(dir string) map[string]bool {
-	rounds, err := list(filepath.Join(dir, "rounds"), "*")
+	passes, err := list(filepath.Join(dir, "passes"), "*")
 	if err != nil {
 		return nil
 	}
-	for _, round := range slices.Backward(rounds) {
-		data, err := os.ReadFile(filepath.Join(round, "checks", "checks.json"))
+	for _, pass := range slices.Backward(passes) {
+		data, err := os.ReadFile(filepath.Join(pass, "gates", "checks.json"))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -157,17 +161,22 @@ func columns(rows [][]string, sep string) string {
 }
 
 // readable are the files of a job that are made to be read: the plan, why it
-// is stuck, and then by round what the builder said, what was found, the
+// is stuck, and then by pass what the workers said, what was found, the
 // gates and the reviews. The logs of Bob are not.
 func readable(dir string) ([]string, error) {
 	files := []string{filepath.Join(dir, "plan.md"), filepath.Join(dir, "stuck.md")}
-	rounds, err := list(filepath.Join(dir, "rounds"), "*")
+	passes, err := list(filepath.Join(dir, "passes"), "*")
 	if err != nil {
 		return nil, err
 	}
-	for _, round := range rounds {
-		files = append(files, filepath.Join(round, "build.md"), filepath.Join(round, "findings.md"), filepath.Join(round, "checks", "checks.json"))
-		for _, in := range [][2]string{{filepath.Join(round, "checks"), "*.log"}, {round, "review-*.md"}} {
+	for _, pass := range passes {
+		workers, err := list(pass, "worker-*.md")
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, workers...)
+		files = append(files, filepath.Join(pass, "findings.md"), filepath.Join(pass, "gates", "checks.json"))
+		for _, in := range [][2]string{{filepath.Join(pass, "gates"), "*.log"}, {pass, "review-*.md"}} {
 			found, err := list(in[0], in[1])
 			if err != nil {
 				return nil, err

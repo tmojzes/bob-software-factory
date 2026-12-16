@@ -557,13 +557,24 @@ func firstOf(errs ...error) error {
 
 // table is the table of jobs.
 func table(rows []engine.Row) string {
-	cells := [][]string{{"ID", "FEATURE", "STAGE", "ROUND", "COST", "NEEDS YOU"}}
+	cells := [][]string{{"ID", "FEATURE", "STAGE", "PASS", "COST", "NEEDS YOU"}}
+	var red []string
 	for _, r := range rows {
-		round := "-"
-		if r.Round > 0 {
-			round = strconv.Itoa(r.Round)
+		pass, stage := "-", r.Stage
+		if r.Pass > 0 {
+			pass = strconv.Itoa(r.Pass)
 		}
-		cells = append(cells, []string{strconv.Itoa(r.ID), plainLine(r.Feature), r.Stage, round, strconv.FormatInt(r.Cost, 10), r.NeedsYou})
+		if r.Phase != "" {
+			stage += ", " + r.Phase
+		}
+		cells = append(cells, []string{strconv.Itoa(r.ID), plainLine(r.Feature), stage, pass, strconv.FormatInt(r.Cost, 10), r.NeedsYou})
+		if len(r.Red) > 0 {
+			gates := make([]string, len(r.Red))
+			for i, g := range r.Red {
+				gates[i] = "`" + plainLine(g) + "`"
+			}
+			red = append(red, fmt.Sprintf("job %d: red after the last verify: %s", r.ID, strings.Join(gates, ", ")))
+		}
 	}
 	var b strings.Builder
 	for _, row := range cells {
@@ -576,6 +587,9 @@ func table(rows []engine.Row) string {
 			line += cell + strings.Repeat(" ", width-utf8.RuneCountInString(cell)+2)
 		}
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
+	}
+	for _, line := range red {
+		b.WriteString(line + "\n")
 	}
 	return b.String()
 }

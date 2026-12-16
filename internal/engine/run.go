@@ -29,7 +29,7 @@ var (
 )
 
 // runnable are the stages that a run works on.
-var runnable = []job.Stage{job.Approved, job.Rework, job.Building, job.Checking, job.Reviewing, job.Publishing}
+var runnable = []job.Stage{job.Approved, job.Rework, job.Working, job.Publishing}
 
 // run is what a run remembers.
 type run struct {
@@ -156,7 +156,7 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 	case errors.Is(err, errUnproven):
 		// It is the job's alone, so the others go on.
 		what := strings.TrimPrefix(err.Error(), fmt.Sprintf("job %d: ", j.ID))
-		err = r.stick(h, "it went back to its gates in this run already, and still: "+what, job.Checking)
+		err = r.stick(h, "it went back to its gates in this run already, and still: "+what, at(job.PhaseVerify))
 	}
 	if err != nil {
 		return err
@@ -205,17 +205,25 @@ func (r *run) advance(ctx context.Context, h *job.Handle) error {
 	return errors.Join(err, h.Save())
 }
 
-// reenter starts the work on a job that is approved or to be reworked.
+// reenter starts the work on a job that is approved or to be reworked: an
+// approved job with the manager's decision of its pass, and a reworked one
+// where it is to continue.
 func (r *run) reenter(h *job.Handle) error {
 	j := &h.Job
-	next := job.Building
+	next := at(job.PhaseNext)
 	if j.Stage == job.Rework {
 		next = j.Next
-		if next != job.Queued && (!slices.Contains(runnable, next) || next == job.Approved || next == job.Rework) {
-			return r.stick(h, fmt.Sprintf("it is to continue from stage %q, which is not possible", next), job.Building)
+		if _, ok := phaseOf(next); !ok && next != job.Queued && next != job.Publishing {
+			return r.stick(h, fmt.Sprintf("it is to continue from %q, which is not possible", next), at(job.PhaseNext))
 		}
 	}
-	j.Stage, j.Next, j.StuckReason = next, "", ""
+	if phase, ok := phaseOf(next); ok {
+		j.Stage, j.Phase = job.Working, phase
+	} else {
+		j.Stage = next
+	}
+	j.Pass = max(j.Pass, 1)
+	j.Next, j.StuckReason = "", ""
 	if err := h.Save(); err != nil {
 		return halt(context.Background(), h, err)
 	}
@@ -228,12 +236,8 @@ func (r *run) reenter(h *job.Handle) error {
 // step does the step of the job's stage.
 func (r *run) step(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	switch h.Job.Stage {
-	case job.Building:
-		return r.buildStep(ctx, h, cfg)
-	case job.Checking:
-		return r.checkStep(ctx, h, cfg)
-	case job.Reviewing:
-		return r.reviewStep(ctx, h, cfg)
+	case job.Working:
+		return r.workingStep(ctx, h, cfg)
 	case job.Publishing:
 		return r.publishStep(ctx, h, cfg)
 	}
@@ -260,7 +264,11 @@ func (e *Engine) toPlanReady(h *job.Handle, why string) error {
 
 // announce tells the owner where a job is now.
 func (e *Engine) announce(j job.Job) {
-	e.say("job %d (%s): %s, round %d, cost %d", j.ID, job.Title(j.Feature), j.Stage, j.Round, j.Cost)
+	stage := string(j.Stage)
+	if j.Stage == job.Working {
+		stage += ", " + string(j.Phase)
+	}
+	e.say("job %d (%s): %s, pass %d, cost %d", j.ID, job.Title(j.Feature), stage, j.Pass, j.Cost)
 }
 
 // breaker halts the run if too many jobs in a row got stuck because Bob

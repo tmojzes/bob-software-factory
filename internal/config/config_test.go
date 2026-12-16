@@ -59,7 +59,7 @@ func TestParseDefaults(t *testing.T) {
 	if want := []string{"spec", "concurrency", "security"}; !reflect.DeepEqual(cfg.Reviewers, want) {
 		t.Errorf("reviewers = %q, want %q", cfg.Reviewers, want)
 	}
-	want := Limits{Rounds: 2, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
+	want := Limits{Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	if cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
@@ -346,7 +346,7 @@ func TestParseGates(t *testing.T) {
 	if len(cfg.Protected) != 0 || cfg.Base != "main" {
 		t.Errorf("protected = %q, base = %q", cfg.Protected, cfg.Base)
 	}
-	if want := (Limits{Rounds: 2, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}); cfg.Limits != want {
+	if want := (Limits{Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}); cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
 }

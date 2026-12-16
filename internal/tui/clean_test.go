@@ -60,7 +60,7 @@ func TestViewsStripTerminalControl(t *testing.T) {
 				status: evilText, command: evilText, how: evilText, tail: evilText,
 			}},
 			reviews: []readyReview{{
-				round: 1, name: evilText, verdict: evilText, text: evilText,
+				pass: 1, name: evilText, verdict: evilText, text: evilText,
 			}},
 		}
 		assertStripped(t, "ready view", m.View())

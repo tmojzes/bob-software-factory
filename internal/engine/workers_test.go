@@ -19,7 +19,7 @@ import (
 // a pending piece for each instruction. It returns the approved plan too.
 func (f *fixture) working(instructions ...string) (*job.Handle, plan.Plan, string) {
 	f.t.Helper()
-	h := f.building(planText("T"))
+	h := f.started(planText("T"))
 	head := git(f.t, f.path(h.Job.ID, "task"), "rev-parse", "HEAD")
 	f.set(h, func(j *job.Job) {
 		j.Stage, j.Phase, j.Pass, j.TaskHead = job.Working, job.PhaseWork, 1, head

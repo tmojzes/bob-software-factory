@@ -74,8 +74,9 @@ func (f *fixture) stuckJob(next job.Stage) job.Job {
 	f.change(j.ID, func(j *job.Job) {
 		j.Stage, j.Next, j.StuckReason, j.PlanHash = job.Stuck, next, "why", hashOf(planText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
-		j.BuiltHead = git(f.t, f.path(j.ID, "task"), "rev-parse", "HEAD")
+		j.TaskHead = git(f.t, f.path(j.ID, "task"), "rev-parse", "HEAD")
 		j.Cost, j.BaseReturns = tokens(19), 2
+		j.Progress = []job.OpenWork{{Findings: 1}}
 	})
 	writeFile(f.t, f.path(j.ID, "stuck.md"), "stuck")
 	return f.job(j.ID)
@@ -123,16 +124,16 @@ func (f *fixture) same(before job.Job) {
 func TestReworkOnlyQueues(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
-	f.stuckJob(job.Building)
+	f.stuckJob(at(job.PhaseNext))
 	f.openJob()
 	f.change(2, func(j *job.Job) { j.BaseReturns = 2 })
 	for id, note := range map[int]string{1: "", 2: "note"} {
 		j := f.mustRework(id, note)
-		if j.Stage != job.Rework || j.Next != job.Building || j.StuckReason != "" {
+		if j.Stage != job.Rework || j.Next != at(job.PhaseNext) || j.StuckReason != "" || j.Pass != 1 {
 			t.Errorf("job = %+v", j)
 		}
-		if j.RoundsLeft != testRounds || j.Cost != tokens(19) || j.BaseReturns != 0 {
-			t.Errorf("rounds %d, cost %v, returns %d", j.RoundsLeft, j.Cost, j.BaseReturns)
+		if j.Progress != nil || j.Cost != tokens(19) || j.BaseReturns != 0 {
+			t.Errorf("progress %v, cost %v, returns %d", j.Progress, j.Cost, j.BaseReturns)
 		}
 		if j.CheckedHead != "" || j.CheckedBase != "" || j.ReviewedHead != "" {
 			t.Errorf("earlier results still count: %+v", j)
@@ -151,12 +152,12 @@ func TestReworkOnlyQueues(t *testing.T) {
 func TestApproveRenews(t *testing.T) {
 	f := newFixture(t)
 	f.openJob()
-	f.change(1, func(j *job.Job) { j.BaseReturns = 2 })
+	f.change(1, func(j *job.Job) { j.BaseReturns, j.Progress, j.Pass = 2, []job.OpenWork{{Findings: 1}}, 3 })
 	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	if err := f.engine.Approve(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	if j := f.job(1); j.RoundsLeft != testRounds || j.BaseReturns != 0 || !j.PROutdated {
+	if j := f.job(1); j.Progress != nil || j.BaseReturns != 0 || !j.PROutdated || j.Pass != 4 || j.Phase != job.PhaseNext {
 		t.Errorf("job = %+v", j)
 	}
 	f.planReady(planText("T"))
@@ -178,13 +179,14 @@ func TestReworkPR(t *testing.T) {
 	f.run()
 	f.published(1)
 	f.notForced()
-	calls := callsTo(t, "builder")
+	calls := callsTo(t, "worker")
 	if len(calls) != 1 {
 		t.Fatalf("calls = %+v", calls)
 	}
 	contains(t, calls[0].Prompt, "This leaks.", "use a timeout")
+	contains(t, callsTo(t, "manager")[0].Prompt, "This leaks.", "use a timeout")
 	j = f.job(1)
-	if j.Round != 2 || j.PRURL != first.PRURL || j.Branch != first.Branch || j.CheckedHead == first.CheckedHead || len(j.Notes) != 0 {
+	if j.Pass != 2 || j.PRURL != first.PRURL || j.Branch != first.Branch || j.CheckedHead == first.CheckedHead || len(j.Notes) != 0 {
 		t.Errorf("job = %+v", j)
 	}
 	if pushes := f.pushes(); !slices.Equal(pushes, []string{first.CheckedHead, j.CheckedHead}) {
@@ -207,16 +209,16 @@ func TestReworkPR(t *testing.T) {
 func TestReworkReentry(t *testing.T) {
 	limit := []answer{{ErrorEvent: "limit", Cost: 1}}
 	for name, c := range map[string]struct {
-		builder   []answer
+		manager   []answer
 		reviewers map[string][]answer
 		setup     func(f *fixture)
 		want      job.Stage
 	}{
-		"rounds":       {setup: func(f *fixture) { f.checks(`"false"`) }, want: job.Building},
-		"builder":      {builder: []answer{{Final: "STUCK: no"}}, want: job.Building},
-		"build limit":  {builder: limit, want: job.Building},
-		"verdict":      {reviewers: map[string][]answer{"security": {{Final: "ok"}}}, want: job.Reviewing},
-		"review limit": {reviewers: map[string][]answer{"security": limit}, want: job.Reviewing},
+		"no progress":  {setup: func(f *fixture) { f.checks(`"false"`, "step-turns: 2 }", "step-turns: 2, stall-passes: 1 }") }, want: at(job.PhaseNext)},
+		"manager":      {manager: []answer{{Final: `{"failures": {}, "stuck": "no"}`}}, want: at(job.PhaseNext)},
+		"decide limit": {manager: limit, want: at(job.PhaseNext)},
+		"verdict":      {reviewers: map[string][]answer{"security": {{Final: "ok"}}}, want: at(job.PhaseReview)},
+		"review limit": {reviewers: map[string][]answer{"security": limit}, want: at(job.PhaseReview)},
 		"publish": {setup: func(f *fixture) {
 			f.hook(filepath.Join(f.origin, "hooks", "pre-receive"), "echo not today >&2; exit 1\n")
 		}, want: job.Publishing},
@@ -228,15 +230,14 @@ func TestReworkReentry(t *testing.T) {
 				c.setup(f)
 			}
 			switch c.want {
-			case job.Reviewing:
+			case at(job.PhaseReview):
 				f.reviewingJob().Release()
 			case job.Publishing:
 				f.publishingJob().Release()
 			default:
 				f.approved()
-				f.change(1, func(j *job.Job) { j.RoundsLeft = 0 })
 			}
-			f.bobs(slices.Concat(c.builder, works), c.reviewers)
+			f.team(slices.Concat(c.manager, []answer{onePiece}), works, c.reviewers)
 			f.run()
 			before := f.job(1)
 			if before.Stage != job.Stuck {
@@ -244,10 +245,10 @@ func TestReworkReentry(t *testing.T) {
 			}
 
 			j := f.mustRework(1, "")
-			if j.Stage != job.Rework || j.Next != c.want || j.RoundsLeft != testRounds {
+			if j.Stage != job.Rework || j.Next != c.want || j.Progress != nil {
 				t.Errorf("job = %+v", j)
 			}
-			if c.want == job.Building {
+			if c.want == at(job.PhaseNext) {
 				if j.CheckedHead != "" || j.ReviewedHead != "" {
 					t.Errorf("earlier results still count: %+v", j)
 				}
@@ -261,7 +262,7 @@ func TestReworkReentry(t *testing.T) {
 			f.bobs(works, nil)
 			f.run()
 			f.published(1)
-			want := map[job.Stage]int{job.Reviewing: 1, job.Publishing: 0}[c.want]
+			want := map[job.Stage]int{at(job.PhaseReview): 1, job.Publishing: 0}[c.want]
 			if got := len(calls(t)); got != want || f.job(1).CheckedHead != before.CheckedHead {
 				t.Errorf("%d calls, want %d, job = %+v", got, want, f.job(1))
 			}
@@ -338,7 +339,7 @@ func TestReworkNoteAddsToTheReason(t *testing.T) {
 	contains(t, calls[2].Prompt, "use X\n\nand keep it small")
 }
 
-// What the reviewers want changed reaches the builder, however the job gets
+// What the reviewers want changed reaches the manager, however the job gets
 // there.
 func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 	const leak = "VERDICT: CHANGES\n\nFIX-THE-LEAK\n"
@@ -349,7 +350,7 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		f.reviewingJob().Release()
 		f.bobs(works, map[string][]answer{"spec": {{Final: leak}, {Final: pass}}, "security": append([]answer{ok, ok}, security...)})
 		f.run()
-		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Reviewing {
+		if j := f.job(1); j.Stage != job.Stuck || j.Next != at(job.PhaseReview) {
 			t.Fatalf("job = %+v", j)
 		}
 		return f
@@ -358,12 +359,12 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		f.t.Helper()
 		f.run()
 		f.published(1)
-		calls := callsTo(f.t, "builder")
-		if len(calls) != 1 {
+		calls := callsTo(f.t, "manager")
+		if len(calls) != 1 || len(callsTo(f.t, "worker")) != 1 {
 			f.t.Fatalf("calls = %+v", calls)
 		}
 		contains(f.t, calls[0].Prompt, append(want, "FIX-THE-LEAK")...)
-		if f.job(1).Round != 2 {
+		if f.job(1).Pass != 2 {
 			f.t.Errorf("job = %+v", f.job(1))
 		}
 	}
@@ -384,7 +385,7 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		f := stuck(t, answer{Final: pass})
 		f.mustRework(1, "")
 		built(f)
-		// In the second round it is asked again.
+		// In the second pass it is asked again.
 		if n := len(callsTo(t, "reviewer spec")); n != 2 {
 			t.Errorf("%d calls", n)
 		}
@@ -404,7 +405,7 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		})
 		f.mustRework(1, "")
 		f.run()
-		if j := f.job(1); j.Stage != job.Stuck || j.Next != job.Reviewing || !strings.Contains(j.StuckReason, "junk") {
+		if j := f.job(1); j.Stage != job.Stuck || j.Next != at(job.PhaseReview) || !strings.Contains(j.StuckReason, "junk") {
 			t.Fatalf("job = %+v", j)
 		}
 		f.mustRework(1, "the note")
@@ -415,15 +416,15 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		h := f.reviewingJob()
 		f.bobs(works, map[string][]answer{"security": {ok}})
 		// Left by an attempt that was interrupted.
-		writeFile(t, f.path(1, "rounds/1/findings.md"), "stale")
+		writeFile(t, f.path(1, "passes/1/reviews.json"), `["stale"]`)
 		f.steps(h, job.Stuck)
-		if exists(f.path(1, "rounds/1/findings.md")) {
+		if exists(f.path(1, "passes/1/reviews.json")) {
 			t.Error("there are findings")
 		}
 	})
 }
 
-// What the clone has got since has not been checked.
+// What the task branch has got since has not been checked.
 func TestReworkWithAnotherCommit(t *testing.T) {
 	setup := func(t *testing.T) *fixture {
 		f := newFixture(t)
@@ -442,29 +443,29 @@ func TestReworkWithAnotherCommit(t *testing.T) {
 		f.clone("checkout", "--quiet", "-b", "other")
 		f.clone("commit", "--quiet", "--allow-empty", "-m", "other")
 		f.clone("update-ref", "refs/heads/x/refs/heads/"+f.job(1).Branch, "other")
-		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != job.Publishing || j.CheckedHead == "" || j.BuiltHead == "" {
+		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != job.Publishing || j.CheckedHead == "" {
 			t.Errorf("job = %+v", j)
 		}
 	})
 	t.Run("another", func(t *testing.T) {
 		f := setup(t)
 		sh(t, f.path(1, "task"), "echo more > more.txt && git add more.txt && git commit --quiet -m more")
-		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != job.Checking {
+		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != at(job.PhaseVerify) {
 			t.Errorf("job = %+v", j)
 		}
 		f.run()
 		f.published(1)
-		if git(t, f.origin, "show", f.job(1).Branch+":more.txt") != "more" || len(callsTo(t, "builder")) != 0 {
+		if git(t, f.origin, "show", f.job(1).Branch+":more.txt") != "more" || len(callsTo(t, "worker")) != 0 {
 			t.Error("it was not published, or built again")
 		}
-		if f.job(1).BuiltHead != f.clone("rev-parse", "HEAD") {
+		if j := f.job(1); j.TaskHead != f.clone("rev-parse", "HEAD") || j.TaskHead != j.CheckedHead {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})
 	t.Run("not known", func(t *testing.T) {
 		f := setup(t)
-		f.change(1, func(j *job.Job) { j.BuiltHead = "" })
-		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != job.Checking {
+		f.change(1, func(j *job.Job) { j.CheckedHead = "" })
+		if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != at(job.PhaseVerify) {
 			t.Errorf("job = %+v", j)
 		}
 	})
@@ -472,9 +473,9 @@ func TestReworkWithAnotherCommit(t *testing.T) {
 		f := setup(t)
 		f.clone("checkout", "--quiet", "--detach")
 		f.clone("branch", "--quiet", "-D", f.job(1).Branch)
-		for _, built := range []string{f.job(1).BuiltHead, ""} {
-			f.change(1, func(j *job.Job) { j.Stage, j.Next, j.BuiltHead = job.Stuck, job.Publishing, built })
-			if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != job.Checking {
+		for _, checked := range []string{f.job(1).CheckedHead, ""} {
+			f.change(1, func(j *job.Job) { j.Stage, j.Next, j.CheckedHead = job.Stuck, job.Publishing, checked })
+			if j := f.mustRework(1, ""); j.Stage != job.Rework || j.Next != at(job.PhaseVerify) {
 				t.Errorf("job = %+v", j)
 			}
 		}
@@ -504,25 +505,25 @@ func TestReworkWithAnotherCommit(t *testing.T) {
 	}
 }
 
-// Only the builder reads notes.
-func TestReworkNoteGoesToTheBuilder(t *testing.T) {
+// The manager reads notes when it decides a pass, so a note starts one.
+func TestReworkNoteGoesToTheManager(t *testing.T) {
 	f := newFixture(t)
-	for _, next := range []job.Stage{job.Building, job.Checking, job.Reviewing, job.Publishing} {
+	for _, next := range []job.Stage{at(job.PhaseNext), at(job.PhaseVerify), at(job.PhaseReview), job.Publishing} {
 		id := f.stuckJob(next).ID
 		f.change(id, func(j *job.Job) { j.Notes = []string{"earlier"} })
-		// What is in the clone does not matter then.
+		// What is in the task repository does not matter then.
 		if err := os.RemoveAll(f.path(id, "task")); err != nil {
 			t.Fatal(err)
 		}
 		j := f.mustRework(id, " do this\n")
-		if j.Stage != job.Rework || j.Next != job.Building || !slices.Equal(j.Notes, []string{"earlier", "do this"}) {
+		if j.Stage != job.Rework || j.Next != at(job.PhaseNext) || !slices.Equal(j.Notes, []string{"earlier", "do this"}) {
 			t.Errorf("%s: job = %+v", next, j)
 		}
 		if j.CheckedHead != "" || j.ReviewedHead != "" {
 			t.Errorf("%s: earlier results still count: %+v", next, j)
 		}
 	}
-	for _, next := range []job.Stage{job.Checking, job.Reviewing} {
+	for _, next := range []job.Stage{at(job.PhaseVerify), at(job.PhaseReview)} {
 		if j := f.mustRework(f.stuckJob(next).ID, " \n"); j.Stage != job.Rework || j.Next != next || len(j.Notes) != 0 {
 			t.Errorf("%s: job = %+v", next, j)
 		}
@@ -531,10 +532,10 @@ func TestReworkNoteGoesToTheBuilder(t *testing.T) {
 
 func TestStuckFileSaysWhereANoteGoes(t *testing.T) {
 	e := newFixture(t).engine
-	for next, want := range map[job.Stage]bool{job.Building: false, job.Checking: true, job.Reviewing: true, job.Publishing: true} {
+	for next, want := range map[job.Stage]bool{at(job.PhaseNext): false, at(job.PhaseVerify): true, at(job.PhaseReview): true, job.Publishing: true} {
 		text := e.stuckText(job.Job{ID: 1, Stage: job.Publishing}, "why", next)
-		contains(t, text, "from stage "+string(next)+": `factory rework 1`, then `factory run`", "`factory rework 1 \"<note>\"`, then `factory run`")
-		if got := strings.Contains(text, "goes back to stage building"); got != want {
+		contains(t, text, "from "+where(next)+": `factory rework 1`, then `factory run`", "`factory rework 1 \"<note>\"`, then `factory run`")
+		if got := strings.Contains(text, "starts a new pass"); got != want {
 			t.Errorf("%s:\n%s", next, text)
 		}
 	}
@@ -544,8 +545,8 @@ func TestReworkWrongStage(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
 	f.planReady(planText("T"))
-	for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Building, job.Checking,
-		job.Reviewing, job.Publishing, job.Done, job.Closed, job.Dropped} {
+	for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Working,
+		job.Publishing, job.Done, job.Closed, job.Dropped} {
 		f.change(1, func(j *job.Job) { j.Stage, j.PRURL = stage, prURL(1) })
 		before := f.job(1)
 		if err := f.engine.Rework(t.Context(), 1, "note"); err == nil || !strings.Contains(err.Error(), "stage "+string(stage)) {
@@ -636,7 +637,7 @@ func TestReworkCancelled(t *testing.T) {
 
 func TestReworkKeepsStuckFileUntilSaved(t *testing.T) {
 	f := newFixture(t)
-	f.stuckJob(job.Building)
+	f.stuckJob(at(job.PhaseNext))
 	// A hook of the fetch makes saving fail after the job was read.
 	file := f.path(1, "job.json")
 	f.hook(filepath.Join(f.owner, ".git", "hooks", "reference-transaction"), "[ -d '"+file+"' ] || { rm '"+file+"' && mkdir '"+file+"'; }\n")

@@ -30,7 +30,7 @@ func TestAgentView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Job.Stage, h.Job.Round = job.Done, 1
+	h.Job.Stage, h.Job.Pass = job.Done, 1
 	if err := h.Save(); err != nil {
 		h.Release()
 		t.Fatal(err)
@@ -40,8 +40,8 @@ func TestAgentView(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The build's transcript, recorded as the runtime records it.
-	path := filepath.Join(store.RoundDir(j.ID, 1), "build.jsonl")
+	// A worker's transcript, recorded as the runtime records it.
+	path := filepath.Join(store.PassDir(j.ID, 1), "worker-1.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}

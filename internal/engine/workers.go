@@ -257,10 +257,9 @@ func (e *Engine) mergePiece(ctx context.Context, h *job.Handle, cfg config.Confi
 		return e.pieceOutcome(h, p, pieceFailed, "", fmt.Sprintf("its branch moved from %s to %s after the worker finished", p.Head, got))
 	}
 
-	before, err := task.Head(ctx)
-	if err != nil {
-		return err
-	}
+	// Where the task branch was before this merge, as saved: a run that was
+	// stopped after it had merged may have left a merge that must not count.
+	before := j.TaskHead
 	// Merged already, if a run that was stopped got that far: then this
 	// changes nothing.
 	conflict, err := task.MergeWork(ctx, p.Head, fmt.Sprintf("Merge piece %d of pass %d", p.K, j.Pass))

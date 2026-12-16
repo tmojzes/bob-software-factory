@@ -29,7 +29,7 @@ func TestStepEventsReachTheBus(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Release()
-	h.Job.Stage = job.Building
+	h.Job.Stage = job.Working
 	if err := h.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestStepEventsReachTheBus(t *testing.T) {
 
 	got := make(chan StepEvent, len(events))
 	e.SetBus(func(se StepEvent) { got <- se })
-	if _, err := e.runStep(context.Background(), h, runtime.Request{Agent: runtime.Builder}, config.Config{}); err != nil {
+	if _, err := e.runStep(context.Background(), h, runtime.Request{Agent: runtime.Manager}, config.Config{}); err != nil {
 		t.Fatalf("runStep: %v", err)
 	}
 	if e.Stepping(j.ID) {
@@ -66,8 +66,8 @@ func TestStepEventsReachTheBus(t *testing.T) {
 	for i, want := range events {
 		select {
 		case se := <-got:
-			if se.Job != j.ID || se.Agent != runtime.Builder || se.Event != want {
-				t.Errorf("event %d = %+v, want job %d agent %s event %+v", i, se, j.ID, runtime.Builder, want)
+			if se.Job != j.ID || se.Agent != runtime.Manager || se.Event != want {
+				t.Errorf("event %d = %+v, want job %d agent %s event %+v", i, se, j.ID, runtime.Manager, want)
 			}
 		default:
 			t.Fatalf("event %d did not reach the bus", i)
@@ -75,7 +75,7 @@ func TestStepEventsReachTheBus(t *testing.T) {
 	}
 }
 
-// TestReviewerStepsGetTheBus pins the other wiring: the reviewers of a round
+// TestReviewerStepsGetTheBus pins the other wiring: the reviewers of a pass
 // run at once through callStep without runStep, and each of their events still
 // reaches the sink under its own agent name.
 func TestReviewerStepsGetTheBus(t *testing.T) {
@@ -90,7 +90,7 @@ func TestReviewerStepsGetTheBus(t *testing.T) {
 		seen[se.Agent]++
 		mu.Unlock()
 	})
-	if err := f.engine.reviewStep(f.t.Context(), h, f.config()); err != nil {
+	if err := f.engine.reviewPhase(f.t.Context(), h, f.config()); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"spec", "concurrency", "security"} {
@@ -108,7 +108,7 @@ func TestBusIsSafeForConcurrentSteps(t *testing.T) {
 	e := &Engine{}
 	var n atomic.Int64
 	e.SetBus(func(se StepEvent) { n.Add(1) })
-	build := e.stepBus(1, runtime.Builder)
+	build := e.stepBus(1, runtime.Worker(1))
 	review := e.stepBus(1, runtime.Reviewer("spec"))
 	var wg sync.WaitGroup
 	for _, bus := range []runtime.Bus{build, review} {

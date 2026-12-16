@@ -111,8 +111,8 @@ func TestCommands(t *testing.T) {
 	})
 	t.Run("rework", func(t *testing.T) {
 		f := newFixture(t)
-		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Building })
-		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Stage(job.PhaseNext) })
+		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Stage(job.PhaseNext) })
 		contains(t, f.want(0, "rework", "1").stdout, "job 1", "`factory run`")
 		f.want(0, "rework", "2", "-use a timer")
 		if j := f.job(1); j.Stage != job.Rework || len(j.Notes) != 0 {
@@ -144,7 +144,7 @@ func TestCommands(t *testing.T) {
 	})
 	t.Run("legacy job file", func(t *testing.T) {
 		f := newFixture(t)
-		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+		f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Next = job.Stage(job.PhaseNext) })
 		// The bob-CLI factory wrote a fractional Bobcoin figure, and its own
 		// BuilderCost and BuilderTask, which this harness does not have.
 		writeFile(t, f.path(1, "job.json"), `{
@@ -386,19 +386,19 @@ func TestStatusTable(t *testing.T) {
 	if err := os.MkdirAll(f.path(6, ""), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	at := func(round int, cost float64) func(*job.Job) {
-		return func(j *job.Job) { j.Round, j.Cost = round, tokens(cost) }
+	at := func(pass int, cost float64) func(*job.Job) {
+		return func(j *job.Job) { j.Pass, j.Cost = pass, tokens(cost) }
 	}
 	f.add("retry attach script download", job.PROpen, at(2, 4.1), func(j *job.Job) { j.PRURL = prURL(7) })
 	f.add("pagination for hosts", job.PlanReady, at(0, 0.3))
-	f.add("cluster name validation", job.Reviewing, at(1, 1.9))
+	f.add("cluster name validation", job.Working, at(1, 1.9), func(j *job.Job) { j.Phase = job.PhaseReview })
 	f.add("parallel VSI delete", job.Stuck, at(2, 6.2))
 	r := f.want(0, "status")
-	const want = `ID  FEATURE                       STAGE       ROUND  COST  NEEDS YOU
-7   retry attach script download  pr-open     2      4100  review PR
-8   pagination for hosts          plan-ready  -      300   approve plan
-9   cluster name validation       reviewing   1      1900
-10  parallel VSI delete           stuck       2      6200  read stuck.md
+	const want = `ID  FEATURE                       STAGE            PASS  COST  NEEDS YOU
+7   retry attach script download  pr-open          2     4100  review PR
+8   pagination for hosts          plan-ready       -     300   approve plan
+9   cluster name validation       working, review  1     1900
+10  parallel VSI delete           stuck            2     6200  read stuck.md
 `
 	if r.stdout != want || r.stderr != "" {
 		t.Errorf("want\n%s\ngot %v", want, r)
@@ -421,7 +421,7 @@ func TestStatusFeatureIsOnePlainLine(t *testing.T) {
 		}
 	}
 	lines := strings.Split(got, "\n")
-	if len(lines) != 4 || lines[1] != "1   [31mred]0;title é end  approved  -      0" {
+	if len(lines) != 4 || lines[1] != "1   [31mred]0;title é end  approved  -     0" {
 		t.Errorf("got\n%s", got)
 	}
 	if strings.Index(lines[2], "approved") != strings.Index(strings.ReplaceAll(lines[1], "é", "e"), "approved") {
@@ -467,10 +467,10 @@ func TestStatusWhenTheStoreFails(t *testing.T) {
 
 func TestWorksWhileARunIsActive(t *testing.T) {
 	f := newFixture(t)
-	f.add("being built", job.Building)
+	f.add("being built", job.Working)
 	f.add("second", job.PlanReady)
 	f.add("third", job.PlanReady)
-	f.add("fourth", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+	f.add("fourth", job.Stuck, func(j *job.Job) { j.Next = job.Stage(job.PhaseNext) })
 	f.add("fifth", job.PlanReady)
 	release, err := f.store().LockRun()
 	if err != nil {
@@ -498,21 +498,22 @@ func TestWorksWhileARunIsActive(t *testing.T) {
 
 func TestShow(t *testing.T) {
 	f := newFixture(t)
-	f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Round, j.Cost, j.PRURL = 2, tokens(1.5), prURL(1) })
+	f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Pass, j.Cost, j.PRURL = 2, tokens(1.5), prURL(1) })
 	for name, content := range map[string]string{
-		"stuck.md":                          "why it is stuck",
-		"rounds/1/build.md":                 "built the first time",
-		"rounds/1/findings.md":              "findings of round 1",
-		"rounds/2/checks/checks.json":       "[]",
-		"rounds/2/checks/1.log":             "output of check 1",
-		"rounds/2/checks/2.log":             "output of check 2",
-		"rounds/2/checks/10.log":            "output of check 10",
-		"rounds/2/review-spec.md":           "review by spec",
-		"rounds/10/findings.md":             "findings of round 10",
-		"rounds/2/build.jsonl":              "the log of Bob",
-		"task/rounds/1/findings.md":         "from the task repository",
-		"verify/spec.md":                    "from the checkout",
-		"rounds/2/checks/planted/secret.md": "planted",
+		"stuck.md":                         "why it is stuck",
+		"passes/1/worker-1.md":             "worked the first time",
+		"passes/1/worker-2.md":             "worked beside it",
+		"passes/1/findings.md":             "findings of pass 1",
+		"passes/2/gates/checks.json":       "[]",
+		"passes/2/gates/1.log":             "output of check 1",
+		"passes/2/gates/2.log":             "output of check 2",
+		"passes/2/gates/10.log":            "output of check 10",
+		"passes/2/review-spec.md":          "review by spec",
+		"passes/10/findings.md":            "findings of pass 10",
+		"passes/2/worker-1.jsonl":          "the log of Bob",
+		"task/passes/1/findings.md":        "from the task repository",
+		"verify/spec.md":                   "from the checkout",
+		"passes/2/gates/planted/secret.md": "planted",
 	} {
 		writeFile(t, f.path(1, name), content)
 	}
@@ -520,11 +521,12 @@ func TestShow(t *testing.T) {
 	at := 0
 	for _, want := range []string{
 		f.path(1, "plan.md"), "# retry downloads", f.path(1, "stuck.md"), "why it is stuck",
-		f.path(1, "rounds/1/build.md"), "built the first time", f.path(1, "rounds/1/findings.md"), "findings of round 1",
-		f.path(1, "rounds/2/checks/checks.json"), f.path(1, "rounds/2/checks/1.log"), "output of check 1", "output of check 2", "output of check 10",
-		f.path(1, "rounds/2/review-spec.md"), "review by spec",
-		f.path(1, "rounds/10/findings.md"), "findings of round 10",
-		"stuck", "round 2", "cost 1500 tokens", prURL(1), f.path(1, ""),
+		f.path(1, "passes/1/worker-1.md"), "worked the first time", f.path(1, "passes/1/worker-2.md"), "worked beside it",
+		f.path(1, "passes/1/findings.md"), "findings of pass 1",
+		f.path(1, "passes/2/gates/checks.json"), f.path(1, "passes/2/gates/1.log"), "output of check 1", "output of check 2", "output of check 10",
+		f.path(1, "passes/2/review-spec.md"), "review by spec",
+		f.path(1, "passes/10/findings.md"), "findings of pass 10",
+		"stuck", "pass 2", "cost 1500 tokens", prURL(1), f.path(1, ""),
 	} {
 		i := strings.Index(got[at:], want)
 		if i < 0 {
@@ -546,11 +548,11 @@ func TestShowPrintsTheGates(t *testing.T) {
 	const base = "0123456789abcdef0123456789abcdef01234567"
 	gates := "## Gates\n- `true`: green at base, must pass\n- `false`: red at base, not this task: it fails on main\n"
 	planMD := strings.Replace(planText("retry downloads"), "## Gates\n- `true`: green at base, must pass\n", gates, 1)
-	f.add("retry downloads", job.Building, func(j *job.Job) { j.GatesBase = base })
+	f.add("retry downloads", job.Working, func(j *job.Job) { j.GatesBase = base })
 	writeFile(t, f.path(1, "plan.md"), planMD)
-	writeFile(t, f.path(1, "rounds/1/checks/checks.json"), `[{"command":"true","exitCode":0},{"command":"false","exitCode":1}]`)
-	// The newest round has not run its gates yet.
-	writeFile(t, f.path(1, "rounds/2/build.md"), "built again")
+	writeFile(t, f.path(1, "passes/1/gates/checks.json"), `[{"command":"true","exitCode":0},{"command":"false","exitCode":1}]`)
+	// The newest pass has not run its gates yet.
+	writeFile(t, f.path(1, "passes/2/worker-1.md"), "worked again")
 
 	// The rows of the table, which is between the plan's path and its text.
 	table := func() [][]string {
@@ -584,7 +586,7 @@ func TestShowPrintsTheGates(t *testing.T) {
 	}
 
 	// Before any gate has run, the last run is not known.
-	if err := os.RemoveAll(f.path(1, "rounds")); err != nil {
+	if err := os.RemoveAll(f.path(1, "passes")); err != nil {
 		t.Fatal(err)
 	}
 	want = [][]string{header,
@@ -605,7 +607,7 @@ func TestShowSaysTheChoicesAreProposed(t *testing.T) {
 	for _, c := range []struct {
 		stage job.Stage
 		want  bool
-	}{{job.PlanReady, true}, {job.Building, false}} {
+	}{{job.PlanReady, true}, {job.Working, false}} {
 		f := newFixture(t)
 		f.add("retry downloads", c.stage)
 		writeFile(t, f.path(1, "plan.md"), planMD)
@@ -647,7 +649,7 @@ func TestShowOfALargeFile(t *testing.T) {
 	for n := range 200_000 {
 		fmt.Fprintf(&b, "line %d é\n", n)
 	}
-	path := f.path(1, "rounds/1/checks/1.log")
+	path := f.path(1, "passes/1/gates/1.log")
 	writeFile(t, path, b.String())
 	got := f.want(0, "show", "1").stdout
 	if len(got) > 2*maxShown || strings.Contains(got, "line 1 ") || !strings.Contains(got, "line 199999 é\n") {
@@ -675,7 +677,7 @@ func TestShowSkipsWhatIsNoFile(t *testing.T) {
 	f := newFixture(t)
 	f.add("x", job.PlanReady)
 	mkfifo(t, f.path(1, "stuck.md"))
-	if err := os.MkdirAll(f.path(1, "rounds/1/findings.md"), 0o700); err != nil {
+	if err := os.MkdirAll(f.path(1, "passes/1/findings.md"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan result, 1)
@@ -694,7 +696,7 @@ func TestShowSkipsWhatIsNoFile(t *testing.T) {
 func TestWhatTheEngineSaysIsCleaned(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("BOB_API_KEY", testKey)
-	f.bobs(answer{Final: "STUCK: no \x1b[31mway\x07"})
+	f.team([]answer{{Final: `{"failures": {}, "stuck": "no \u001b[31mway\u0007"}`}})
 	f.want(0, "add", "re\x1b[31mtry")
 	f.want(0, "plan")
 	f.want(0, "approve", "1")
@@ -749,7 +751,7 @@ func TestMissingKey(t *testing.T) {
 			f.want(0, "approve", "4")
 			f.add("to reject", job.PlanReady)
 			f.want(0, "reject", "5", "why")
-			f.add("to rework", job.Stuck, func(j *job.Job) { j.Next = job.Building })
+			f.add("to rework", job.Stuck, func(j *job.Job) { j.Next = job.Stage(job.PhaseNext) })
 			f.want(0, "rework", "6")
 		})
 	}
@@ -762,7 +764,7 @@ func TestRunHaltExit(t *testing.T) {
 	f.want(0, "add", "retry downloads")
 	f.want(0, "plan")
 	f.want(0, "approve", "1")
-	f.bobs(answer{Stderr: "first line\nError: Bob API key is required.\nlast line\n", Exit: 1, NoResult: true})
+	f.team([]answer{{Stderr: "first line\nError: Bob API key is required.\nlast line\n", Exit: 1, NoResult: true}})
 	r := f.want(3, "run")
 	oneLineWith(t, r.stderr, "halted", "BOB_API_KEY", "`factory run`")
 	if j := f.job(1); j.Stage != job.Approved {

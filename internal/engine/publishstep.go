@@ -71,7 +71,7 @@ func (e *Engine) publishStep(ctx context.Context, h *job.Handle, cfg config.Conf
 	if err != nil {
 		return halt(ctx, h, err)
 	}
-	e.say("job %d: publishing, round %d", j.ID, j.Round)
+	e.say("job %d: publishing, pass %d", j.ID, j.Pass)
 	moved, err := e.baseMoved(ctx, p, cfg.Base)
 	if err != nil {
 		return halt(ctx, h, err)

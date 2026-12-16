@@ -18,8 +18,6 @@ type Agent string
 
 const (
 	Planner Agent = "planner"
-	Builder Agent = "builder"
-	Tester  Agent = "tester"
 	// Manager makes the decisions of a managed job.
 	Manager Agent = "manager"
 	// GateFinder reads a repo for `factory init` and proposes its gates.

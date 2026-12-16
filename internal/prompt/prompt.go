@@ -72,26 +72,6 @@ func Plan(feature, tmpl, gates, redReport, rejectReason, parseError string, prot
 	})
 }
 
-// Build asks Bob to implement planMD on the branch that is checked out.
-// protected is the config's own list, as for Plan.
-func Build(planMD string, protected []string) string {
-	return render("build.tmpl", struct{ Plan, Protected string }{planMD, protectedLines(protected)})
-}
-
-// Rebuild asks the builder for another pass. findings holds why the last
-// round failed, such as a merge conflict, failed gates or the reviewers'
-// messages, and notes anything else to fix. resumed says whether Bob continues the task that
-// made the earlier work. If not, the prompt tells it to read that work first.
-// protected is the config's own list, as for Plan.
-func Rebuild(planMD, findings string, notes []string, resumed bool, protected []string) string {
-	return render("rebuild.tmpl", struct {
-		Plan, Findings string
-		Notes          []string
-		Resumed        bool
-		Protected      string
-	}{planMD, findings, notes, resumed, protectedLines(protected)})
-}
-
 // Worker asks Bob to do one piece of planMD in its own clone. notes are
 // anything else the worker is told. protected is the config's own list, as
 // for Plan.
@@ -128,12 +108,6 @@ func Review(r review.Reviewer, planMD, diff, gateReport, notThisTask, problem st
 		Name, Instructions, Plan, Report, NotThisTask, Diff, Problem string
 		Omitted                                                      int
 	}{r.Name, r.Instructions, planMD, gateReport, notThisTask, kept, problem, len(diff) - len(kept)})
-}
-
-// Tester asks the tester to explain the output of failed gates to the
-// builder, in plain language.
-func Tester(report string) string {
-	return render("tester.tmpl", struct{ Report string }{report})
 }
 
 // Gates asks Bob to read the repository and propose its gates, for

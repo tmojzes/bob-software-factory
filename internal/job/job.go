@@ -19,9 +19,6 @@ const (
 	Approved   Stage = "approved"
 	Rework     Stage = "rework"
 	Working    Stage = "working"
-	Building   Stage = "building"
-	Checking   Stage = "checking"
-	Reviewing  Stage = "reviewing"
 	Publishing Stage = "publishing"
 	Ready      Stage = "ready"
 	PROpen     Stage = "pr-open"
@@ -77,10 +74,9 @@ type Job struct {
 	Slug    string
 	Feature string
 	Stage   Stage
-	// Next is the stage a stuck or rework job re-enters.
-	Next       Stage
-	Round      int
-	RoundsLeft int
+	// Next is where a stuck or rework job re-enters: a stage, or the name of
+	// a phase of the working stage.
+	Next Stage
 	// Cost is the tokens the job has used.
 	Cost     int64
 	PlanHash string
@@ -95,14 +91,10 @@ type Job struct {
 	// GatesBase is the commit of the base branch that the plan's gate states
 	// are from.
 	GatesBase string
-	// BuilderBegun means the builder has been started before, so there may be
-	// work of the job already.
-	BuilderBegun bool
-	Branch       string
-	// BuiltHead is the builder's commit that was last taken from the clone, and
-	// Head what it became in the gates.
-	BuiltHead string
-	Head      string
+	Branch    string
+	// Head is what the task head became in the last verify, with the base
+	// and what others pushed merged in.
+	Head string
 	// CheckedHead is the commit that passed the gates, and CheckedBase the
 	// commit of the base branch that is merged into it.
 	CheckedHead string

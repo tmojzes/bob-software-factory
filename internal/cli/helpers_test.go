@@ -37,9 +37,9 @@ limits: { step-timeout: 60s }
 	testKey = "test-key-0123456789"
 	// originURL is what the owner's checkout calls the origin.
 	originURL = "https://git.example.com/team/repo.git"
-	// work is what a builder does in its clone.
+	// work is what a worker does in its clone.
 	// The branch in the body keeps two jobs' commits apart when they are made
-	// in the same second, which an in-process builder can do; the subject
+	// in the same second, which an in-process worker can do; the subject
 	// stays "work".
 	work = "echo work >> work.txt && git add work.txt && git commit --quiet -m work -m \"$(git rev-parse --abbrev-ref HEAD)\""
 	pass = "VERDICT: PASS\n\nNothing to change.\n"
@@ -369,14 +369,24 @@ func failureResponse(stderr string) fakegw.Response {
 }
 
 // bobs makes the fake gateway write plans, build and pass every review.
-func (f *fixture) bobs(builder ...answer) {
+func (f *fixture) bobs(workers ...answer) {
 	f.t.Helper()
-	if builder == nil {
-		builder = []answer{{Sh: work, Cost: 0.5}}
+	f.team([]answer{onePiece}, workers...)
+}
+
+// onePiece is the manager's decision of a pass with one piece.
+var onePiece = answer{Final: `{"failures": {}, "pieces": [{"instruction": "Do the work.", "area": "."}]}`}
+
+// team is bobs with the manager's decisions too.
+func (f *fixture) team(decisions []answer, workers ...answer) {
+	f.t.Helper()
+	if workers == nil {
+		workers = []answer{{Sh: work, Cost: 0.5}}
 	}
 	f.rules(
 		rule{Match: "ROLE: planner", Responses: []answer{{Final: f.plan("retry downloads"), Cost: 0.25}}},
-		rule{Match: "ROLE: builder", Responses: builder},
+		rule{Match: "What you decide: the work of this pass", Responses: decisions},
+		rule{Match: "ROLE: worker", Responses: workers},
 		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
 	)
 }
