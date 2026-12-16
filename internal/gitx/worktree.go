@@ -79,10 +79,16 @@ func (o Owner) IsRemoteBranch(ctx context.Context, name string) (bool, error) {
 // headRef is where Snapshot keeps the commit it writes out.
 const headRef = "refs/factory/head"
 
+// ownSettings keeps the user's and the system's git settings out of a command
+// of the snapshot. It needs none, and one of them, such as a required filter
+// of git-lfs, can fail a checkout. The owner's repo, which it fetches from,
+// keeps its own.
+var ownSettings = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+
 // Snapshot writes the files of the commit at HEAD to dst/files, and returns
 // that directory. Their repository is dst/git, so there is no .git among
 // them. dst must not exist. Nothing is written to the owner's repository, and
-// neither the owner's template nor its hooks are used.
+// neither the owner's template, its hooks nor the user's git settings are used.
 func (o Owner) Snapshot(ctx context.Context, dst string) (string, error) {
 	dst, err := filepath.Abs(dst)
 	if err != nil {
@@ -106,10 +112,10 @@ func (o Owner) Snapshot(ctx context.Context, dst string) (string, error) {
 			return "", err
 		}
 	}
-	if _, err := (repo{dir: dst, isRoot: true}).output(ctx, "init", "--quiet", "--bare", "--template=", gitDir); err != nil {
+	if _, err := (repo{dir: dst, isRoot: true, env: ownSettings}).output(ctx, "init", "--quiet", "--bare", "--template=", gitDir); err != nil {
 		return "", err
 	}
-	r := repo{dir: files, gitDir: gitDir,
+	r := repo{dir: files, gitDir: gitDir, env: ownSettings,
 		// No hooks: the repository has none, and the owner's are not looked for.
 		hooks: filepath.Join(gitDir, "hooks"),
 		settings: slices.Concat(trusted, anyCommit,

@@ -153,6 +153,24 @@ func TestSnapshot(t *testing.T) {
 	}
 }
 
+// The snapshot needs nothing from the user's git settings, so one that fails
+// for any repo, such as a filter that is required and cannot run, does not
+// fail it.
+func TestSnapshotIgnoresGlobalGitSettings(t *testing.T) {
+	f := newFixture(t)
+	commit(t, f.owner.Dir, ".gitattributes", "* filter=x\n")
+	commit(t, f.owner.Dir, "data.txt", "committed\n")
+	global := os.Getenv("GIT_CONFIG_GLOBAL")
+	writeFile(t, global, readFile(t, global)+"[filter \"x\"]\n\tsmudge = false\n\trequired = true\n")
+	files, err := f.owner.Snapshot(t.Context(), filepath.Join(f.root, "snap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(files, "data.txt")); got != "committed\n" {
+		t.Errorf("data.txt = %q", got)
+	}
+}
+
 func TestIsRemoteBranch(t *testing.T) {
 	f := newFixture(t)
 	git(t, f.owner.Dir, "update-ref", "refs/remotes/origin/team/next", "HEAD")
