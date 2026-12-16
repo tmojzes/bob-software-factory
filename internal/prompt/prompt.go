@@ -5,10 +5,12 @@ package prompt
 
 import (
 	"embed"
+	"slices"
 	"strings"
 	"text/template"
 	"unicode/utf8"
 
+	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 )
 
@@ -58,37 +60,47 @@ func render(name string, data any) string {
 
 // Spec asks Bob to fill in tmpl for feature. rejectReason and parseError
 // are empty on a first attempt; they carry the owner's reason for rejecting
-// the last spec, or why the last reply did not parse. protected is every path
-// the repository protects, those that are always protected too
-// (config.WithAlwaysProtected), so that Bob can name the paths a job must
-// change.
+// the last spec, or why the last reply did not parse. protected is the
+// config's own list. The prompt adds the paths that are always protected, and
+// names no path twice, so that Bob can name the paths a job must change.
 func Spec(feature, tmpl, rejectReason, parseError string, protected []string) string {
 	return render("spec.tmpl", struct{ Feature, Template, Reject, ParseError, Protected string }{
-		feature, tmpl, rejectReason, parseError, lines(protected),
+		feature, tmpl, rejectReason, parseError, protectedLines(protected),
 	})
 }
 
 // Build asks Bob to implement specMD on the branch that is checked out.
-// protected is every path the repository protects, as for Spec.
+// protected is the config's own list, as for Spec.
 func Build(specMD string, protected []string) string {
-	return render("build.tmpl", struct{ Spec, Protected string }{specMD, lines(protected)})
+	return render("build.tmpl", struct{ Spec, Protected string }{specMD, protectedLines(protected)})
 }
 
 // Rebuild asks the builder for another pass. findings holds why the last
 // round failed, such as a merge conflict, failed checks or the reviewers'
 // messages, and notes anything else to fix. resumed says whether Bob continues the task that
 // made the earlier work. If not, the prompt tells it to read that work first.
-// protected is every path the repository protects, as for Spec.
+// protected is the config's own list, as for Spec.
 func Rebuild(specMD, findings string, notes []string, resumed bool, protected []string) string {
 	return render("rebuild.tmpl", struct {
 		Spec, Findings string
 		Notes          []string
 		Resumed        bool
 		Protected      string
-	}{specMD, findings, notes, resumed, lines(protected)})
+	}{specMD, findings, notes, resumed, protectedLines(protected)})
 }
 
-func lines(list []string) string { return strings.Join(list, "\n") }
+// protectedLines lists the paths that are always protected, then the others,
+// each once.
+func protectedLines(protected []string) string {
+	all := config.WithAlwaysProtected(protected)
+	seen := make(map[string]bool, len(all))
+	all = slices.DeleteFunc(all, func(p string) bool {
+		dup := seen[p]
+		seen[p] = true
+		return dup
+	})
+	return strings.Join(all, "\n")
+}
 
 // Review asks reviewer r to judge a change. A diff beyond maxDiff bytes is cut
 // at a line, and the prompt says so. problem is empty on a first attempt; it

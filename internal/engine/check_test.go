@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
-	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/spec"
@@ -231,7 +230,7 @@ func TestRoundsExhausted(t *testing.T) {
 	j = f.steps(h, job.Checking)
 	findings := readFile(t, f.path(1, "rounds/3/findings.md"))
 	builders := callsTo(t, "builder")
-	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, false, config.WithAlwaysProtected([]string{"Taskfile.yml"})); builders[3].Prompt != want {
+	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); builders[3].Prompt != want {
 		t.Errorf("prompt = %q", builders[3].Prompt)
 	}
 	if j.Round != 4 || j.RoundsLeft != 2 || len(j.Notes) != 0 {
@@ -291,9 +290,13 @@ func TestProtectedPath(t *testing.T) {
 	}
 }
 
+// The tool configs that a repo may list as protected, as
+// patterns, directories or names.
+const toolConfigs = "protected: ['.yarnrc', '.yarn/releases/', '.yarn/plugins/', '.pnpmfile.*', pnpm-workspace.yaml, '**/eslint.config.*', '**/.eslintrc*', '**/.eslintignore', '**/vitest.config.*', '**/vite.config.*', '**/.mocharc*']\n"
+
 // A tool may prefer a config with another extension, or one in a
-// subdirectory, to the one that the repo has: JavaScript protects them all.
-func TestJavaScriptToolConfigsProtected(t *testing.T) {
+// subdirectory, to the one that the repo has: the repo lists them as protected.
+func TestListedToolConfigsProtected(t *testing.T) {
 	for name, path := range map[string]string{
 		"vitest prefers .ts":    "vitest.config.ts",
 		"nested eslintrc":       "src/.eslintrc.json",
@@ -312,7 +315,7 @@ func TestJavaScriptToolConfigsProtected(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.upstream("vitest.config.js", "export default {}\n")
-			f.checks(`"touch ../checks-ran"`, "protected: [Taskfile.yml]\n", "protected: ['.yarnrc', '.yarn/releases/', '.yarn/plugins/', '.pnpmfile.*', pnpm-workspace.yaml, '**/eslint.config.*', '**/.eslintrc*', '**/.eslintignore', '**/vitest.config.*', '**/vite.config.*', '**/.mocharc*']\n")
+			f.checks(`"touch ../checks-ran"`, "protected: [Taskfile.yml]\n", toolConfigs)
 			f.builder(answer{Sh: "mkdir -p \"$(dirname " + path + ")\" && echo weak > " + path + " && git add . && git commit --quiet -m weak"})
 			j := f.steps(f.building(specText("T")), job.Checking, job.Stuck)
 			if !strings.HasSuffix(j.StuckReason, ": "+path) || !strings.Contains(j.StuckReason, "protected") {

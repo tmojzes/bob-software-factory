@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
@@ -76,7 +75,7 @@ func TestWriteSpecs(t *testing.T) {
 			t.Errorf("call %d ran in %s, want %s", i, got, want)
 		}
 	}
-	if want := prompt.Spec("first feature", spec.Template(), "", "", config.WithAlwaysProtected([]string{"Taskfile.yml"})); calls[0].Prompt != want {
+	if want := prompt.Spec("first feature", spec.Template(), "", "", []string{"Taskfile.yml"}); calls[0].Prompt != want {
 		t.Errorf("prompt = %q", calls[0].Prompt)
 	}
 	if !strings.Contains(readFile(t, f.path(1, "spec-events.jsonl")), `"kind":"final"`) {

@@ -269,7 +269,7 @@ func TestRebuildOmitsEmptySections(t *testing.T) {
 }
 
 func TestPromptsNameTheProtectedPaths(t *testing.T) {
-	list := strings.Join(protected, "\n")
+	list := strings.Join(config.WithAlwaysProtected(protected), "\n")
 	for name, p := range map[string]string{
 		"spec":          Spec("feature", "template", "", "", protected),
 		"build":         Build("spec", protected),
@@ -282,25 +282,30 @@ func TestPromptsNameTheProtectedPaths(t *testing.T) {
 	}
 }
 
-// A config with no protected list still protects what is always protected,
-// and the prompts name every one of those, from the list of the config.
+// The prompts add what is always protected to the list they are given, and a
+// path that the list has already is not named twice.
 func TestPromptsNameWhatIsAlwaysProtected(t *testing.T) {
 	always := config.WithAlwaysProtected(nil)
 	if !slices.Contains(always, ".github/workflows/") {
 		t.Fatalf("always protected = %q, want .github/workflows/ among them", always)
 	}
-	for name, p := range map[string]string{
-		"spec":          Spec("feature", "template", "", "", always),
-		"build":         Build("spec", always),
-		"rebuild":       Rebuild("spec", "findings", nil, true, always),
-		"rebuild-fresh": Rebuild("spec", "findings", nil, false, always),
+	for what, c := range map[string]struct{ given, want []string }{
+		"an empty list":         {nil, always},
+		"a list without them":   {[]string{"Taskfile.yml"}, append(slices.Clone(always), "Taskfile.yml")},
+		"a list that has them":  {append(slices.Clone(always), "Taskfile.yml"), append(slices.Clone(always), "Taskfile.yml")},
+		"a list with one twice": {[]string{"Taskfile.yml", ".factory.yml", "Taskfile.yml"}, append(slices.Clone(always), "Taskfile.yml")},
 	} {
-		t.Run(name, func(t *testing.T) {
-			fenced(t, p, strings.Join(always, "\n"))
-			if !strings.Contains(p, ".github/workflows/") {
-				t.Errorf("prompt does not name .github/workflows/:\n%s", p)
-			}
-		})
+		given := c.given
+		for name, p := range map[string]string{
+			"spec":          Spec("feature", "template", "", "", given),
+			"build":         Build("spec", given),
+			"rebuild":       Rebuild("spec", "findings", nil, true, given),
+			"rebuild-fresh": Rebuild("spec", "findings", nil, false, given),
+		} {
+			t.Run(what+", "+name, func(t *testing.T) {
+				fenced(t, p, strings.Join(c.want, "\n"))
+			})
+		}
 	}
 }
 
