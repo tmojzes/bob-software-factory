@@ -34,6 +34,8 @@ func TestParseProposal(t *testing.T) {
 		`{"gates":"task lint"}`:                                     "gates",
 		`{"gates":[{"command":"x"}],"protected":[{"path":""}]}`:     "protected[0]: path is empty",
 		`{"gates":[{"command":"x"}],"protected":[{"path":"a/**"}]}`: "a/**",
+		// A plan's Gates section holds a gate on one line, so the reply is asked for again.
+		`{"gates":[{"command":"x"},{"command":"go vet ./...\ngo test ./..."}]}`: "gates: 2 has a line break; put a multi-line command in a script",
 	} {
 		if _, err := parseProposal(final); err == nil || !strings.Contains(err.Error(), wantErr) {
 			t.Errorf("%q: err = %v, want one with %q", final, err, wantErr)
@@ -43,7 +45,7 @@ func TestParseProposal(t *testing.T) {
 
 func TestInitGateRoundTrips(t *testing.T) {
 	long := "dir with spaces: and # marks/" + strings.Repeat("long-name-", 12) + ".yml"
-	for _, cmd := range []string{`echo "a: b" # x`, `-n`, `it's`, "task lint", "a\nb", " lead", "[x]", "{y}", "*", "&z", "!t", "yes", "null", "1", strings.Repeat("go test ./... ", 20)} {
+	for _, cmd := range []string{`echo "a: b" # x`, `-n`, `it's`, "task lint", " lead", "[x]", "{y}", "*", "&z", "!t", "yes", "null", "1", strings.Repeat("go test ./... ", 20)} {
 		text, err := starter(proposal{Gates: []proposed{{Command: cmd, Source: "README.md"}}, Protected: []proposed{{Path: long}}}, "main", "m", "bob", "")
 		if err != nil {
 			t.Fatalf("%q: %v", cmd, err)

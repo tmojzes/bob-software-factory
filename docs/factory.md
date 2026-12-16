@@ -249,7 +249,7 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | Key | Default | Meaning |
 |---|---|---|
 | `base` | `main` | the branch that jobs start from and PRs go to |
-| `gates` | none, at least one is required | shell commands that must pass, run in this order; all run, even if one fails |
+| `gates` | none, at least one is required | shell commands that must pass, run in this order; all run, even if one fails. Each is one line and not empty: put a multi-line command in a script |
 | `reviewers` | `[spec, concurrency, security]` | who reviews; at least one |
 | `protected` | none | paths a job may not change unless its approved plan names them; this adds to `.factory.yml`, `.factory/` and `.github/workflows/`, which are always protected |
 | `gateway.profile` | `bob` | `bob` or `litellm`: which gateway, and with it the auth prefix, the path prefix and the fields the gateway rejects |

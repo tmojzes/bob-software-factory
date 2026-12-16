@@ -144,7 +144,7 @@ func TestCheckGates(t *testing.T) {
 		"green written as red":       {"- `task test`: red at base, must pass\n- `task lint`: red at base, must pass", "task test"},
 		"a gate missing":             {test, "task lint"},
 		"a gate not in states":       {test + "\n- `task lint`: red at base, must pass\n- `task vet`: green at base, must pass", "task vet"},
-		"another order":              {"- `task lint`: red at base, must pass\n" + test, "task"},
+		"another order":              {"- `task lint`: red at base, must pass\n" + test, "out of order"},
 		"no choice yet":              {test + "\n- `task lint`: red at base, <must pass | not this task: reason>", "task lint"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -288,6 +288,10 @@ func TestParseGateFilesAndSteps(t *testing.T) {
 		_, err := Parse(setSection(fullPlan, "Gate files", "- "+entry+"\n"))
 		if err == nil || !strings.Contains(err.Error(), entry) || !strings.Contains(err.Error(), "## Gate files") {
 			t.Errorf("Parse with gate file %q: err = %v, want one naming ## Gate files and the entry", entry, err)
+		}
+		// The config's key is not what the owner reads under this heading.
+		if err != nil && strings.Contains(err.Error(), "protected:") {
+			t.Errorf("Parse with gate file %q: err = %v, which names the config's protected key", entry, err)
 		}
 	}
 	if _, err := Parse(setSection(fullPlan, "Gate files", "text, not a list\n")); err == nil {

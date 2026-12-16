@@ -523,7 +523,7 @@ func TestAlwaysProtectedIsAddedTo(t *testing.T) {
 }
 
 // CheckProtectedEntry gives the verdicts and messages that Parse gives for
-// each entry of protected.
+// each entry of protected, without the key that Parse puts in front.
 func TestCheckProtectedEntry(t *testing.T) {
 	for _, entry := range []string{"Taskfile.yml", ".factory/", "docs/*.md", "**/eslint.config.*", "./**/eslint.config.*", "**/Makefile"} {
 		if err := CheckProtectedEntry(entry); err != nil {
@@ -545,10 +545,37 @@ func TestCheckProtectedEntry(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.entry) {
 			t.Errorf("CheckProtectedEntry(%q) = %v, want an error naming the entry and %q", tc.entry, err, tc.want)
 		}
-		if _, perr := Parse([]byte("gates: [x]\n" + modelsBlock + "protected: [" + yamlQuote(tc.entry) + "]\n")); perr == nil || perr.Error() != err.Error() {
-			t.Errorf("Parse(%q) = %v, want the message %v", tc.entry, perr, err)
+		if strings.HasPrefix(err.Error(), "protected:") {
+			t.Errorf("CheckProtectedEntry(%q) = %v, which names the config's key: a plan's Gate files use it too", tc.entry, err)
+		}
+		if _, perr := Parse([]byte("gates: [x]\n" + modelsBlock + "protected: [" + yamlQuote(tc.entry) + "]\n")); perr == nil || perr.Error() != "protected: "+err.Error() {
+			t.Errorf("Parse(%q) = %v, want the message protected: %v", tc.entry, perr, err)
 		}
 	}
 }
 
 func yamlQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// A gate that the Gates section of a plan could not hold on one line, or one
+// that checks nothing, is refused, with the gate's number.
+func TestGatesMustBeOneLineAndNotEmpty(t *testing.T) {
+	for name, tc := range map[string]struct{ gates, want string }{
+		"line break":       {`[x, "a\nb"]`, "gates: 2 has a line break; put a multi-line command in a script"},
+		"carriage return":  {`["a\rb"]`, "gates: 1 has a line break; put a multi-line command in a script"},
+		"block scalar":     {"\n  - x\n  - |\n    go vet ./...\n    go test ./...\n", "gates: 2 has a line break; put a multi-line command in a script"},
+		"empty":            {`[x, ""]`, "gates: 2 is empty"},
+		"only whitespace":  {`["  \t", x]`, "gates: 1 is empty"},
+		"empty after good": {`[x, y, " "]`, "gates: 3 is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte("gates: " + tc.gates + "\n" + modelsBlock))
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("Parse = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	cfg := mustParse(t, "gates: [\" lead\", \"echo `date`: a, b\"]\n"+modelsBlock)
+	if want := []string{" lead", "echo `date`: a, b"}; !reflect.DeepEqual(cfg.Gates, want) {
+		t.Errorf("Gates = %q, want %q", cfg.Gates, want)
+	}
+}
