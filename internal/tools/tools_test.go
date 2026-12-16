@@ -167,7 +167,7 @@ func TestProtectedPaths(t *testing.T) {
 		t.Errorf(".factory.yml = %q, %v; want it unchanged", got, err)
 	}
 
-	// A spec that names the path makes it writable.
+	// A plan that names the path makes it writable.
 	allowed := NewSet(dir, false, protected, []string{"Taskfile.yml"}, nil)
 	if got, err := allowed.Execute(context.Background(), "write_file", `{"path":"Taskfile.yml","content":"version: 3\n"}`); err != nil || strings.HasPrefix(got, "ERROR:") {
 		t.Errorf("allowed write_file(Taskfile.yml) = %q, %v", got, err)

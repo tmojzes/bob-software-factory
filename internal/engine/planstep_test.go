@@ -11,42 +11,42 @@ import (
 	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
-// badSpec is a spec that spec.Parse refuses.
-func badSpec() string {
-	return strings.Replace(specText("T"), "1. go test ./... -run TestRetry", "- none", 1)
+// badPlan is a plan that plan.Parse refuses.
+func badPlan() string {
+	return strings.Replace(planText("T"), "1. go test ./... -run TestRetry", "- none", 1)
 }
 
-func TestWriteSpecs(t *testing.T) {
+func TestWritePlans(t *testing.T) {
 	f := newFixture(t)
 	f.script(
-		answer{Final: "Here is the spec:\n\n" + specText("First"), Cost: 0.25},
+		answer{Final: "Here is the plan:\n\n" + planText("First"), Cost: 0.25},
 		answer{Final: withQuestion("Second"), Cost: 0.5},
 	)
 	f.add("first feature")
 	f.add("second feature")
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
 	for id, want := range map[int]struct {
-		spec string
+		plan string
 		cost float64
-	}{1: {specText("First"), 0.25}, 2: {withQuestion("Second"), 0.5}} {
+	}{1: {planText("First"), 0.25}, 2: {withQuestion("Second"), 0.5}} {
 		j := f.job(id)
-		if j.Stage != job.SpecReady || j.Cost != tokens(want.cost) || j.SpecHash != "" {
+		if j.Stage != job.PlanReady || j.Cost != tokens(want.cost) || j.PlanHash != "" {
 			t.Errorf("job %d = %+v", id, j)
 		}
-		path := f.path(id, "spec.md")
-		if got := readFile(t, path); got != want.spec {
-			t.Errorf("job %d spec.md = %q", id, got)
+		path := f.path(id, "plan.md")
+		if got := readFile(t, path); got != want.plan {
+			t.Errorf("job %d plan.md = %q", id, got)
 		}
 		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("job %d spec.md: %v, %v", id, fi.Mode(), err)
+			t.Errorf("job %d plan.md: %v, %v", id, fi.Mode(), err)
 		}
 		if got := git(t, f.path(id, "clone"), "rev-parse", "--abbrev-ref", "HEAD"); got != j.Branch {
 			t.Errorf("clone of job %d is on %s, want %s", id, got, j.Branch)
@@ -58,7 +58,7 @@ func TestWriteSpecs(t *testing.T) {
 		t.Fatalf("%d calls", len(calls))
 	}
 	for i, c := range calls {
-		if c.Agent != runtime.SpecWriter || c.Model != "reviewer-model" {
+		if c.Agent != runtime.Planner || c.Model != "reviewer-model" {
 			t.Errorf("call %d runs %s as %s", i, c.Agent, c.Model)
 		}
 		if arg(c, "--disable-tool-groups") == "" {
@@ -75,21 +75,21 @@ func TestWriteSpecs(t *testing.T) {
 			t.Errorf("call %d ran in %s, want %s", i, got, want)
 		}
 	}
-	if want := prompt.Spec("first feature", spec.Template(), "", "", []string{"Taskfile.yml"}); calls[0].Prompt != want {
+	if want := prompt.Plan("first feature", plan.Template(), "", "", []string{"Taskfile.yml"}); calls[0].Prompt != want {
 		t.Errorf("prompt = %q", calls[0].Prompt)
 	}
-	if !strings.Contains(readFile(t, f.path(1, "spec-events.jsonl")), `"kind":"final"`) {
+	if !strings.Contains(readFile(t, f.path(1, "plan-events.jsonl")), `"kind":"final"`) {
 		t.Error("the job directory has no event log")
 	}
 	contains(t, f.out.String(), "job 1", "job 2", "open questions: 1")
 }
 
-func TestWriteSpecsClonesFreshBase(t *testing.T) {
+func TestWritePlansClonesFreshBase(t *testing.T) {
 	f := newFixture(t)
-	f.script(answer{Final: specText("T")})
+	f.script(answer{Final: planText("T")})
 	f.add("feature")
 	f.upstream("new.txt", "pushed after the owner's last fetch")
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !exists(f.path(1, "clone/new.txt")) {
@@ -97,32 +97,32 @@ func TestWriteSpecsClonesFreshBase(t *testing.T) {
 	}
 }
 
-func TestWriteSpecsSavesStageBeforeTheAgent(t *testing.T) {
+func TestWritePlansSavesStageBeforeTheAgent(t *testing.T) {
 	f := newFixture(t)
-	f.script(answer{Final: specText("T")})
+	f.script(answer{Final: planText("T")})
 	f.add("feature")
-	f.during("spec-writer", func() {
+	f.during("planner", func() {
 		writeFile(t, f.path(1, "seen"), readFile(t, f.path(1, "job.json")))
 	})
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, readFile(t, f.path(1, "seen")), `"Stage": "spec"`)
+	contains(t, readFile(t, f.path(1, "seen")), `"Stage": "planning"`)
 }
 
-func TestWriteSpecsSkipsBusyAndOtherStages(t *testing.T) {
+func TestWritePlansSkipsBusyAndOtherStages(t *testing.T) {
 	f := newFixture(t)
-	f.script(answer{Final: specText("T")})
+	f.script(answer{Final: planText("T")})
 	f.add("busy")
 	f.add("free")
 	f.add("stuck")
 	f.change(3, func(j *job.Job) { j.Stage = job.Stuck })
 	busy := f.acquire(1)
 	defer busy.Release()
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[int]job.Stage{1: job.Queued, 2: job.SpecReady, 3: job.Stuck} {
+	for id, want := range map[int]job.Stage{1: job.Queued, 2: job.PlanReady, 3: job.Stuck} {
 		if got := f.job(id).Stage; got != want {
 			t.Errorf("job %d is %s, want %s", id, got, want)
 		}
@@ -130,29 +130,29 @@ func TestWriteSpecsSkipsBusyAndOtherStages(t *testing.T) {
 	contains(t, f.out.String(), "job 1")
 }
 
-func TestWriteSpecsWithNothingToDo(t *testing.T) {
+func TestWritePlansWithNothingToDo(t *testing.T) {
 	f := newFixture(t)
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestSpecRetriedOnce(t *testing.T) {
-	_, parseErr := spec.Parse(badSpec())
+func TestPlanRetriedOnce(t *testing.T) {
+	_, parseErr := plan.Parse(badPlan())
 	if parseErr == nil {
-		t.Fatal("the bad spec is good")
+		t.Fatal("the bad plan is good")
 	}
 	failure := answer{NoResult: true, Exit: 1}
-	bad := answer{Final: badSpec(), Cost: 0.25}
-	good := answer{Final: specText("T"), Cost: 0.5}
+	bad := answer{Final: badPlan(), Cost: 0.25}
+	good := answer{Final: planText("T"), Cost: 0.5}
 	for _, c := range []struct {
 		name      string
 		responses []answer
 		want      job.Stage
 		cost      float64
 	}{
-		{"invalid then valid", []answer{bad, good}, job.SpecReady, 0.75},
-		{"failed then valid", []answer{failure, good}, job.SpecReady, 0.5},
+		{"invalid then valid", []answer{bad, good}, job.PlanReady, 0.75},
+		{"failed then valid", []answer{failure, good}, job.PlanReady, 0.5},
 		{"two invalid", []answer{bad, bad, good}, job.Stuck, 0.5},
 		{"two failed", []answer{failure, failure, good}, job.Stuck, 0},
 		{"failed then invalid", []answer{failure, bad, good}, job.Stuck, 0.25},
@@ -161,7 +161,7 @@ func TestSpecRetriedOnce(t *testing.T) {
 			f := newFixture(t)
 			f.script(c.responses...)
 			f.add("feature")
-			if err := f.engine.WriteSpecs(t.Context()); err != nil {
+			if err := f.engine.WritePlans(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			j := f.job(1)
@@ -176,21 +176,21 @@ func TestSpecRetriedOnce(t *testing.T) {
 			if told := strings.Contains(calls[1].Prompt, parseErr.Error()); told != (c.responses[0].Final != "") {
 				t.Errorf("second prompt has the parse error: %v", told)
 			}
-			if c.want == job.SpecReady {
+			if c.want == job.PlanReady {
 				return
 			}
 			if j.Next != job.Queued || j.StuckReason == "" {
 				t.Errorf("job = %+v", j)
 			}
-			if exists(f.path(1, "spec.md")) {
-				t.Error("there is a spec.md")
+			if exists(f.path(1, "plan.md")) {
+				t.Error("there is a plan.md")
 			}
-			contains(t, readFile(t, f.path(1, "stuck.md")), "Stage: spec", j.StuckReason, "factory rework 1")
+			contains(t, readFile(t, f.path(1, "stuck.md")), "Stage: planning", j.StuckReason, "factory rework 1")
 		})
 	}
 }
 
-func TestSpecLimitsStickWithoutRetry(t *testing.T) {
+func TestPlanLimitsStickWithoutRetry(t *testing.T) {
 	for name, c := range map[string]struct {
 		response answer
 		timeout  string
@@ -205,7 +205,7 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 			f.script(c.response)
 			f.add("feature")
 			f.add("the next job still gets its turn")
-			if err := f.engine.WriteSpecs(t.Context()); err != nil {
+			if err := f.engine.WritePlans(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			j := f.job(1)
@@ -228,14 +228,14 @@ func TestSpecLimitsStickWithoutRetry(t *testing.T) {
 
 func TestBobUnavailableRestoresStage(t *testing.T) {
 	unavailable := answer{Stderr: noKey, NoResult: true, Exit: 1}
-	for _, before := range []job.Stage{job.Queued, job.Specing} {
+	for _, before := range []job.Stage{job.Queued, job.Planning} {
 		t.Run(string(before), func(t *testing.T) {
 			f := newFixture(t)
 			f.script(unavailable)
 			f.add("first")
 			f.add("second")
 			f.change(1, func(j *job.Job) { j.Stage = before })
-			err := f.engine.WriteSpecs(t.Context())
+			err := f.engine.WritePlans(t.Context())
 			if !errors.Is(err, runtime.ErrUnavailable) {
 				t.Fatalf("err = %v", err)
 			}
@@ -251,7 +251,7 @@ func TestBobUnavailableRestoresStage(t *testing.T) {
 		f := newFixture(t)
 		f.script(answer{Final: "no", Cost: 0.5}, unavailable)
 		f.add("first")
-		if err := f.engine.WriteSpecs(t.Context()); !errors.Is(err, runtime.ErrUnavailable) {
+		if err := f.engine.WritePlans(t.Context()); !errors.Is(err, runtime.ErrUnavailable) {
 			t.Fatalf("err = %v", err)
 		}
 		if j := f.job(1); j.Stage != job.Queued || j.Cost != tokens(0.5) {
@@ -271,28 +271,28 @@ func TestFaultThatIsNotTheJobsHaltsOnRetry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			f.script(first, answer{Final: specText("T")})
+			f.script(first, answer{Final: planText("T")})
 			f.add("first")
 			f.add("second")
 			// The event log cannot be opened for the second call.
 			real, attempts := f.engine.Runner, 0
 			f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 				if attempts++; attempts == 2 {
-					if err := os.Remove(f.path(1, "spec-events.jsonl")); err != nil {
+					if err := os.Remove(f.path(1, "plan-events.jsonl")); err != nil {
 						t.Fatal(err)
 					}
-					if err := os.Mkdir(f.path(1, "spec-events.jsonl"), 0o700); err != nil {
+					if err := os.Mkdir(f.path(1, "plan-events.jsonl"), 0o700); err != nil {
 						t.Fatal(err)
 					}
-					writeFile(t, f.path(1, "spec-events.jsonl/x"), "x")
+					writeFile(t, f.path(1, "plan-events.jsonl/x"), "x")
 				}
 				return real.Run(ctx, r)
 			})
-			err := f.engine.WriteSpecs(t.Context())
+			err := f.engine.WritePlans(t.Context())
 			if err == nil || isOwnFault(err) {
 				t.Fatalf("err = %v", err)
 			}
-			contains(t, err.Error(), "spec-events.jsonl")
+			contains(t, err.Error(), "plan-events.jsonl")
 			if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Queued || f.job(1).Cost != tokens(first.Cost) {
 				t.Errorf("jobs = %+v, %+v", f.job(1), f.job(2))
 			}
@@ -319,10 +319,10 @@ func breakJobSave(f *fixture) {
 
 func TestSaveFailureHaltsBeforeAnotherCall(t *testing.T) {
 	f := newFixture(t)
-	f.script(answer{NoResult: true, Exit: 1}, answer{Final: specText("T")})
+	f.script(answer{NoResult: true, Exit: 1}, answer{Final: planText("T")})
 	f.add("first")
-	f.during("spec-writer", func() { breakJobSave(f) })
-	err := f.engine.WriteSpecs(t.Context())
+	f.during("planner", func() { breakJobSave(f) })
+	err := f.engine.WritePlans(t.Context())
 	if err == nil || isOwnFault(err) {
 		t.Fatalf("err = %v", err)
 	}
@@ -339,36 +339,36 @@ func TestSaveFailureKeepsBobsOutage(t *testing.T) {
 	f := newFixture(t)
 	f.script(answer{Stderr: noKey, NoResult: true, Exit: 1})
 	f.add("first")
-	f.during("spec-writer", func() { breakJobSave(f) })
-	err := f.engine.WriteSpecs(t.Context())
+	f.during("planner", func() { breakJobSave(f) })
+	err := f.engine.WritePlans(t.Context())
 	if !errors.Is(err, runtime.ErrUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
 	contains(t, err.Error(), "job.json")
 }
 
-func TestSpecReadyRemovesStuckFile(t *testing.T) {
+func TestPlanReadyRemovesStuckFile(t *testing.T) {
 	f := newFixture(t)
-	f.script(answer{Final: specText("T")})
+	f.script(answer{Final: planText("T")})
 	f.add("feature")
 	writeFile(t, f.path(1, "stuck.md"), "from before the rework")
 	h := f.acquire(1)
 	h.Release() // so that it cannot be saved
-	if err := f.engine.saveSpec(h, specText("T"), 0); err == nil {
+	if err := f.engine.savePlan(h, planText("T"), 0); err == nil {
 		t.Fatal("no error")
 	}
 	if !exists(f.path(1, "stuck.md")) {
 		t.Error("stuck.md was removed before the stage was saved")
 	}
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if f.job(1).Stage != job.SpecReady || exists(f.path(1, "stuck.md")) {
+	if f.job(1).Stage != job.PlanReady || exists(f.path(1, "stuck.md")) {
 		t.Errorf("job = %+v, stuck.md exists: %v", f.job(1), exists(f.path(1, "stuck.md")))
 	}
 }
 
-func TestSpecCancelled(t *testing.T) {
+func TestPlanCancelled(t *testing.T) {
 	f := newFixture(t)
 	f.add("first")
 	f.add("second")
@@ -385,33 +385,33 @@ func TestSpecCancelled(t *testing.T) {
 		return runtime.Result{}, ctx.Err()
 	})
 	go func() { <-started; cancel() }()
-	if err := f.engine.WriteSpecs(ctx); !errors.Is(err, context.Canceled) {
+	if err := f.engine.WritePlans(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if f.job(1).Stage != job.Specing || f.job(2).Stage != job.Queued {
+	if f.job(1).Stage != job.Planning || f.job(2).Stage != job.Queued {
 		t.Errorf("stages = %s, %s", f.job(1).Stage, f.job(2).Stage)
 	}
 	if exists(f.path(1, "stuck.md")) {
 		t.Error("cancelling made the job stuck")
 	}
-	if err := f.engine.WriteSpecs(ctx); !errors.Is(err, context.Canceled) || f.job(2).Stage != job.Queued {
+	if err := f.engine.WritePlans(ctx); !errors.Is(err, context.Canceled) || f.job(2).Stage != job.Queued {
 		t.Errorf("already cancelled: err = %v", err)
 	}
 }
 
-func TestInterruptedSpecRerun(t *testing.T) {
+func TestInterruptedPlanRerun(t *testing.T) {
 	f := newFixture(t)
-	f.script(answer{Final: specText("T")})
+	f.script(answer{Final: planText("T")})
 	f.add("feature")
-	f.change(1, func(j *job.Job) { j.Stage = job.Specing })
-	// What an attempt that was killed may leave behind. A spec step is
+	f.change(1, func(j *job.Job) { j.Stage = job.Planning })
+	// What an attempt that was killed may leave behind. A plan step is
 	// read-only, so it runs no bash and cannot leave a process of its own.
 	writeFile(t, f.path(1, "clone/half-made.txt"), "x")
 	writeFile(t, f.path(1, "clone.partial/half-made.txt"), "x")
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if j := f.job(1); j.Stage != job.SpecReady {
+	if j := f.job(1); j.Stage != job.PlanReady {
 		t.Errorf("job = %+v", j)
 	}
 	if exists(f.path(1, "clone/half-made.txt")) || !exists(f.path(1, "clone/.factory.yml")) {
@@ -419,7 +419,7 @@ func TestInterruptedSpecRerun(t *testing.T) {
 	}
 }
 
-func TestSpecCloneIsNeverRemovedThroughLink(t *testing.T) {
+func TestPlanCloneIsNeverRemovedThroughLink(t *testing.T) {
 	f := newFixture(t)
 	f.add("feature")
 	outside := t.TempDir()
@@ -427,7 +427,7 @@ func TestSpecCloneIsNeverRemovedThroughLink(t *testing.T) {
 	if err := os.Symlink(outside, f.path(1, "clone")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.engine.WriteSpecs(t.Context()); err == nil {
+	if err := f.engine.WritePlans(t.Context()); err == nil {
 		t.Error("no error")
 	}
 	if !exists(filepath.Join(outside, "precious")) {
@@ -450,7 +450,7 @@ func TestRunStepAppliesStepLimits(t *testing.T) {
 	defer h.Release()
 	before := len(calls(t))
 	_, err = f.engine.runStep(t.Context(), h, runtime.Request{
-		Dir: t.TempDir(), Prompt: "ROLE: spec-writer",
+		Dir: t.TempDir(), Prompt: "ROLE: planner",
 		TranscriptPath: filepath.Join(t.TempDir(), "step.jsonl"),
 	}, cfg)
 	steps := calls(t)[before:]
@@ -471,7 +471,7 @@ func TestRunStepRecordsCostOfFailedStep(t *testing.T) {
 	defer h.Release()
 	h.Job.Cost = tokens(0.25)
 	_, err = f.engine.runStep(t.Context(), h, runtime.Request{
-		Dir: t.TempDir(), Prompt: "ROLE: spec-writer",
+		Dir: t.TempDir(), Prompt: "ROLE: planner",
 		TranscriptPath: filepath.Join(t.TempDir(), "step.jsonl"),
 	}, cfg)
 	if !errors.Is(err, runtime.ErrTurnLimit) {
@@ -552,7 +552,7 @@ func TestConfigMissingOnBase(t *testing.T) {
 	git(t, f.other, "commit", "--quiet", "--allow-empty", "-m", "no config")
 	git(t, f.other, "push", "--quiet", "origin", "HEAD:main")
 	f.add("feature")
-	err := f.engine.WriteSpecs(t.Context())
+	err := f.engine.WritePlans(t.Context())
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -567,19 +567,19 @@ func TestStickWritesWhatTheOwnerCanDo(t *testing.T) {
 		hash      string
 		has, lack []string
 	}{
-		job.Queued: {"", []string{"`factory rework 1`", "`factory spec`", "`factory show 1`", "`factory drop 1`"},
+		job.Queued: {"", []string{"`factory rework 1`", "`factory plan`", "`factory show 1`", "`factory drop 1`"},
 			[]string{"factory approve", "factory run"}},
-		job.Building: {"abc", []string{"`factory rework 1`", "`factory rework 1 \"<note>\"`", "`factory approve 1`", "`factory run`", "spec.md", "`factory drop 1`"},
-			[]string{"`factory spec`"}},
+		job.Building: {"abc", []string{"`factory rework 1`", "`factory rework 1 \"<note>\"`", "`factory approve 1`", "`factory run`", "plan.md", "`factory drop 1`"},
+			[]string{"`factory plan`"}},
 		job.Reviewing: {"abc", []string{"`factory rework 1`", "`factory rework 1 \"<note>\"`", "goes back to stage building", "`factory approve 1`", "`factory run`"},
-			[]string{"`factory spec`"}},
+			[]string{"`factory plan`"}},
 	} {
 		t.Run(string(next), func(t *testing.T) {
 			f := newFixture(t)
 			f.add("retry downloads\nsecond line")
 			h := f.acquire(1)
 			defer h.Release()
-			h.Job.Stage, h.Job.SpecHash = job.Checking, c.hash
+			h.Job.Stage, h.Job.PlanHash = job.Checking, c.hash
 			if err := f.engine.stick(h, "rounds exhausted", next); err != nil {
 				t.Fatal(err)
 			}
@@ -620,26 +620,26 @@ func TestStickWritesFileBeforeStage(t *testing.T) {
 	}
 }
 
-func TestSpecCurrent(t *testing.T) {
+func TestPlanCurrent(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(specText("T"))
+	j := f.planReady(planText("T"))
 	h := f.acquire(j.ID)
 	defer h.Release()
-	path := f.path(j.ID, "spec.md")
+	path := f.path(j.ID, "plan.md")
 	check := func(name string, want bool) {
 		t.Helper()
-		if got, err := f.engine.specCurrent(t.Context(), h); got != want || err != nil {
+		if got, err := f.engine.planCurrent(t.Context(), h); got != want || err != nil {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 	}
 	check("never approved", false)
-	h.Job.SpecHash = spec.Hash([]byte(specText("T")))
+	h.Job.PlanHash = plan.Hash([]byte(planText("T")))
 	check("approved", true)
-	writeFile(t, path, specText("T")+"\n")
+	writeFile(t, path, planText("T")+"\n")
 	check("edited", false)
-	writeFile(t, path, "not a spec")
-	h.Job.SpecHash = spec.Hash([]byte("not a spec"))
-	check("not a spec", false)
+	writeFile(t, path, "not a plan")
+	h.Job.PlanHash = plan.Hash([]byte("not a plan"))
+	check("not a plan", false)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +647,7 @@ func TestSpecCurrent(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.engine.specCurrent(t.Context(), h); err == nil || errors.Is(err, fs.ErrNotExist) {
+	if _, err := f.engine.planCurrent(t.Context(), h); err == nil || errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a file that cannot be read: err = %v", err)
 	}
 }

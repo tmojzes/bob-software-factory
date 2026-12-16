@@ -7,12 +7,12 @@ You are continuing the work you did earlier on this branch.
 Earlier work may exist on this branch. Read it first, with `git log --oneline refs/factory/base..HEAD`, then `git show` of the recent commits, and by reading the files they changed, because you have no memory of it.
 {{- end}}
 {{- if or .Findings .Notes}} This is another pass, to fix what is listed below.
-{{- else}} Nothing was found wrong with it, but it may be unfinished. Compare it with the spec and do what is missing.
+{{- else}} Nothing was found wrong with it, but it may be unfinished. Compare it with the plan and do what is missing.
 {{- end}}
 You are in the repository in your current directory, on the branch that is already checked out. You have all tools.
 
-The current spec. It may have changed since you last read it, and this version governs:
-{{fence .Spec}}
+The current plan. It may have changed since you last read it, and this version governs:
+{{fence .Plan}}
 {{- if .Findings}}
 
 Findings from the program, its checks or the reviewers. Fix each real one. If you think a finding is wrong, say why in your final message instead of ignoring it:

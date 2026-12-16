@@ -13,9 +13,9 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
 // The files of a round, in its directory.
@@ -35,11 +35,11 @@ const (
 	maxStuckReason = 2000
 )
 
-// errSpecChanged means spec.md is not the approved one. The caller asks
-// specCurrent before each step, so it was edited just now.
-var errSpecChanged = errors.New("the spec has changed since it was approved")
+// errPlanChanged means plan.md is not the approved one. The caller asks
+// planCurrent before each step, so it was edited just now.
+var errPlanChanged = errors.New("the plan has changed since it was approved")
 
-// buildStep has the builder implement the spec, or fix what the last round
+// buildStep has the builder implement the plan, or fix what the last round
 // found, and moves the job on to its checks. It may be repeated at any point:
 // what an interrupted attempt committed is still on the branch, and the
 // findings and notes are kept until the builder has finished.
@@ -48,7 +48,7 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
-	specMD, approved, err := e.approvedSpec(h.Job)
+	planMD, approved, err := e.approvedPlan(h.Job)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -65,7 +65,7 @@ func (e *Engine) buildStep(ctx context.Context, h *job.Handle, cfg config.Config
 		resume := resumed && failed == nil
 		// begun is the job's own record that the builder may have worked
 		// before; resume is strictly whether this attempt replays a transcript.
-		text, err := builderPrompt(h.Job, cfg, clone, specMD, findings, h.Job.BuilderBegun, resume)
+		text, err := builderPrompt(h.Job, cfg, clone, planMD, findings, h.Job.BuilderBegun, resume)
 		if err != nil {
 			return e.giveUp(ctx, h, err)
 		}
@@ -100,16 +100,16 @@ func (e *Engine) openClone(id int) (*gitx.Clone, error) {
 	return clone, clone.RemoveStaleLocks()
 }
 
-// approvedSpec returns the spec that was approved, or errSpecChanged.
-func (e *Engine) approvedSpec(j job.Job) (string, spec.Spec, error) {
-	data, err := os.ReadFile(e.path(j.ID, specFile))
+// approvedPlan returns the plan that was approved, or errPlanChanged.
+func (e *Engine) approvedPlan(j job.Job) (string, plan.Plan, error) {
+	data, err := os.ReadFile(e.path(j.ID, planFile))
 	if err != nil {
-		return "", spec.Spec{}, err
+		return "", plan.Plan{}, err
 	}
-	if spec.Hash(data) != j.SpecHash {
-		return "", spec.Spec{}, errSpecChanged
+	if plan.Hash(data) != j.PlanHash {
+		return "", plan.Plan{}, errPlanChanged
 	}
-	parsed, err := spec.Parse(string(data))
+	parsed, err := plan.Parse(string(data))
 	return string(data), parsed, err
 }
 
@@ -176,7 +176,7 @@ func (e *Engine) roundOver(j job.Job) (bool, error) {
 
 // builderPrompt is what the builder is told. begun says whether there may be
 // earlier work, and resumed whether it continues its earlier task.
-func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, specMD, findings string, begun, resumed bool) (string, error) {
+func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, planMD, findings string, begun, resumed bool) (string, error) {
 	branch, err := clone.Branch()
 	if err != nil {
 		return "", err
@@ -186,14 +186,14 @@ func builderPrompt(j job.Job, cfg config.Config, clone *gitx.Clone, specMD, find
 		notes = append(notes, wrongBranch(branch, j.Branch))
 	}
 	if findings == "" && len(notes) == 0 && !begun {
-		return prompt.Build(specMD, cfg.Protected), nil
+		return prompt.Build(planMD, cfg.Protected), nil
 	}
-	return prompt.Rebuild(specMD, findings, notes, resumed, cfg.Protected), nil
+	return prompt.Rebuild(planMD, findings, notes, resumed, cfg.Protected), nil
 }
 
 // callBuilder runs the builder in the clone, resuming the transcript of an
 // interrupted attempt if resume is set, and records its final message.
-func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, text string, approved spec.Spec, resume bool) (runtime.Result, error) {
+func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, text string, approved plan.Plan, resume bool) (runtime.Result, error) {
 	j := &h.Job
 	dir := e.Store.RoundDir(j.ID, j.Round)
 	res, err := e.runStep(ctx, h, e.primed(h.Job, runtime.Request{
@@ -213,9 +213,9 @@ func (e *Engine) callBuilder(ctx context.Context, h *job.Handle, cfg config.Conf
 	return res, err
 }
 
-// namedPaths are the protected paths that the approved spec says the job may
+// namedPaths are the protected paths that the approved plan says the job may
 // change, as checkstep reads them.
-func namedPaths(s spec.Spec) []string {
+func namedPaths(s plan.Plan) []string {
 	paths := make([]string, len(s.Protected))
 	for i, p := range s.Protected {
 		paths[i] = p.Path

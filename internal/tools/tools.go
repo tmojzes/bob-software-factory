@@ -48,7 +48,7 @@ type Set struct {
 	dir      string
 	readOnly bool
 	// protected are the patterns the factory protects, and allowed the ones
-	// the approved spec names. A write to a protected path is refused unless
+	// the approved plan names. A write to a protected path is refused unless
 	// an allowed pattern matches it too.
 	protected, allowed []string
 	// notes appends one note to the agent's memory. Without it there is no
@@ -254,7 +254,7 @@ func (s *Set) writeFile(argsJSON string) (string, error) {
 	}
 	rel := filepath.ToSlash(clean)
 	if s.refusesWrite(rel) {
-		return toolError("write_file: %s is protected; the approved spec must name it", rel), nil
+		return toolError("write_file: %s is protected; the approved plan must name it", rel), nil
 	}
 	if err := s.withRoot(func(root *os.Root) error {
 		if err := root.MkdirAll(filepath.Dir(clean), 0o755); err != nil {
@@ -285,7 +285,7 @@ func (s *Set) editFile(argsJSON string) (string, error) {
 	}
 	rel := filepath.ToSlash(clean)
 	if s.refusesWrite(rel) {
-		return toolError("edit_file: %s is protected; the approved spec must name it", rel), nil
+		return toolError("edit_file: %s is protected; the approved plan must name it", rel), nil
 	}
 	var refusal string
 	if err := s.withRoot(func(root *os.Root) error {

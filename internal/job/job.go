@@ -14,8 +14,8 @@ type Stage string
 
 const (
 	Queued     Stage = "queued"
-	Specing    Stage = "spec"
-	SpecReady  Stage = "spec-ready"
+	Planning   Stage = "planning"
+	PlanReady  Stage = "plan-ready"
 	Approved   Stage = "approved"
 	Rework     Stage = "rework"
 	Building   Stage = "building"
@@ -42,7 +42,7 @@ type Job struct {
 	RoundsLeft int
 	// Cost is the tokens the job has used.
 	Cost     int64
-	SpecHash string
+	PlanHash string
 	// BuilderBegun means the builder has been started before, so there may be
 	// work of the job already.
 	BuilderBegun bool
@@ -71,7 +71,7 @@ type Job struct {
 	// ReviewedHead is the Head the reviewers last approved.
 	ReviewedHead string
 	PRURL        string
-	// PROutdated means the PR is not for the spec as it is now, and
+	// PROutdated means the PR is not for the plan as it is now, and
 	// OutdatedComment that a comment on the PR says so.
 	PROutdated      bool
 	OutdatedComment bool

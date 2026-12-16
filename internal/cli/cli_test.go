@@ -31,7 +31,7 @@ func TestCommands(t *testing.T) {
 		f := newFixture(t)
 		const feature = "retry downloads\n\nAll of them."
 		r := f.want(0, "add", feature)
-		contains(t, r.stdout, "job 1", "retry downloads", "`factory spec`")
+		contains(t, r.stdout, "job 1", "retry downloads", "`factory plan`")
 		if j := f.job(1); j.Stage != job.Queued || j.Feature != feature {
 			t.Errorf("job = %+v", j)
 		}
@@ -40,32 +40,32 @@ func TestCommands(t *testing.T) {
 			t.Errorf("job = %+v", j)
 		}
 	})
-	t.Run("spec", func(t *testing.T) {
+	t.Run("plan", func(t *testing.T) {
 		f := newFixture(t)
 		t.Setenv("BOB_API_KEY", testKey)
 		f.bobs()
 		f.want(0, "add", "retry downloads")
-		r := f.want(0, "spec")
-		contains(t, r.stdout, "job 1", f.path(1, "spec.md"))
-		if j := f.job(1); j.Stage != job.SpecReady {
+		r := f.want(0, "plan")
+		contains(t, r.stdout, "job 1", f.path(1, "plan.md"))
+		if j := f.job(1); j.Stage != job.PlanReady {
 			t.Errorf("job = %+v", j)
 		}
-		contains(t, f.want(0, "spec").stdout, "nothing to do")
+		contains(t, f.want(0, "plan").stdout, "nothing to do")
 	})
 	t.Run("show", func(t *testing.T) {
 		f := newFixture(t)
-		f.add("retry downloads", job.SpecReady)
-		contains(t, f.want(0, "show", "1").stdout, specText("retry downloads"))
+		f.add("retry downloads", job.PlanReady)
+		contains(t, f.want(0, "show", "1").stdout, planText("retry downloads"))
 		oneLineWith(t, f.want(1, "show", "9").stderr, "job 9", "`factory status`")
 	})
 	t.Run("approve", func(t *testing.T) {
 		f := newFixture(t)
 		for range 3 {
-			f.add("retry downloads", job.SpecReady)
+			f.add("retry downloads", job.PlanReady)
 		}
-		writeFile(t, f.path(2, "spec.md"), "# no spec\n\nat all\n")
+		writeFile(t, f.path(2, "plan.md"), "# no plan\n\nat all\n")
 		r := f.want(1, "approve", "1", "2", "9", "3")
-		for id, want := range map[int]job.Stage{1: job.Approved, 2: job.SpecReady, 3: job.Approved} {
+		for id, want := range map[int]job.Stage{1: job.Approved, 2: job.PlanReady, 3: job.Approved} {
 			if j := f.job(id); j.Stage != want {
 				t.Errorf("job %d is %s, want %s", id, j.Stage, want)
 			}
@@ -75,25 +75,25 @@ func TestCommands(t *testing.T) {
 		if len(lines) != 3 || lines[2] != "" {
 			t.Fatalf("want one line for each failure:\n%s", r.stderr)
 		}
-		contains(t, lines[0], "job 2", f.path(2, "spec.md"), "`factory approve 2`")
+		contains(t, lines[0], "job 2", f.path(2, "plan.md"), "`factory approve 2`")
 		contains(t, lines[1], "job 9", "`factory status`")
-		writeFile(t, f.path(2, "spec.md"), specText("T"))
+		writeFile(t, f.path(2, "plan.md"), planText("T"))
 		f.want(0, "approve", "2")
 		// Approved, and not started yet.
 		oneLineWith(t, f.want(1, "approve", "2").stderr, "job 2", "already approved", "`factory run`")
-		writeFile(t, f.path(2, "spec.md"), "# no spec\n\nat all\n")
+		writeFile(t, f.path(2, "plan.md"), "# no plan\n\nat all\n")
 		oneLineWith(t, f.want(1, "approve", "2").stderr, "job 2", "`factory approve 2`")
-		writeFile(t, f.path(2, "spec.md"), specText("Changed"))
+		writeFile(t, f.path(2, "plan.md"), planText("Changed"))
 		contains(t, f.want(0, "approve", "2").stdout, "job 2: approved")
 	})
 	t.Run("reject", func(t *testing.T) {
 		f := newFixture(t)
-		f.add("retry downloads", job.SpecReady)
-		contains(t, f.want(0, "reject", "1", "too vague").stdout, "job 1: rejected", "`factory spec`")
+		f.add("retry downloads", job.PlanReady)
+		contains(t, f.want(0, "reject", "1", "too vague").stdout, "job 1: rejected", "`factory plan`")
 		if j := f.job(1); j.Stage != job.Queued || j.RejectReason != "too vague" {
 			t.Errorf("job = %+v", j)
 		}
-		oneLineWith(t, f.want(1, "reject", "1", "again").stderr, "job 1", "`factory spec`")
+		oneLineWith(t, f.want(1, "reject", "1", "again").stderr, "job 1", "`factory plan`")
 	})
 	t.Run("run", func(t *testing.T) {
 		f := newFixture(t)
@@ -102,7 +102,7 @@ func TestCommands(t *testing.T) {
 		f.bobs()
 		f.forge("OPEN")
 		f.want(0, "add", "retry downloads")
-		f.want(0, "spec")
+		f.want(0, "plan")
 		f.want(0, "approve", "1")
 		contains(t, f.want(0, "run").stdout, prURL(1))
 		if j := f.job(1); j.Stage != job.PROpen {
@@ -134,7 +134,7 @@ func TestCommands(t *testing.T) {
 	})
 	t.Run("drop", func(t *testing.T) {
 		f := newFixture(t)
-		f.add("retry downloads", job.SpecReady)
+		f.add("retry downloads", job.PlanReady)
 		writeFile(t, f.path(1, "clone/file"), "")
 		contains(t, f.want(0, "drop", "1").stdout, "job 1: dropped")
 		if j := f.job(1); j.Stage != job.Dropped || exists(f.path(1, "clone")) {
@@ -184,7 +184,7 @@ func TestCommands(t *testing.T) {
 
 func TestWrongArguments(t *testing.T) {
 	f := newFixture(t)
-	f.add("retry downloads", job.SpecReady)
+	f.add("retry downloads", job.PlanReady)
 	t.Setenv("BOB_API_KEY", testKey)
 	for _, args := range [][]string{
 		{}, {"unknown"}, {"-x"}, {""},
@@ -192,7 +192,7 @@ func TestWrongArguments(t *testing.T) {
 		{"init", "--language", "go"}, {"init", "--profile", "x"}, {"init", "--profile", ""},
 		{"skill", "x"},
 		{"add"}, {"add", ""}, {"add", " \n"}, {"add", "two", "words"}, {"add", "-x"},
-		{"spec", "1"}, {"run", "1"}, {"status", "1"}, {"run", "-v"},
+		{"plan", "1"}, {"run", "1"}, {"status", "1"}, {"run", "-v"},
 		{"show"}, {"show", "0"}, {"show", "-1"}, {"show", "x"}, {"show", "01"}, {"show", "+1"}, {"show", "1", "2"},
 		{"show", "99999999999999999999"}, {"show", "1.0"}, {"show", ""},
 		{"approve"}, {"approve", "1", "x"}, {"approve", "1", "0"},
@@ -209,7 +209,7 @@ func TestWrongArguments(t *testing.T) {
 			t.Errorf("factory %q does not say what is wrong:\n%s", args, r.stderr)
 		}
 	}
-	if j := f.job(1); j.Stage != job.SpecReady || exists(f.path(2, "job.json")) {
+	if j := f.job(1); j.Stage != job.PlanReady || exists(f.path(2, "job.json")) {
 		t.Errorf("a command with wrong arguments has done something: %+v", j)
 	}
 }
@@ -221,7 +221,7 @@ func TestHelp(t *testing.T) {
 		if r.code != 0 || r.stderr != "" {
 			t.Errorf("factory %q: %v", args, r)
 		}
-		for _, command := range []string{"init", "skill", `add "<feature>"`, "spec", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", "publish <id>...", `rework <id> ["note"]`, "status", "drop <id>"} {
+		for _, command := range []string{"init", "skill", `add "<feature>"`, "plan", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", "publish <id>...", `rework <id> ["note"]`, "status", "drop <id>"} {
 			contains(t, r.stdout, "factory "+command)
 		}
 	}
@@ -257,7 +257,7 @@ func TestOutsideARepo(t *testing.T) {
 	t.Setenv("BOB_API_KEY", testKey)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	all := [][]string{{"init"}, {"add", "x"}, {"spec"}, {"show", "1"}, {"approve", "1"}, {"reject", "1", "x"}, {"run"}, {"publish", "1"}, {"rework", "1"}, {"status"}, {"drop", "1"}}
+	all := [][]string{{"init"}, {"add", "x"}, {"plan"}, {"show", "1"}, {"approve", "1"}, {"reject", "1", "x"}, {"run"}, {"publish", "1"}, {"rework", "1"}, {"status"}, {"drop", "1"}}
 	for _, args := range all {
 		r := f.want(1, args...)
 		oneLineWith(t, r.stderr, "not in the working tree of a git repository")
@@ -324,7 +324,7 @@ func TestLocalConfigDir(t *testing.T) {
 // The last line of show names the config that the job uses now.
 func TestShowNamesTheConfig(t *testing.T) {
 	f := newFixture(t)
-	f.add("retry downloads", job.SpecReady)
+	f.add("retry downloads", job.PlanReady)
 	last := func() string {
 		t.Helper()
 		lines := strings.Split(strings.TrimSpace(f.want(0, "show", "1").stdout), "\n")
@@ -343,7 +343,7 @@ func TestShowNamesTheConfig(t *testing.T) {
 // If the config cannot be named, show says so, and still succeeds.
 func TestShowWhenTheConfigHasNoName(t *testing.T) {
 	f := newFixture(t)
-	f.add("retry downloads", job.SpecReady)
+	f.add("retry downloads", job.PlanReady)
 	writeFile(t, filepath.Join(f.owner, ".factory.yml"), "base: [unclosed\n")
 	r := f.want(0, "show", "1")
 	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
@@ -367,7 +367,7 @@ func TestUsesLocalConfigOnce(t *testing.T) {
 	t.Setenv("BOB_API_KEY", testKey)
 	f.want(0, "add", "retry downloads")
 	f.want(0, "add", "retry uploads")
-	for _, args := range [][]string{{"spec"}, {"approve", "1", "2"}, {"run"}} {
+	for _, args := range [][]string{{"plan"}, {"approve", "1", "2"}, {"run"}} {
 		r := f.want(0, args...)
 		if n := strings.Count(r.stdout, "using config "+path+"\n"); n != 1 || strings.Count(r.stdout, "using config") != 1 {
 			t.Errorf("factory %q says the config %d times:\n%s", args, n, r.stdout)
@@ -390,13 +390,13 @@ func TestStatusTable(t *testing.T) {
 		return func(j *job.Job) { j.Round, j.Cost = round, tokens(cost) }
 	}
 	f.add("retry attach script download", job.PROpen, at(2, 4.1), func(j *job.Job) { j.PRURL = prURL(7) })
-	f.add("pagination for hosts", job.SpecReady, at(0, 0.3))
+	f.add("pagination for hosts", job.PlanReady, at(0, 0.3))
 	f.add("cluster name validation", job.Reviewing, at(1, 1.9))
 	f.add("parallel VSI delete", job.Stuck, at(2, 6.2))
 	r := f.want(0, "status")
 	const want = `ID  FEATURE                       STAGE       ROUND  COST  NEEDS YOU
 7   retry attach script download  pr-open     2      4100  review PR
-8   pagination for hosts          spec-ready  -      300   approve spec
+8   pagination for hosts          plan-ready  -      300   approve plan
 9   cluster name validation       reviewing   1      1900
 10  parallel VSI delete           stuck       2      6200  read stuck.md
 `
@@ -468,10 +468,10 @@ func TestStatusWhenTheStoreFails(t *testing.T) {
 func TestWorksWhileARunIsActive(t *testing.T) {
 	f := newFixture(t)
 	f.add("being built", job.Building)
-	f.add("second", job.SpecReady)
-	f.add("third", job.SpecReady)
+	f.add("second", job.PlanReady)
+	f.add("third", job.PlanReady)
 	f.add("fourth", job.Stuck, func(j *job.Job) { j.Next = job.Building })
-	f.add("fifth", job.SpecReady)
+	f.add("fifth", job.PlanReady)
 	release, err := f.store().LockRun()
 	if err != nil {
 		t.Fatal(err)
@@ -519,7 +519,7 @@ func TestShow(t *testing.T) {
 	got := f.want(0, "show", "1").stdout
 	at := 0
 	for _, want := range []string{
-		f.path(1, "spec.md"), "# retry downloads", f.path(1, "stuck.md"), "why it is stuck",
+		f.path(1, "plan.md"), "# retry downloads", f.path(1, "stuck.md"), "why it is stuck",
 		f.path(1, "rounds/1/build.md"), "built the first time", f.path(1, "rounds/1/findings.md"), "findings of round 1",
 		f.path(1, "rounds/2/checks/checks.json"), f.path(1, "rounds/2/checks/1.log"), "output of check 1", "output of check 2", "output of check 10",
 		f.path(1, "rounds/2/review-spec.md"), "review by spec",
@@ -539,16 +539,16 @@ func TestShow(t *testing.T) {
 	}
 }
 
-func TestShowWithoutASpec(t *testing.T) {
+func TestShowWithoutAPlan(t *testing.T) {
 	f := newFixture(t)
 	f.want(0, "add", "retry downloads\n\nAll of them.")
-	contains(t, f.want(0, "show", "1").stdout, "no spec yet", "`factory spec`", "All of them.")
+	contains(t, f.want(0, "show", "1").stdout, "no plan yet", "`factory plan`", "All of them.")
 }
 
 func TestShowIsCleaned(t *testing.T) {
 	f := newFixture(t)
-	f.add("x", job.SpecReady)
-	writeFile(t, f.path(1, "spec.md"), "# a\x1b[2J\x1b]52;c;aGk=\x07b\r\n\tc\x00\x7f\u009b\u202e\xff é\rover\n")
+	f.add("x", job.PlanReady)
+	writeFile(t, f.path(1, "plan.md"), "# a\x1b[2J\x1b]52;c;aGk=\x07b\r\n\tc\x00\x7f\u009b\u202e\xff é\rover\n")
 	got := f.want(0, "show", "1").stdout
 	for _, r := range got {
 		if r != '\n' && r != '\t' && isControl(r) {
@@ -591,7 +591,7 @@ func TestShowOfALargeLine(t *testing.T) {
 // Whatever a file of a job has become, show neither waits for it nor fails.
 func TestShowSkipsWhatIsNoFile(t *testing.T) {
 	f := newFixture(t)
-	f.add("x", job.SpecReady)
+	f.add("x", job.PlanReady)
 	mkfifo(t, f.path(1, "stuck.md"))
 	if err := os.MkdirAll(f.path(1, "rounds/1/findings.md"), 0o700); err != nil {
 		t.Fatal(err)
@@ -600,7 +600,7 @@ func TestShowSkipsWhatIsNoFile(t *testing.T) {
 	go func() { done <- runMain(t.Context(), "show", "1") }()
 	select {
 	case r := <-done:
-		if r.code != 0 || !strings.Contains(r.stdout, specText("x")) {
+		if r.code != 0 || !strings.Contains(r.stdout, planText("x")) {
 			t.Errorf("%v", r)
 		}
 	case <-time.After(20 * time.Second):
@@ -614,7 +614,7 @@ func TestWhatTheEngineSaysIsCleaned(t *testing.T) {
 	t.Setenv("BOB_API_KEY", testKey)
 	f.bobs(answer{Final: "STUCK: no \x1b[31mway\x07"})
 	f.want(0, "add", "re\x1b[31mtry")
-	f.want(0, "spec")
+	f.want(0, "plan")
 	f.want(0, "approve", "1")
 	got := f.want(0, "run").stdout
 	contains(t, got, "stuck: no \ufffd[31mway\ufffd", "re\ufffd[31mtry")
@@ -641,7 +641,7 @@ func TestMissingKey(t *testing.T) {
 			f.add("approved", job.Approved)
 			set(t)
 			before := []job.Job{f.job(1), f.job(2)}
-			for _, command := range []string{"spec", "run"} {
+			for _, command := range []string{"plan", "run"} {
 				r := f.want(3, command)
 				oneLineWith(t, r.stderr, "BOB_API_KEY", "`factory "+command+"`")
 				if r.stdout != "" {
@@ -663,9 +663,9 @@ func TestMissingKey(t *testing.T) {
 			f.want(0, "show", "1")
 			f.want(0, "status")
 			f.want(0, "drop", "1")
-			f.add("to approve", job.SpecReady)
+			f.add("to approve", job.PlanReady)
 			f.want(0, "approve", "4")
-			f.add("to reject", job.SpecReady)
+			f.add("to reject", job.PlanReady)
 			f.want(0, "reject", "5", "why")
 			f.add("to rework", job.Stuck, func(j *job.Job) { j.Next = job.Building })
 			f.want(0, "rework", "6")
@@ -678,7 +678,7 @@ func TestRunHaltExit(t *testing.T) {
 	t.Setenv("BOB_API_KEY", testKey)
 	f.bobs()
 	f.want(0, "add", "retry downloads")
-	f.want(0, "spec")
+	f.want(0, "plan")
 	f.want(0, "approve", "1")
 	f.bobs(answer{Stderr: "first line\nError: Bob API key is required.\nlast line\n", Exit: 1, NoResult: true})
 	r := f.want(3, "run")
@@ -688,12 +688,12 @@ func TestRunHaltExit(t *testing.T) {
 	}
 }
 
-func TestSpecWhenBobIsUnavailable(t *testing.T) {
+func TestPlanWhenBobIsUnavailable(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("BOB_API_KEY", testKey)
 	f.want(0, "add", "retry downloads")
 	f.script(answer{Stderr: "Error: Bob API key is required.\n", Exit: 1, NoResult: true})
-	oneLineWith(t, f.want(1, "spec").stderr, "BOB_API_KEY", "`factory spec`")
+	oneLineWith(t, f.want(1, "plan").stderr, "BOB_API_KEY", "`factory plan`")
 	if j := f.job(1); j.Stage != job.Queued {
 		t.Errorf("job = %+v", j)
 	}
@@ -704,17 +704,17 @@ func TestCancelled(t *testing.T) {
 	t.Setenv("BOB_API_KEY", testKey)
 	f.add("queued", job.Queued)
 	f.add("approved", job.Approved)
-	f.add("to approve", job.SpecReady)
+	f.add("to approve", job.PlanReady)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, args := range [][]string{{"spec"}, {"run"}, {"approve", "3", "2"}, {"rework", "3"}, {"status"}} {
+	for _, args := range [][]string{{"plan"}, {"run"}, {"approve", "3", "2"}, {"rework", "3"}, {"status"}} {
 		r := runMain(ctx, args...)
 		if r.code != 1 {
 			t.Errorf("factory %q: %v", args, r)
 		}
 		oneLineWith(t, r.stderr, "stopped", "job stays where it is", "`factory "+args[0])
 	}
-	if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Approved || f.job(3).Stage != job.SpecReady {
+	if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Approved || f.job(3).Stage != job.PlanReady {
 		t.Error("a job was changed")
 	}
 }

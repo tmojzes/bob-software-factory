@@ -32,8 +32,8 @@ func TestPublish(t *testing.T) {
 	f.forge()
 	f.checks(`"echo from the check; printf 'a\\033[1mb\\n'"`)
 	f.bobs([]answer{{Sh: "echo 'version: 3' > Taskfile.yml && git add . && " + work, Cost: 0.5}}, nil)
-	specMD := strings.Replace(naming("Taskfile.yml"), "## Unproven cloud behaviour\n- none", "## Unproven cloud behaviour\n- what the cloud does", 1)
-	h := f.building(specMD)
+	planMD := strings.Replace(naming("Taskfile.yml"), "## Unproven cloud behaviour\n- none", "## Unproven cloud behaviour\n- what the cloud does", 1)
+	h := f.building(planMD)
 	f.steps(h, job.Checking, job.Reviewing, job.Publishing)
 	f.set(h, func(j *job.Job) { j.PROutdated, j.BaseReturns = true, 2 })
 	head := f.job(1).CheckedHead
@@ -56,7 +56,7 @@ func TestPublish(t *testing.T) {
 	}
 	text := body(t)
 	contains(t, text, "Protected files changed", "+version: 3", "- what the cloud does", "# T", "All 1 checks passed.", "from the check", "VERDICT: PASS",
-		"Reviews: ", "<summary>concurrency</summary>", "<summary>security</summary>", "<summary>spec</summary>", "<summary>The full spec</summary>")
+		"Reviews: ", "<summary>concurrency</summary>", "<summary>security</summary>", "<summary>spec</summary>", "<summary>The full plan</summary>")
 	if strings.Contains(text, "Rounds:") || strings.Contains(text, "Cost:") {
 		t.Error("the body still tells rounds and cost")
 	}
@@ -125,14 +125,14 @@ func TestNoPublishWithoutProof(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, errUnproven},
-		"spec":              {func(f *fixture, j *job.Job) { writeFile(t, f.path(1, "spec.md"), specText("Other")) }, errSpecChanged},
+		"plan":              {func(f *fixture, j *job.Job) { writeFile(t, f.path(1, "plan.md"), planText("Other")) }, errPlanChanged},
 		"another round":     {func(f *fixture, j *job.Job) { j.Round = 2 }, errUnproven},
 		"review missing":    {func(f *fixture, j *job.Job) { os.Remove(f.path(1, "rounds/1/review-security.json")) }, errUnproven},
 		"review CHANGES":    {func(f *fixture, j *job.Job) { review(f, func(r *savedReview) { r.Message = changes }) }, errUnproven},
 		"review not usable": {func(f *fixture, j *job.Job) { review(f, func(r *savedReview) { r.Message = "ok" }) }, errUnproven},
 		"review of another": {func(f *fixture, j *job.Job) { review(f, func(r *savedReview) { r.Head = other }) }, errUnproven},
-		"review of another spec": {func(f *fixture, j *job.Job) {
-			review(f, func(r *savedReview) { r.SpecHash = other })
+		"review of another plan": {func(f *fixture, j *job.Job) {
+			review(f, func(r *savedReview) { r.PlanHash = other })
 		}, errUnproven},
 		"check failed": {func(f *fixture, j *job.Job) {
 			writeFile(t, f.path(1, "rounds/1/checks/checks.json"), strings.Replace(results, `"exitCode": 0`, `"exitCode": 1`, 1))
@@ -142,7 +142,7 @@ func TestNoPublishWithoutProof(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fakebin.GHScript(t, nil)
 			defer func() {
-				writeFile(t, f.path(1, "spec.md"), specText("T"))
+				writeFile(t, f.path(1, "plan.md"), planText("T"))
 				writeFile(t, f.path(1, "rounds/1/review-security.json"), saved)
 				writeFile(t, f.path(1, "rounds/1/checks/checks.json"), results)
 				os.Rename(f.path(1, "verify/git"), f.path(1, "verify/.git"))
@@ -355,7 +355,7 @@ func TestInterruptedPushIsBuiltOn(t *testing.T) {
 			f := newFixture(t)
 			f.forge()
 			f.bobs([]answer{{Sh: work}, {Sh: "true"}}, nil)
-			h := f.building(specText("T"))
+			h := f.building(planText("T"))
 			f.steps(h, job.Checking)
 			f.upstream("theirs.txt", "x")
 			j := f.steps(h, job.Reviewing, job.Publishing)

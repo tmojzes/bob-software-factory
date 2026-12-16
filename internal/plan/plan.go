@@ -1,6 +1,6 @@
-// Package spec parses and validates a job's spec.md. Bob writes the spec and
+// Package plan parses and validates a job's plan.md. Bob writes the plan and
 // the owner edits it by hand, so formatting is tolerated and structure is not.
-package spec
+package plan
 
 import (
 	"crypto/sha256"
@@ -38,8 +38,8 @@ type ProtectedPath struct {
 	Path, Reason string
 }
 
-// Spec is a structurally valid spec.md.
-type Spec struct {
+// Plan is a structurally valid plan.md.
+type Plan struct {
 	Title, Goal, OutOfScope string
 	Criteria, Proof         []string
 	Unproven                []string
@@ -48,7 +48,7 @@ type Spec struct {
 	Unanswered []string
 }
 
-// Template returns the spec template that the spec-writer prompt embeds.
+// Template returns the plan template that the planner prompt embeds.
 func Template() string {
 	return templateText
 }
@@ -72,73 +72,73 @@ func Extract(message string) string {
 	return message
 }
 
-// Parse reads a spec.md. It reports missing or duplicate sections, an empty
+// Parse reads a plan.md. It reports missing or duplicate sections, an empty
 // goal, criteria without matching proofs and unsafe protected paths. Open
 // questions without answers are not an error here; see Approvable.
-func Parse(md string) (Spec, error) {
+func Parse(md string) (Plan, error) {
 	lines := splitLines(md)
 	first := 0
 	for first < len(lines) && lines[first] == "" {
 		first++
 	}
 	if first == len(lines) || !strings.HasPrefix(lines[first], "# ") {
-		return Spec{}, errors.New("spec must start with a '# ' title line")
+		return Plan{}, errors.New("plan must start with a '# ' title line")
 	}
-	s := Spec{Title: strings.TrimSpace(lines[first][2:])}
+	s := Plan{Title: strings.TrimSpace(lines[first][2:])}
 	if s.Title == "" {
-		return Spec{}, errors.New("spec title is empty")
+		return Plan{}, errors.New("plan title is empty")
 	}
 
 	body, err := splitSections(lines[first+1:])
 	if err != nil {
-		return Spec{}, err
+		return Plan{}, err
 	}
 	for _, name := range required {
 		if _, ok := body[key(name)]; !ok {
-			return Spec{}, fmt.Errorf("missing section %q", heading(name))
+			return Plan{}, fmt.Errorf("missing section %q", heading(name))
 		}
 	}
 	section := func(name string) []string { return body[key(name)] }
 
 	if s.Goal = prose(section(secGoal)); s.Goal == "" {
-		return Spec{}, fmt.Errorf("%q is empty", heading(secGoal))
+		return Plan{}, fmt.Errorf("%q is empty", heading(secGoal))
 	}
 	if !isNone(section(secOutOfScope)) {
 		s.OutOfScope = prose(section(secOutOfScope))
 	}
 
 	if s.Criteria, err = texts(section(secCriteria)); err != nil {
-		return Spec{}, fmt.Errorf("%q: %w", heading(secCriteria), err)
+		return Plan{}, fmt.Errorf("%q: %w", heading(secCriteria), err)
 	}
 	if len(s.Criteria) == 0 {
-		return Spec{}, fmt.Errorf("%q has no criteria", heading(secCriteria))
+		return Plan{}, fmt.Errorf("%q has no criteria", heading(secCriteria))
 	}
 	if s.Proof, err = texts(section(secProof)); err != nil {
-		return Spec{}, fmt.Errorf("%q: %w", heading(secProof), err)
+		return Plan{}, fmt.Errorf("%q: %w", heading(secProof), err)
 	}
 	for i := range s.Criteria {
 		if i >= len(s.Proof) {
-			return Spec{}, fmt.Errorf("criterion %d has no proof", i+1)
+			return Plan{}, fmt.Errorf("criterion %d has no proof", i+1)
 		}
 	}
 	if len(s.Proof) > len(s.Criteria) {
-		return Spec{}, fmt.Errorf("proof %d has no criterion", len(s.Criteria)+1)
+		return Plan{}, fmt.Errorf("proof %d has no criterion", len(s.Criteria)+1)
 	}
 
 	if s.Unproven, err = texts(section(secUnproven)); err != nil {
-		return Spec{}, fmt.Errorf("%q: %w", heading(secUnproven), err)
+		return Plan{}, fmt.Errorf("%q: %w", heading(secUnproven), err)
 	}
 	if s.Protected, err = protected(section(secProtected)); err != nil {
-		return Spec{}, fmt.Errorf("%q: %w", heading(secProtected), err)
+		return Plan{}, fmt.Errorf("%q: %w", heading(secProtected), err)
 	}
 	if s.Unanswered, err = unanswered(section(secQuestions)); err != nil {
-		return Spec{}, fmt.Errorf("%q: %w", heading(secQuestions), err)
+		return Plan{}, fmt.Errorf("%q: %w", heading(secQuestions), err)
 	}
 	return s, nil
 }
 
 // Approvable reports an error while any open question still lacks an answer.
-func (s Spec) Approvable() error {
+func (s Plan) Approvable() error {
 	if len(s.Unanswered) == 0 {
 		return nil
 	}

@@ -263,16 +263,16 @@ func TestOrphanBuilderKilledBeforeRerun(t *testing.T) {
 	}
 }
 
-// A changed spec ends the interrupted step, too.
-func TestOrphanKilledWhenTheSpecHasChanged(t *testing.T) {
+// A changed plan ends the interrupted step, too.
+func TestOrphanKilledWhenThePlanHasChanged(t *testing.T) {
 	f := newFixture(t)
 	f.bobs(works, nil)
 	f.approved()
 	f.change(1, func(j *job.Job) { j.Stage, j.Round = job.Building, 1 })
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	ended := f.running(1, "build.pid")
 	f.run()
-	if !ended() || f.job(1).Stage != job.SpecReady {
+	if !ended() || f.job(1).Stage != job.PlanReady {
 		t.Errorf("job = %+v", f.job(1))
 	}
 }

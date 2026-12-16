@@ -2,8 +2,8 @@
 
 `factory` takes feature requests for a repo in any language. Its agents
 are models on the Bob gateway: the factory calls the gateway's OpenAI-compatible
-chat completions API itself, over `openai-go`, and does not run `bob`. The spec
-writer writes a spec for each request, and you approve it. Then the builder
+chat completions API itself, over `openai-go`, and does not run `bob`. The planner
+writes a plan for each request, and you approve it. Then the builder
 builds it, the repo's own gates run, other agents review the result, and the
 job waits at `ready` for you to open the pull request. You review the PR and
 merge it; in between, a job either goes on by itself or gets stuck with a
@@ -34,7 +34,7 @@ In a checkout of this repository:
 
     go install ./cmd/factory
 
-`init`, `spec`, `run` and `tui` need the gateway key in the environment variable
+`init`, `plan`, `run` and `tui` need the gateway key in the environment variable
 `BOB_API_KEY`. That is the key for the Bob gateway, not one that the `bob` CLI
 stores. Do not put it in a repo, a Taskfile or a file that could be committed.
 This reads it without showing it or leaving it in your shell history:
@@ -55,7 +55,7 @@ You can also drive the factory from inside a Bob session; see
 The jobs in the state directory survive the move from `bob run`, but their
 cost figures do not: the old factory counted Bobcoins and this one counts
 tokens, so a job's recorded spend is reset to zero when its
-`job.json` is read. The job itself, its stage, spec and files are kept, and the
+`job.json` is read. The job itself, its stage, plan and files are kept, and the
 next save rewrites `job.json` in the new shape. An existing `.factory.yml` with
 `step-cost` or `job-cost` is refused; see [.factory.yml](#factoryyml).
 
@@ -74,10 +74,10 @@ will do.
     factory init --model ID      the same, with the manager and worker on model ID
     factory init --profile P     the same, for the gateway profile P (bob or litellm)
     factory add "<feature>"      queue a feature
-    factory spec                 have the spec writer write the spec of every queued job
-    factory show <id>            read the job's files, spec first
-    factory approve <id>...      approve specs
-    factory reject <id> "<why>"  have the spec written again, with your reason
+    factory plan                 have the planner write the plan of every queued job
+    factory show <id>            read the job's files, plan first
+    factory approve <id>...      approve plans
+    factory reject <id> "<why>"  have the plan written again, with your reason
     factory run                  work through all approved jobs, oldest first
     factory tui                  watch the jobs live, and steer a running step
     factory publish <id>...      open the PRs of ready jobs
@@ -90,8 +90,8 @@ A usual day:
 
 1. `factory add "retry failed downloads"`, for each feature. Put `--` first if the
    text starts with a dash.
-2. `factory spec`, then `factory show 1`. The spec is a file, and `show` prints
-   its path. Edit it as you like: `approve` takes it as it is on disk. A spec with
+2. `factory plan`, then `factory show 1`. The plan is a file, and `show` prints
+   its path. Edit it as you like: `approve` takes it as it is on disk. A plan with
    open questions that have no answer cannot be approved, so write the answers
    into it.
 3. `factory approve 1`, then `factory run`, and do something else.
@@ -110,23 +110,23 @@ like one with an open PR: a stage for you, not work for `run`. While `run` runs,
 the other commands can be used on other jobs, and `run` picks up what you
 approve or rework. Only one `run` at a time works on a repo.
 
-`approve`, `rework`, `spec` and `run` fetch the base branch from `origin`.
+`approve`, `rework`, `plan` and `run` fetch the base branch from `origin`.
 `publish` pushes the job's branch and asks `gh` to open or update the PR.
 `status` and `rework` ask `gh` about jobs that have a PR; if that fails, `status`
 warns you and still prints the table. `init` asks the gateway; it runs nothing.
 `tui` runs the jobs in its own process. The other commands need no network.
 Commits are made with your git name, e-mail address and signing settings.
 
-`reject` is for a spec that nothing was built from yet. `drop` removes the job's
+`reject` is for a plan that nothing was built from yet. `drop` removes the job's
 checkouts and keeps its other files. It does not touch a branch or PR at `origin`.
 
 ## Stages
 
 | Stage | What it means | Needs you |
 |---|---|---|
-| `queued` | waits for its spec | |
-| `spec` | the spec is being written | |
-| `spec-ready` | the spec is written | approve spec |
+| `queued` | waits for its plan | |
+| `planning` | the plan is being written | |
+| `plan-ready` | the plan is written | approve plan |
 | `approved`, `rework` | waits for `run` | |
 | `building` | the builder works on it | |
 | `checking` | the gates run | |
@@ -138,17 +138,17 @@ checkouts and keeps its other files. It does not touch a branch or PR at `origin
 | `done`, `closed` | the PR was merged, or closed | |
 | `dropped` | you gave up on it | |
 
-If you change the spec after you approved it, what the gates and the reviewers
-saw stops counting. `run` sends the job back to `spec-ready` before its next step.
-`factory publish` does the same if the spec changed while the job was `ready`:
-nothing is pushed. A job whose PR is open stays `pr-open` and says `approve spec
-(PR outdated)`. Approve the changed spec, and the builder continues on the same
+If you change the plan after you approved it, what the gates and the reviewers
+saw stops counting. `run` sends the job back to `plan-ready` before its next step.
+`factory publish` does the same if the plan changed while the job was `ready`:
+nothing is pushed. A job whose PR is open stays `pr-open` and says `approve plan
+(PR outdated)`. Approve the changed plan, and the builder continues on the same
 branch. A job that is still `approved`, which no run has started, you can
-approve again straight away once its spec has changed.
+approve again straight away once its plan has changed.
 
 `status` also finds out what became of the PRs: it sets a job to `done` or
 `closed` when its PR was merged or closed, and removes its checkouts. On an open
-PR that is not for the current spec, it leaves one comment that says the PR is
+PR that is not for the current plan, it leaves one comment that says the PR is
 outdated and should not be merged.
 
 A round is one pass of the builder, then the gates, and if they all pass, the
@@ -170,7 +170,7 @@ job, `enter` opens it, `g` opens the ready gate, `m` the memory, and `q` quits.
 
 The job view replays earlier steps from their JSONL transcripts
 (`rounds/<n>/build.jsonl`, `tester.jsonl` and `review-<name>.jsonl`, and
-`spec-events.jsonl` at the job's top), and shows a running step's model calls,
+`plan-events.jsonl` at the job's top), and shows a running step's model calls,
 tool calls and tool results as they happen. While a step of that job runs, the
 steer line is open: type a note and press `enter`, and it is queued for the
 agent's next turn. A step takes one note at a time, and a note that arrives
@@ -225,7 +225,7 @@ commits nothing.
     reviewers: [spec, concurrency, security]
     models: { manager: premium-shell, worker: premium-shell }
     limits: { rounds: 2, step-timeout: 45m, step-turns: 200 }
-    # A job changes these only if its spec allows it. .factory.yml, .factory/ and .github/workflows/ are always protected.
+    # A job changes these only if its plan allows it. .factory.yml, .factory/ and .github/workflows/ are always protected.
     # Taskfile.yml: the gates run its tasks
     protected: [Taskfile.yml]
 
@@ -251,11 +251,11 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | `base` | `main` | the branch that jobs start from and PRs go to |
 | `gates` | none, at least one is required | shell commands that must pass, run in this order; all run, even if one fails |
 | `reviewers` | `[spec, concurrency, security]` | who reviews; at least one |
-| `protected` | none | paths a job may not change unless its approved spec names them; this adds to `.factory.yml`, `.factory/` and `.github/workflows/`, which are always protected |
+| `protected` | none | paths a job may not change unless its approved plan names them; this adds to `.factory.yml`, `.factory/` and `.github/workflows/`, which are always protected |
 | `gateway.profile` | `bob` | `bob` or `litellm`: which gateway, and with it the auth prefix, the path prefix and the fields the gateway rejects |
 | `gateway.base` | the `bob` profile's own URL (`https://api.us-east.bob.ibm.com`); for `litellm` none, so `BOB_GATEWAY_URL` is used | the gateway's root URL, without a trailing slash |
 | `gateway.user_agent` | the version of the `bob` on your `PATH`, or `bob-shell/2.1.0` | the `User-Agent` header |
-| `models.manager` | none, it is required | the model that writes the spec and reads the gates that failed |
+| `models.manager` | none, it is required | the model that writes the plan and reads the gates that failed |
 | `models.worker` | none, it is required | the model the builder runs on |
 | `models.reviewer` | the manager's model | the model every reviewer runs on |
 | `auto-publish` | `false` | whether a run opens the PR as soon as the gates and reviewers pass, without stopping at `ready` |
@@ -270,7 +270,7 @@ URL, so set `gateway.base` or `BOB_GATEWAY_URL`. [api-probe.md](./api-probe.md)
 has the evidence and the models each gateway served. Models are the gateway's
 own model ids; `factory init --model` puts one in the manager and the worker.
 
-A config from an older factory is refused by `spec`, `approve`, `run`, `rework`,
+A config from an older factory is refused by `plan`, `approve`, `run`, `rework`,
 `publish` and `tui`, with one message that lists every change it needs:
 
 - `language`: remove it. The factory works on any repo.
@@ -278,7 +278,7 @@ A config from an older factory is refused by `spec`, `approve`, `run`, `rework`,
 - `models.builder`: rename it to `models.worker`.
 - `models.spec-writer` and `models.tester`: remove them. The manager's model
   does their work.
-- `models.manager`: add it, if the file has none. It writes the specs and reads
+- `models.manager`: add it, if the file has none. It writes the plans and reads
   the gates that failed, which `models.reviewer`'s model did before, unless
   `models.spec-writer` or `models.tester` named another.
 - `limits.step-tokens`, `limits.job-tokens`, `limits.step-cost` and
@@ -319,7 +319,7 @@ reads the committed files, so a repo with no commit is refused. A gate that is
 red today is allowed: the repo may not build yet. But every job must make every
 gate pass, so until that gate is green, a job about something else gets stuck on
 it. A later version lets a task's plan leave a red gate aside. Setting up the
-rest can be an ordinary job: its spec names the task runner and linter
+rest can be an ordinary job: its plan names the task runner and linter
 configuration it adds under its protected paths, with a reason for each. Update
 `gates` afterwards.
 
@@ -372,7 +372,7 @@ checked and reviewed with it.
 ## Inside Bob
 
 `factory skill` installs a skill that lets a Bob session drive the daily loop
-for you. The session runs the commands, shows you the specs and the diff of a
+for you. The session runs the commands, shows you the plans and the diff of a
 job at `ready`, and waits for your explicit approval before it approves,
 publishes or drops anything. It does nothing of that on its own.
 
@@ -380,7 +380,7 @@ publishes or drops anything. It does nothing of that on its own.
 what is there: to update, remove the directory and run `factory skill` again.
 Bob loads the skill in its next task, not the one running when you install it.
 
-`init`, `spec`, `run` and `tui` need `BOB_API_KEY`, and that means in the environment
+`init`, `plan`, `run` and `tui` need `BOB_API_KEY`, and that means in the environment
 Bob gives the commands a session runs. A key that Bob stores for you with
 `/login` stays in Bob's settings and never reaches those commands. Start Bob
 with the gateway key exported:
@@ -391,7 +391,7 @@ A repo that has its own `.bob/skills/factory/` shadows the global skill there:
 Bob loads that one instead, whatever it says. It is in the repo, so you see
 what it changes in a diff.
 
-The skill starts the long commands — `run`, `spec`, `init` — in the command
+The skill starts the long commands — `run`, `plan`, `init` — in the command
 tool's background mode. The session watches them on their events and when you
 ask, not on a poll loop.
 
@@ -405,20 +405,20 @@ goes on depends on why:
 
 | Because | Goes on at |
 |---|---|
-| no usable spec was written, or that ran out of time or turns | a new spec, with `factory spec`, which you approve |
+| no usable plan was written, or that ran out of time or turns | a new plan, with `factory plan`, which you approve |
 | the rounds are used up, the builder says it is stuck, or it failed or ran out of time or turns | the builder |
-| it changed a protected path | the builder; or name the path in the spec and approve that |
+| it changed a protected path | the builder; or name the path in the plan and approve that |
 | a reviewer gave no usable verdict, or failed or ran out of time or turns | the reviews of the same commit; those that are done are kept |
 | what the reviewers read was changed meanwhile | the reviews |
 | the checked commit cannot be taken from the verify directory | the gates |
 | the local config changed while the gates ran | the gates, once you have looked at the local config |
-| the spec changed while the job was `ready` | `spec-ready`; `factory approve` is next, and nothing was pushed |
+| the plan changed while the job was `ready` | `plan-ready`; `factory approve` is next, and nothing was pushed |
 | the commit to publish could not be proven, even after its gates ran again | the gates |
 | the push or the PR failed | publishing, if the branch is unchanged, else the gates |
 
 Only the builder reads notes, so with a note a job goes back to the builder. If it
-got stuck at its spec, the note goes to who writes that. You can also edit the
-approved spec of a stuck job and `approve` it again.
+got stuck at its plan, the note goes to who writes that. You can also edit the
+approved plan of a stuck job and `approve` it again.
 
 ## Limits and cost
 
@@ -446,10 +446,10 @@ because the gateway failed, since that may not be because of them.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | success; that a job got stuck is no error of `run` or `spec` |
+| 0 | success; that a job got stuck is no error of `run` or `plan` |
 | 1 | error, or you stopped the command |
 | 2 | wrong arguments |
-| 3 | `init`, `spec`, `run` or `tui` without `BOB_API_KEY`, or a command that halted; one line says what to fix |
+| 3 | `init`, `plan`, `run` or `tui` without `BOB_API_KEY`, or a command that halted; one line says what to fix |
 
 ## Where files are
 
@@ -458,7 +458,7 @@ in `$XDG_STATE_HOME/factory/<repo>/<id>/`. `<repo>` comes from the URL of `origi
 Nothing of a job is written into your working tree, index or branches. The job's
 directory has:
 
-- `job.json`, `spec.md`, earlier specs that you rejected, `spec-events.jsonl`,
+- `job.json`, `plan.md`, earlier plans that you rejected, `plan-events.jsonl`,
   and `stuck.md`
 - `rounds/<n>/`: what the builder said (`build.md`), findings, the output of the
   gates, the reviews, and the steps' transcripts (`build.jsonl`,
@@ -479,7 +479,7 @@ the job is dropped, and so is what your repo keeps of the job's branch under
 **There is no isolation.** The agents run unattended, as you, with your files,
 your network and your logins. Their file tools stay inside the step's checkout,
 symlinks included: a link that leads outside it is refused. They also refuse a
-protected path unless the approved spec names it. But their `bash` tool runs any
+protected path unless the approved plan names it. But their `bash` tool runs any
 command with your rights, and is not held to the checkout. A builder that writes
 outside its clone through a command is not stopped. Protected paths, the fresh
 checkout and the reviewers guard what is published. They do not guard your

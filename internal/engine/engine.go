@@ -1,5 +1,5 @@
 // Package engine moves jobs from one stage to the next. Ordinary code decides
-// what happens; Bob only writes specs, code and reviews.
+// what happens; Bob only writes plans, code and reviews.
 //
 // # What is trusted
 //
@@ -52,10 +52,10 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/memory"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
 // Runner runs one agent step against the gateway.
@@ -176,7 +176,7 @@ func (f *fanout) Event(ev runtime.Event) {
 
 // The files and directories of a job, in its directory.
 const (
-	specFile  = "spec.md"
+	planFile  = "plan.md"
 	stuckFile = "stuck.md"
 	cloneDir  = "clone"
 	// verifyDir is the program's own repository, to verify the job in.
@@ -199,8 +199,8 @@ const (
 const defaultBase = "main"
 
 var (
-	// errNoSpec means the reply is not a spec.
-	errNoSpec = errors.New("the reply is not a valid spec")
+	// errNoPlan means the reply is not a plan.
+	errNoPlan = errors.New("the reply is not a valid plan")
 	// errBobTimeout means that a step ran longer than it may. A timeout of
 	// anything else is not the job's fault, or says itself that it is.
 	errBobTimeout = errors.New("the step was stopped")
@@ -631,7 +631,7 @@ func isOwnFault(err error) bool {
 	if errors.Is(err, runtime.ErrUnavailable) {
 		return false
 	}
-	for _, own := range []error{runtime.ErrTurnLimit, runtime.ErrFailed, errBobTimeout, errNoSpec, errBadVerdict, gitx.ErrClone} {
+	for _, own := range []error{runtime.ErrTurnLimit, runtime.ErrFailed, errBobTimeout, errNoPlan, errBadVerdict, gitx.ErrClone} {
 		if errors.Is(err, own) {
 			return true
 		}
@@ -677,7 +677,7 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 	// What continues the job once it has been reworked or approved.
 	proceed := "factory run"
 	if next == job.Queued {
-		proceed = "factory spec"
+		proceed = "factory plan"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Job %d is stuck: %s\n\nStage: %s\n\n## Why\n\n%s\n\n", j.ID, job.Title(j.Feature), j.Stage, strings.TrimSpace(reason))
@@ -689,12 +689,12 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 	case job.Building:
 		fmt.Fprintf(&b, "- Try again and tell the builder what to do: %s\n", note)
 	case job.Queued:
-		fmt.Fprintf(&b, "- Try again and say what the spec is to be like: %s\n", note)
+		fmt.Fprintf(&b, "- Try again and say what the plan is to be like: %s\n", note)
 	default:
 		fmt.Fprintf(&b, "- Tell the builder what to do: %s. Only the builder reads notes, so with one the job goes back to stage %s\n", note, job.Building)
 	}
-	if j.SpecHash != "" {
-		fmt.Fprintf(&b, "- Change the spec: edit %s, then `factory approve %d`, then `factory run`\n", e.path(j.ID, specFile), j.ID)
+	if j.PlanHash != "" {
+		fmt.Fprintf(&b, "- Change the plan: edit %s, then `factory approve %d`, then `factory run`\n", e.path(j.ID, planFile), j.ID)
 	}
 	fmt.Fprintf(&b, "- Give up on the job: `factory drop %d`\n", j.ID)
 	return b.String()
@@ -706,28 +706,28 @@ func (e *Engine) removeStuckFile(id int) error {
 	return removeFile(e.path(id, stuckFile))
 }
 
-// specCurrent tells whether spec.md is the spec that was approved. If not,
-// the caller moves the job back to spec-ready.
-func (e *Engine) specCurrent(ctx context.Context, h *job.Handle) (bool, error) {
+// planCurrent tells whether plan.md is the plan that was approved. If not,
+// the caller moves the job back to plan-ready.
+func (e *Engine) planCurrent(ctx context.Context, h *job.Handle) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	return e.specApproved(h.Job)
+	return e.planApproved(h.Job)
 }
 
-// specApproved is specCurrent for a job as it was read, also one in use.
-func (e *Engine) specApproved(j job.Job) (bool, error) {
-	data, err := os.ReadFile(e.path(j.ID, specFile))
+// planApproved is planCurrent for a job as it was read, also one in use.
+func (e *Engine) planApproved(j job.Job) (bool, error) {
+	data, err := os.ReadFile(e.path(j.ID, planFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if _, err := spec.Parse(string(data)); err != nil {
+	if _, err := plan.Parse(string(data)); err != nil {
 		return false, nil
 	}
-	return spec.Hash(data) == j.SpecHash, nil
+	return plan.Hash(data) == j.PlanHash, nil
 }
 
 // clonePath is the job's clone. It is an error if that is not a place in the

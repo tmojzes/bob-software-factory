@@ -14,9 +14,9 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
 const (
@@ -47,7 +47,7 @@ func (e *Engine) checkStep(ctx context.Context, h *job.Handle, cfg config.Config
 	if err != nil {
 		return e.giveUp(ctx, h, err)
 	}
-	_, approved, err := e.approvedSpec(h.Job)
+	_, approved, err := e.approvedPlan(h.Job)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -73,7 +73,7 @@ func (e *Engine) conclude(h *job.Handle, v verdict) error {
 		if err := e.writeFindings(h.Job, v.findings); err != nil {
 			return fmt.Errorf("job %d: %w", h.Job.ID, err)
 		}
-		return e.stick(h, "the job changed protected paths that the approved spec does not name: "+strings.Join(v.protected, ", "), job.Building)
+		return e.stick(h, "the job changed protected paths that the approved plan does not name: "+strings.Join(v.protected, ", "), job.Building)
 	case v.findings != "":
 		return e.failRound(h, v.findings)
 	}
@@ -87,7 +87,7 @@ func (e *Engine) conclude(h *job.Handle, v verdict) error {
 
 // verify does the work of checkStep. An error means there is no verdict. If
 // the round passes, the job has the commit that did, not saved yet.
-func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, approved spec.Spec) (verdict, error) {
+func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, clone *gitx.Clone, approved plan.Plan) (verdict, error) {
 	j := &h.Job
 	failed := func(findings string) (verdict, error) { return verdict{findings: findings}, nil }
 
@@ -268,7 +268,7 @@ func mergeAll(ctx context.Context, repo *gitx.Checkout, j job.Job, into []source
 
 // inspect looks for what the job may not change, then runs the checks. The
 // checkout is at j.Head.
-func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout, into []source, base, branch string, approved spec.Spec) (verdict, error) {
+func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout, into []source, base, branch string, approved plan.Plan) (verdict, error) {
 	j := &h.Job
 	pinned, err := e.pinned(ctx, base, branch)
 	if err != nil {
@@ -475,11 +475,11 @@ func checkedCurrent(h *job.Handle, head string) bool {
 	return head != "" && h.Job.CheckedHead == head
 }
 
-// notNamed returns the paths that the spec does not name as ones to change.
-func notNamed(paths []string, named []spec.ProtectedPath) []string {
+// notNamed returns the paths that the plan does not name as ones to change.
+func notNamed(paths []string, named []plan.ProtectedPath) []string {
 	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
 		path = strings.ToLower(path)
-		return slices.ContainsFunc(named, func(p spec.ProtectedPath) bool {
+		return slices.ContainsFunc(named, func(p plan.ProtectedPath) bool {
 			entry := strings.ToLower(p.Path)
 			return path == entry || strings.HasSuffix(entry, "/") && strings.HasPrefix(path, entry)
 		})
@@ -569,11 +569,11 @@ func protectedChanged(paths []string, dir string, into []source) string {
 			commands = append(commands, toFetch(dir, m.ref), "git merge "+m.ref)
 		}
 	}
-	text := "These protected paths were changed although the spec did not name them. Unless the current spec names one, " +
+	text := "These protected paths were changed although the plan did not name them. Unless the current plan names one, " +
 		"undo its change and commit that, with these commands, or `git rm` if it is new.\n\n"
 	if merged != nil {
-		text = "These protected paths were changed although the spec did not name them, by your branch merged with " +
-			strings.Join(merged, " and ") + ". Unless the current spec names one, undo its change and commit that, " +
+		text = "These protected paths were changed although the plan did not name them, by your branch merged with " +
+			strings.Join(merged, " and ") + ". Unless the current plan names one, undo its change and commit that, " +
 			"with these commands, which merge that first, or `git rm` if it is new.\n\n"
 	}
 	commands = append(commands, toFetch(dir, baseRef), "git checkout "+baseRef+" -- <path>")

@@ -18,7 +18,7 @@ func TestTesterRunsOnFailure(t *testing.T) {
 			rule{Match: "ROLE: builder", Responses: []answer{{Sh: work}}},
 			rule{Match: "ROLE: tester", Responses: []answer{{Final: digestText}}},
 		)
-		h := f.building(specText("T"))
+		h := f.building(planText("T"))
 		f.steps(h, job.Checking, job.Building)
 
 		asked := callsTo(t, "tester")
@@ -52,7 +52,7 @@ func TestTesterRunsOnFailure(t *testing.T) {
 	t.Run("passing checks ask no tester", func(t *testing.T) {
 		f := newFixture(t)
 		f.builder(answer{Sh: work})
-		h := f.building(specText("T"))
+		h := f.building(planText("T"))
 		f.steps(h, job.Checking, job.Reviewing)
 		if asked := callsTo(t, "tester"); len(asked) != 0 {
 			t.Errorf("tester was asked: %+v", asked)

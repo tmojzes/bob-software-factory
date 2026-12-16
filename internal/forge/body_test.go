@@ -35,7 +35,7 @@ func outcomes(commands ...string) []check.Outcome {
 func TestBodyOrder(t *testing.T) {
 	body := Body(Evidence{
 		Goal:          "Make downloads retry.",
-		SpecMD:        "# The spec\nDo the thing.",
+		PlanMD:        "# The plan\nDo the thing.",
 		ProtectedDiff: "diff --git a/.github/ci.yml b/.github/ci.yml\n+x",
 		Unproven:      []string{"retries are not tested", "timeouts are not tested"},
 		Checks:        []check.Outcome{{Command: "go test ./...", Duration: 2300 * time.Millisecond}, {Command: "go vet ./...", ExitCode: 1}, {Command: "sleep 99", ExitCode: -1, TimedOut: true}},
@@ -48,7 +48,7 @@ func TestBodyOrder(t *testing.T) {
 		"## Protected files changed", "+x",
 		"1 of 3 checks passed:", "`go vet ./...`: fail (exit 1)", "`sleep 99`: timed out",
 		"Reviews: correctness: APPROVE: fine", "security: REJECT: leaks",
-		"<summary>The full spec</summary>", "Do the thing.",
+		"<summary>The full plan</summary>", "Do the thing.",
 	}
 	last := -1
 	for _, want := range order {
@@ -71,7 +71,7 @@ func TestBodyOrder(t *testing.T) {
 func TestBodyMentionsNoJobFolder(t *testing.T) {
 	body := Body(Evidence{
 		Goal:       "Make downloads retry.",
-		SpecMD:     "# The spec\nDo the thing.",
+		PlanMD:     "# The plan\nDo the thing.",
 		Unproven:   []string{"retries are not tested"},
 		Checks:     []check.Outcome{{Command: "go test ./...", Duration: 2300 * time.Millisecond}, {Command: "go vet ./...", ExitCode: 1}},
 		CheckTails: map[string]string{"go vet ./...": strings.Repeat("vet output line\n", 5000)},
@@ -84,7 +84,7 @@ func TestBodyMentionsNoJobFolder(t *testing.T) {
 
 func TestBodyLeavesOutWhatIsNotThere(t *testing.T) {
 	body := Body(Evidence{Goal: "Do the thing."})
-	for _, want := range []string{"## Unproven behaviour", "Protected files", "checks passed", "Reviews:", "The full spec"} {
+	for _, want := range []string{"## Unproven behaviour", "Protected files", "checks passed", "Reviews:", "The full plan"} {
 		if strings.Contains(body, want) {
 			t.Errorf("body has %q without content:\n%s", want, body)
 		}
@@ -92,7 +92,7 @@ func TestBodyLeavesOutWhatIsNotThere(t *testing.T) {
 }
 
 func TestBodyHasNoSessionLink(t *testing.T) {
-	body := Body(Evidence{SpecMD: "x", Checks: outcomes("make"), Verdicts: map[string]string{"a": "APPROVE"}})
+	body := Body(Evidence{PlanMD: "x", Checks: outcomes("make"), Verdicts: map[string]string{"a": "APPROVE"}})
 	if strings.Contains(body, "claude.ai") || strings.Contains(body, "Claude-Session") {
 		t.Errorf("body mentions a session:\n%s", body)
 	}
@@ -121,14 +121,14 @@ var risky = regexp.MustCompile(`@[\p{L}\p{N}_]|#[0-9]|GH-[0-9]`)
 func TestBodyFencesOutputLongerThanAnyBacktickRun(t *testing.T) {
 	tail := "line\n````\nmore ``` here\n"
 	diff := "+++ b/x\n+```\n+@types/node #12\n"
-	spec := "# Spec\n`````\nnested\n"
+	plan := "# Plan\n`````\nnested\n"
 	body := Body(Evidence{
-		ProtectedDiff: diff, SpecMD: spec,
+		ProtectedDiff: diff, PlanMD: plan,
 		Checks:     outcomes("make test"),
 		CheckTails: map[string]string{"make test": tail},
 	})
 	for _, want := range []string{
-		"``````\n" + strings.TrimSuffix(spec, "\n") + "\n``````\n",
+		"``````\n" + strings.TrimSuffix(plan, "\n") + "\n``````\n",
 		"````diff\n" + strings.TrimSuffix(diff, "\n") + "\n````\n",
 		"`````\n" + strings.TrimSuffix(tail, "\n") + "\n`````\n",
 	} {
@@ -138,7 +138,7 @@ func TestBodyFencesOutputLongerThanAnyBacktickRun(t *testing.T) {
 	}
 	// Outside the fences that were just checked, nothing can notify or link.
 	rest := strings.NewReplacer(
-		"``````\n"+strings.TrimSuffix(spec, "\n")+"\n``````\n", "",
+		"``````\n"+strings.TrimSuffix(plan, "\n")+"\n``````\n", "",
 		"````diff\n"+strings.TrimSuffix(diff, "\n")+"\n````\n", "",
 		"`````\n"+strings.TrimSuffix(tail, "\n")+"\n`````\n", "",
 	).Replace(body)
@@ -335,11 +335,11 @@ func TestBodyKeepsTheGoalInert(t *testing.T) {
 	}
 }
 
-func evidenceOf(tails, diff, spec int) Evidence {
+func evidenceOf(tails, diff, plan int) Evidence {
 	e := Evidence{
 		Goal:          "Keep the goal in view.",
 		ProtectedDiff: strings.Repeat("+diff line\n", diff/11),
-		SpecMD:        strings.Repeat("spec line\n", spec/10),
+		PlanMD:        strings.Repeat("plan line\n", plan/10),
 		Checks:        outcomes("check one", "check two", "check three"),
 		CheckTails:    map[string]string{},
 		Verdicts:      map[string]string{"alpha": "APPROVE: ok\nreasons", "beta": "REJECT: no\nreasons"},
@@ -376,31 +376,31 @@ func TestBodyLimit(t *testing.T) {
 	}
 }
 
-func TestBodyCutsTailsThenSpecThenDiff(t *testing.T) {
+func TestBodyCutsTailsThenPlanThenDiff(t *testing.T) {
 	const full = "output line"
 	cases := []struct {
 		name                      string
-		tails, diff, spec         int
-		tailCut, diffCut, specCut bool
+		tails, diff, plan         int
+		tailCut, diffCut, planCut bool
 	}{
 		{"tails alone are too long", 300_000, 20_000, 20_000, true, false, false},
-		{"tails gone, spec too long, the diff stays", 3_000, 20_000, 100_000, true, false, true},
-		{"tails and spec gone, diff too long", 3_000, 100_000, 20_000, true, true, true},
+		{"tails gone, plan too long, the diff stays", 3_000, 20_000, 100_000, true, false, true},
+		{"tails and plan gone, diff too long", 3_000, 100_000, 20_000, true, true, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			e := evidenceOf(c.tails, c.diff, c.spec)
+			e := evidenceOf(c.tails, c.diff, c.plan)
 			body := Body(e)
 			fits(t, body)
 			mustKeep(t, body)
 			tailsKept := strings.Count(body, full) == strings.Count(strings.Join(mapValues(e.CheckTails), ""), full)
 			diffKept := strings.Count(body, "+diff line\n") == strings.Count(e.ProtectedDiff, "+diff line\n")
-			specKept := strings.Count(body, "spec line\n") == strings.Count(e.SpecMD, "spec line\n")
+			planKept := strings.Count(body, "plan line\n") == strings.Count(e.PlanMD, "plan line\n")
 			if c.tails == 0 {
 				tailsKept = true
 			}
-			if tailsKept == c.tailCut || diffKept == c.diffCut || specKept == c.specCut {
-				t.Errorf("kept tails %t, diff %t, spec %t; cut wanted %t, %t, %t", tailsKept, diffKept, specKept, c.tailCut, c.diffCut, c.specCut)
+			if tailsKept == c.tailCut || diffKept == c.diffCut || planKept == c.planCut {
+				t.Errorf("kept tails %t, diff %t, plan %t; cut wanted %t, %t, %t", tailsKept, diffKept, planKept, c.tailCut, c.diffCut, c.planCut)
 			}
 		})
 	}
@@ -438,12 +438,12 @@ func TestBodyCutsTheLargestTailFirstAndKeepsItsEnd(t *testing.T) {
 
 func TestBodyCountsUTF16(t *testing.T) {
 	e := evidenceOf(0, 0, 0)
-	e.SpecMD = strings.Repeat("😀", 40_000) // 40,000 characters, 80,000 UTF-16 units
+	e.PlanMD = strings.Repeat("😀", 40_000) // 40,000 characters, 80,000 UTF-16 units
 	body := Body(e)
 	fits(t, body)
 	mustKeep(t, body)
 	if !strings.Contains(body, "😀") {
-		t.Error("the whole spec was dropped")
+		t.Error("the whole plan was dropped")
 	}
 	if !utf8.ValidString(body) {
 		t.Error("the body is not valid UTF-8")

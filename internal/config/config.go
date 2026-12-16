@@ -259,7 +259,7 @@ func oldKeys(r raw) []string {
 			fix  string
 		}{
 			{m.Builder, "models.builder: rename it to models.worker"},
-			{m.SpecWriter, "models.spec-writer: remove it; plans and specs are written on models.manager"},
+			{m.SpecWriter, "models.spec-writer: remove it; plans are written on models.manager"},
 			{m.Tester, "models.tester: remove it; failed gates are read on models.manager"},
 		} {
 			if old.node.Kind != 0 {
@@ -285,7 +285,7 @@ func oldKeys(r raw) []string {
 	}
 	// An older factory had no manager.
 	if len(out)+len(limits) > 0 && (r.Models == nil || r.Models.Manager == nil) {
-		out = append(out, "models.manager: add it; it writes the specs and reads failed gates "+
+		out = append(out, "models.manager: add it; it writes the plans and reads failed gates "+
 			"(models.reviewer's model did that before, unless models.spec-writer or models.tester named another)")
 	}
 	out = append(out, limits...)

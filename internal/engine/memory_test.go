@@ -30,7 +30,7 @@ func TestMemoryPrimingAndLearning(t *testing.T) {
 	}})
 	f.runner.Reset()
 
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking)
 
 	// The fake gateway records the whole conversation, so the priming is in

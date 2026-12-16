@@ -32,7 +32,7 @@ type Request struct {
 	// ReadOnly leaves the write and bash tools out of the set.
 	ReadOnly bool
 	// Protected are the paths writes are refused on, and AllowedProtected the
-	// spec's allowances.
+	// plan's allowances.
 	Protected, AllowedProtected []string
 	// MaxTurns bounds the model responses. A value of zero or less is no
 	// limit.
@@ -449,7 +449,7 @@ func openStepTranscript(path string, resume bool) (*Transcript, error) {
 	tr, err := OpenTranscript(path)
 	if err != nil {
 		// A transcript that cannot be read is not a reason to halt the whole
-		// run: the spec says such a step starts over, primed with memory and
+		// run: the plan says such a step starts over, primed with memory and
 		// told that earlier work may exist. The caller's resume request keeps
 		// that telling; only this file is discarded.
 		return freshTranscript(path)

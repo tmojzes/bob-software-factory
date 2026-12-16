@@ -146,9 +146,9 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 	case err == nil:
 	case ctx.Err() != nil:
 		return err
-	case errors.Is(err, errSpecChanged):
+	case errors.Is(err, errPlanChanged):
 		// It was edited just now.
-		err = r.toSpecReady(h)
+		err = r.toPlanReady(h)
 	case errors.Is(err, errUnproven) && !r.unproven[j.ID]:
 		// Once, so that a proof that cannot be had does not cost any more.
 		r.unproven[j.ID] = true
@@ -167,22 +167,22 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 	return r.breaker(*j)
 }
 
-// advance does the next step of a job, if its spec is still the approved one.
+// advance does the next step of a job, if its plan is still the approved one.
 func (r *run) advance(ctx context.Context, h *job.Handle) error {
 	j := &h.Job
 	if err := r.killLeftovers(j.ID); err != nil {
 		return halt(ctx, h, err)
 	}
 	if j.Stage == job.Rework && j.Next == job.Queued {
-		// Its spec was never approved.
+		// Its plan was never approved.
 		return r.reenter(h)
 	}
-	current, err := r.specCurrent(ctx, h)
+	current, err := r.planCurrent(ctx, h)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
 	if !current {
-		return r.toSpecReady(h)
+		return r.toPlanReady(h)
 	}
 	cfg, err := r.fetchedConfig(ctx, r.base)
 	if err != nil {
@@ -196,7 +196,7 @@ func (r *run) advance(ctx context.Context, h *job.Handle) error {
 		r.announce(*j)
 	}
 	err = r.step(ctx, h, cfg)
-	if err == nil || ctx.Err() != nil || errors.Is(err, errSpecChanged) || errors.Is(err, errUnproven) ||
+	if err == nil || ctx.Err() != nil || errors.Is(err, errPlanChanged) || errors.Is(err, errUnproven) ||
 		stage != job.Approved && stage != job.Rework {
 		return err
 	}
@@ -240,12 +240,12 @@ func (r *run) step(ctx context.Context, h *job.Handle, cfg config.Config) error 
 	return fmt.Errorf("job %d: stage %s has no step", h.Job.ID, h.Job.Stage)
 }
 
-// toSpecReady sends a job whose spec has changed back to the owner. What has
+// toPlanReady sends a job whose plan has changed back to the owner. What has
 // been checked and reviewed no longer counts, and an open PR is outdated.
-func (e *Engine) toSpecReady(h *job.Handle) error {
+func (e *Engine) toPlanReady(h *job.Handle) error {
 	j := &h.Job
 	forgetResults(j)
-	j.Stage, j.Next, j.StuckReason = job.SpecReady, "", ""
+	j.Stage, j.Next, j.StuckReason = job.PlanReady, "", ""
 	j.PROutdated = j.PROutdated || j.PRURL != ""
 	if err := h.Save(); err != nil {
 		return fmt.Errorf("job %d: %w", j.ID, err)
@@ -253,7 +253,7 @@ func (e *Engine) toSpecReady(h *job.Handle) error {
 	if err := e.removeStuckFile(j.ID); err != nil {
 		return fmt.Errorf("job %d: %w", j.ID, err)
 	}
-	e.say("job %d: the spec has changed since it was approved, so it needs `factory approve %d`", j.ID, j.ID)
+	e.say("job %d: the plan has changed since it was approved, so it needs `factory approve %d`", j.ID, j.ID)
 	return nil
 }
 

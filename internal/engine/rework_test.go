@@ -69,10 +69,10 @@ func (p *pulls) Feedback(_ context.Context, _, url string) (string, error) {
 // stuckJob is a job that is stuck and would go on from next.
 func (f *fixture) stuckJob(next job.Stage) job.Job {
 	f.t.Helper()
-	j := f.specReady(specText("T"))
+	j := f.planReady(planText("T"))
 	f.giveClone(j)
 	f.change(j.ID, func(j *job.Job) {
-		j.Stage, j.Next, j.StuckReason, j.SpecHash = job.Stuck, next, "why", hashOf(specText("T"))
+		j.Stage, j.Next, j.StuckReason, j.PlanHash = job.Stuck, next, "why", hashOf(planText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
 		j.BuiltHead = git(f.t, f.path(j.ID, "clone"), "rev-parse", "HEAD")
 		j.Cost, j.BaseReturns = tokens(19), 2
@@ -84,9 +84,9 @@ func (f *fixture) stuckJob(next job.Stage) job.Job {
 // openJob is a job with an open PR, but without any of its work.
 func (f *fixture) openJob() job.Job {
 	f.t.Helper()
-	j := f.specReady(specText("T"))
+	j := f.planReady(planText("T"))
 	f.change(j.ID, func(j *job.Job) {
-		j.Stage, j.PRURL, j.SpecHash = job.PROpen, prURL(j.ID), hashOf(specText("T"))
+		j.Stage, j.PRURL, j.PlanHash = job.PROpen, prURL(j.ID), hashOf(planText("T"))
 		j.CheckedHead, j.CheckedBase, j.ReviewedHead = "checked", "base", "checked"
 		j.Cost = tokens(19)
 	})
@@ -152,14 +152,14 @@ func TestApproveRenews(t *testing.T) {
 	f := newFixture(t)
 	f.openJob()
 	f.change(1, func(j *job.Job) { j.BaseReturns = 2 })
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	if err := f.engine.Approve(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if j := f.job(1); j.RoundsLeft != 3 || j.BaseReturns != 0 || !j.PROutdated {
 		t.Errorf("job = %+v", j)
 	}
-	f.specReady(specText("T"))
+	f.planReady(planText("T"))
 	if err := f.engine.Approve(t.Context(), 2); err != nil || f.job(2).PROutdated {
 		t.Errorf("%v: a job without a PR has one that is outdated", err)
 	}
@@ -190,7 +190,7 @@ func TestReworkPR(t *testing.T) {
 	if pushes := f.pushes(); !slices.Equal(pushes, []string{first.CheckedHead, j.CheckedHead}) {
 		t.Errorf("pushes = %v", pushes)
 	}
-	// The reworked PR carries the same spec, checks and verdicts here, so its
+	// The reworked PR carries the same plan, checks and verdicts here, so its
 	// body may read the same; what must happen is that it was sent again.
 	edited := false
 	for _, c := range fakebin.GHCalls(t) {
@@ -203,7 +203,7 @@ func TestReworkPR(t *testing.T) {
 	}
 }
 
-// Where a job that got stuck goes on. A failed spec has a test of its own.
+// Where a job that got stuck goes on. A failed plan has a test of its own.
 func TestReworkReentry(t *testing.T) {
 	limit := []answer{{ErrorEvent: "limit", Cost: 1}}
 	for name, c := range map[string]struct {
@@ -269,19 +269,19 @@ func TestReworkReentry(t *testing.T) {
 	}
 }
 
-func TestReworkOfASpec(t *testing.T) {
+func TestReworkOfAPlan(t *testing.T) {
 	for _, note := range []string{"", "smaller"} {
 		f := newFixture(t)
-		f.script(answer{Final: "no"}, answer{Final: "no"}, answer{Final: specText("T")})
+		f.script(answer{Final: "no"}, answer{Final: "no"}, answer{Final: planText("T")})
 		f.add("feature")
 		write := func() {
 			t.Helper()
-			if err := f.engine.WriteSpecs(t.Context()); err != nil {
+			if err := f.engine.WritePlans(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 		}
 		write()
-		contains(t, readFile(t, f.path(1, "stuck.md")), "`factory rework 1`, then `factory spec`", "`factory rework 1 \"<note>\"`, then `factory spec`")
+		contains(t, readFile(t, f.path(1, "stuck.md")), "`factory rework 1`, then `factory plan`", "`factory rework 1 \"<note>\"`, then `factory plan`")
 		f.change(1, func(j *job.Job) { j.Cost, j.RejectReason = tokens(25), "earlier" })
 		j := f.mustRework(1, note)
 		want := "earlier"
@@ -294,25 +294,25 @@ func TestReworkOfASpec(t *testing.T) {
 		if len(calls(t)) != 2 || exists(f.path(1, "stuck.md")) {
 			t.Error("Bob was called, or stuck.md is still there")
 		}
-		contains(t, f.out.String(), "factory spec")
+		contains(t, f.out.String(), "factory plan")
 		write()
 		calls := calls(t)
 		if len(calls) != 3 {
 			t.Fatalf("calls = %+v", calls)
 		}
 		contains(t, calls[2].Prompt, want)
-		if j := f.job(1); j.Stage != job.SpecReady || j.SpecHash != "" {
+		if j := f.job(1); j.Stage != job.PlanReady || j.PlanHash != "" {
 			t.Errorf("job = %+v", j)
 		}
 	}
 }
 
-// What the owner says about a spec adds up until there is one.
+// What the owner says about a plan adds up until there is one.
 func TestReworkNoteAddsToTheReason(t *testing.T) {
 	f := newFixture(t)
 	no := answer{Final: "no"}
-	f.script(no, no, no, no, no, no, answer{Final: specText("T")})
-	f.specReady(specText("T"))
+	f.script(no, no, no, no, no, no, answer{Final: planText("T")})
+	f.planReady(planText("T"))
 	if err := f.engine.Reject(t.Context(), 1, "use X"); err != nil {
 		t.Fatal(err)
 	}
@@ -320,14 +320,14 @@ func TestReworkNoteAddsToTheReason(t *testing.T) {
 		{"and keep it small", "use X\n\nand keep it small"},
 		{"", "use X\n\nand keep it small"},
 	} {
-		if err := f.engine.WriteSpecs(t.Context()); err != nil {
+		if err := f.engine.WritePlans(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if j := f.mustRework(1, step.note); j.Stage != job.Queued || j.RejectReason != step.want {
 			t.Errorf("job = %+v", j)
 		}
 	}
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	f.change(1, func(j *job.Job) { j.RejectReason = "" })
@@ -372,9 +372,9 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		f.mustRework(1, "the note")
 		built(f, "the note")
 	})
-	t.Run("another spec", func(t *testing.T) {
+	t.Run("another plan", func(t *testing.T) {
 		f := stuck(t, answer{Final: pass})
-		writeFile(t, f.path(1, "spec.md"), specText("Other"))
+		writeFile(t, f.path(1, "plan.md"), planText("Other"))
 		if err := f.engine.Approve(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}
@@ -543,8 +543,8 @@ func TestStuckFileSaysWhereANoteGoes(t *testing.T) {
 func TestReworkWrongStage(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
-	f.specReady(specText("T"))
-	for _, stage := range []job.Stage{job.Queued, job.Specing, job.SpecReady, job.Approved, job.Rework, job.Building, job.Checking,
+	f.planReady(planText("T"))
+	for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Building, job.Checking,
 		job.Reviewing, job.Publishing, job.Done, job.Closed, job.Dropped} {
 		f.change(1, func(j *job.Job) { j.Stage, j.PRURL = stage, prURL(1) })
 		before := f.job(1)
@@ -577,7 +577,7 @@ func TestReworkPRRefused(t *testing.T) {
 	}{
 		"merged":      {func(_ *fixture, p *pulls) { p.states[prURL(1)] = "MERGED" }, "note", "factory status", nil, 1},
 		"closed":      {func(_ *fixture, p *pulls) { p.states[prURL(1)] = "CLOSED" }, "note", "factory status", nil, 1},
-		"spec edited": {func(f *fixture, p *pulls) { writeFile(f.t, f.path(1, "spec.md"), specText("Other")) }, "note", "factory approve 1", nil, 1},
+		"plan edited": {func(f *fixture, p *pulls) { writeFile(f.t, f.path(1, "plan.md"), planText("Other")) }, "note", "factory approve 1", nil, 1},
 		"nothing":     {func(_ *fixture, p *pulls) { p.feedback = "\n" }, " \n", "a note", nil, 2},
 		"state":       {func(_ *fixture, p *pulls) { p.errs["State"], p.feedback = down, "x" }, "note", "job 1", down, 1},
 		"feedback":    {func(_ *fixture, p *pulls) { p.errs["Feedback"] = down }, "note", "job 1", down, 2},

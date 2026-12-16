@@ -8,33 +8,33 @@ import (
 	"testing"
 
 	"github.com/tmojzes/bob-software-factory/internal/job"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
 
 func TestApproveBlockedByOpenQuestion(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(withQuestion("T"))
+	j := f.planReady(withQuestion("T"))
 	err := f.engine.Approve(t.Context(), j.ID)
 	if err == nil {
 		t.Fatal("no error")
 	}
 	contains(t, err.Error(), "How often?")
-	if got := f.job(j.ID); got.Stage != job.SpecReady || got.SpecHash != "" {
+	if got := f.job(j.ID); got.Stage != job.PlanReady || got.PlanHash != "" {
 		t.Errorf("job = %+v", got)
 	}
 }
 
 func TestApproveUsesFileOnDisk(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(withQuestion("T"))
+	j := f.planReady(withQuestion("T"))
 	edited := strings.Replace(withQuestion("T"), "  A:", "  A: three times", 1)
-	writeFile(t, f.path(j.ID, "spec.md"), edited)
+	writeFile(t, f.path(j.ID, "plan.md"), edited)
 	f.change(j.ID, func(j *job.Job) { j.Cost = tokens(1.5) })
 	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
 		t.Fatal(err)
 	}
 	got := f.job(j.ID)
-	if got.Stage != job.Approved || got.SpecHash != spec.Hash([]byte(edited)) {
+	if got.Stage != job.Approved || got.PlanHash != plan.Hash([]byte(edited)) {
 		t.Errorf("job = %+v", got)
 	}
 	if got.RoundsLeft != 3 || got.Cost != tokens(1.5) {
@@ -42,26 +42,26 @@ func TestApproveUsesFileOnDisk(t *testing.T) {
 	}
 }
 
-func TestApproveRefusesWhatIsNotASpec(t *testing.T) {
+func TestApproveRefusesWhatIsNotAPlan(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady("# T\n")
-	if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), "spec.md") {
+	j := f.planReady("# T\n")
+	if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), "plan.md") {
 		t.Errorf("err = %v", err)
 	}
-	if err := os.Remove(f.path(j.ID, "spec.md")); err != nil {
+	if err := os.Remove(f.path(j.ID, "plan.md")); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.engine.Approve(t.Context(), j.ID); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("err = %v", err)
 	}
-	if got := f.job(j.ID); got.Stage != job.SpecReady {
+	if got := f.job(j.ID); got.Stage != job.PlanReady {
 		t.Errorf("job = %+v", got)
 	}
 }
 
 func TestApproveRefusedWhenBusy(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(specText("T"))
+	j := f.planReady(planText("T"))
 	h := f.acquire(j.ID)
 	defer h.Release()
 	if err := f.engine.Approve(t.Context(), j.ID); !errors.Is(err, job.ErrBusy) {
@@ -77,10 +77,10 @@ func TestApproveRefusedWhenBusy(t *testing.T) {
 
 func TestApproveWrongStage(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(specText("T"))
-	for _, stage := range []job.Stage{job.Queued, job.Specing, job.Rework, job.Building, job.Checking,
+	j := f.planReady(planText("T"))
+	for _, stage := range []job.Stage{job.Queued, job.Planning, job.Rework, job.Building, job.Checking,
 		job.Reviewing, job.Publishing, job.Done, job.Closed, job.Dropped} {
-		f.change(j.ID, func(j *job.Job) { j.Stage = stage; j.SpecHash = "old" })
+		f.change(j.ID, func(j *job.Job) { j.Stage = stage; j.PlanHash = "old" })
 		if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), string(stage)) {
 			t.Errorf("%s: err = %v", stage, err)
 		}
@@ -90,13 +90,13 @@ func TestApproveWrongStage(t *testing.T) {
 	}
 }
 
-func TestApproveStuckNeedsChangedSpec(t *testing.T) {
+func TestApproveStuckNeedsChangedPlan(t *testing.T) {
 	for _, stage := range []job.Stage{job.Stuck, job.PROpen} {
 		t.Run(string(stage), func(t *testing.T) {
 			f := newFixture(t)
-			j := f.specReady(specText("T"))
+			j := f.planReady(planText("T"))
 			f.change(j.ID, func(j *job.Job) {
-				j.Stage, j.SpecHash = stage, spec.Hash([]byte(specText("T")))
+				j.Stage, j.PlanHash = stage, plan.Hash([]byte(planText("T")))
 				j.Head, j.CheckedHead, j.ReviewedHead = "head", "head", "head"
 				j.Cost = tokens(20)
 				if stage == job.Stuck {
@@ -108,25 +108,25 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 
 			err := f.engine.Approve(t.Context(), j.ID)
 			if err == nil {
-				t.Fatal("an unchanged spec was approved")
+				t.Fatal("an unchanged plan was approved")
 			}
 			contains(t, err.Error(), "factory rework 1")
 			if got := f.job(j.ID); got.Stage != stage || got.CheckedHead != "head" {
 				t.Errorf("job = %+v", got)
 			}
 
-			writeFile(t, f.path(j.ID, "spec.md"), withQuestion("T"))
+			writeFile(t, f.path(j.ID, "plan.md"), withQuestion("T"))
 			if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), "How often?") {
 				t.Errorf("err = %v", err)
 			}
 
-			changed := specText("Changed")
-			writeFile(t, f.path(j.ID, "spec.md"), changed)
+			changed := planText("Changed")
+			writeFile(t, f.path(j.ID, "plan.md"), changed)
 			if err := f.engine.Approve(t.Context(), j.ID); err != nil {
 				t.Fatal(err)
 			}
 			got := f.job(j.ID)
-			if got.Stage != job.Approved || got.SpecHash != spec.Hash([]byte(changed)) {
+			if got.Stage != job.Approved || got.PlanHash != plan.Hash([]byte(changed)) {
 				t.Errorf("job = %+v", got)
 			}
 			if got.Branch != before.Branch || got.Head != "head" {
@@ -145,33 +145,33 @@ func TestApproveStuckNeedsChangedSpec(t *testing.T) {
 	}
 }
 
-// The owner may edit the spec of a job that no run has started yet.
-func TestApproveEditedSpecOfApprovedJob(t *testing.T) {
+// The owner may edit the plan of a job that no run has started yet.
+func TestApproveEditedPlanOfApprovedJob(t *testing.T) {
 	f := newFixture(t)
 	j := f.approved()
 	f.change(j.ID, func(j *job.Job) { j.Cost, j.RoundsLeft = tokens(1.5), 1 })
 
 	err := f.engine.Approve(t.Context(), j.ID)
 	if err == nil {
-		t.Fatal("an unchanged spec was approved again")
+		t.Fatal("an unchanged plan was approved again")
 	}
 	contains(t, err.Error(), "job 1", "already approved", string(job.Approved))
-	if got := f.job(j.ID); got.Stage != job.Approved || got.SpecHash != hashOf(specText("T")) || got.RoundsLeft != 1 {
+	if got := f.job(j.ID); got.Stage != job.Approved || got.PlanHash != hashOf(planText("T")) || got.RoundsLeft != 1 {
 		t.Errorf("job = %+v", got)
 	}
 
-	writeFile(t, f.path(j.ID, "spec.md"), withQuestion("T"))
+	writeFile(t, f.path(j.ID, "plan.md"), withQuestion("T"))
 	if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), "How often?") {
 		t.Errorf("err = %v", err)
 	}
 
-	changed := specText("Changed")
-	writeFile(t, f.path(j.ID, "spec.md"), changed)
+	changed := planText("Changed")
+	writeFile(t, f.path(j.ID, "plan.md"), changed)
 	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
 		t.Fatal(err)
 	}
 	got := f.job(j.ID)
-	if got.Stage != job.Approved || got.SpecHash != hashOf(changed) {
+	if got.Stage != job.Approved || got.PlanHash != hashOf(changed) {
 		t.Errorf("job = %+v", got)
 	}
 	if got.RoundsLeft != 3 || got.Cost != tokens(1.5) {
@@ -182,7 +182,7 @@ func TestApproveEditedSpecOfApprovedJob(t *testing.T) {
 
 func TestApproveKeepsStuckFileUntilSaved(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(specText("T"))
+	j := f.planReady(planText("T"))
 	writeFile(t, f.path(j.ID, "stuck.md"), "stuck")
 	// A hook of the fetch makes saving fail after the job was read.
 	hook := filepath.Join(f.owner, ".git", "hooks", "reference-transaction")
@@ -202,7 +202,7 @@ func TestApproveKeepsStuckFileUntilSaved(t *testing.T) {
 
 func TestApproveStuckThatWasNeverApproved(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(specText("T"))
+	j := f.planReady(planText("T"))
 	f.change(j.ID, func(j *job.Job) { j.Stage, j.Next = job.Stuck, job.Queued })
 	err := f.engine.Approve(t.Context(), j.ID)
 	if err == nil {
@@ -211,17 +211,17 @@ func TestApproveStuckThatWasNeverApproved(t *testing.T) {
 	contains(t, err.Error(), "never approved", "factory rework 1")
 }
 
-func TestRejectReasonReachesNextSpec(t *testing.T) {
+func TestRejectReasonReachesNextPlan(t *testing.T) {
 	f := newFixture(t)
 	f.script(
-		answer{Final: specText("First")},
-		answer{Final: specText("Second")},
-		answer{Final: specText("Third")},
+		answer{Final: planText("First")},
+		answer{Final: planText("Second")},
+		answer{Final: planText("Third")},
 	)
 	f.add("feature")
 	write := func() {
 		t.Helper()
-		if err := f.engine.WriteSpecs(t.Context()); err != nil {
+		if err := f.engine.WritePlans(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -237,28 +237,28 @@ func TestRejectReasonReachesNextSpec(t *testing.T) {
 	write()
 	reject("covers the wrong client")
 	write()
-	contains(t, calls(t)[1].Prompt, "rejected the previous spec", "covers the wrong client")
+	contains(t, calls(t)[1].Prompt, "rejected the previous plan", "covers the wrong client")
 	reject("still too wide")
 	write()
 	contains(t, calls(t)[2].Prompt, "still too wide")
 
-	for name, title := range map[string]string{"spec.md": "Third", "spec.rejected-1.md": "First", "spec.rejected-2.md": "Second"} {
-		if got := readFile(t, f.path(1, name)); got != specText(title) {
+	for name, title := range map[string]string{"plan.md": "Third", "plan.rejected-1.md": "First", "plan.rejected-2.md": "Second"} {
+		if got := readFile(t, f.path(1, name)); got != planText(title) {
 			t.Errorf("%s = %q", name, got)
 		}
 	}
-	if j := f.job(1); j.Stage != job.SpecReady || j.RejectReason != "" {
+	if j := f.job(1); j.Stage != job.PlanReady || j.RejectReason != "" {
 		t.Errorf("job = %+v", j)
 	}
 }
 
 func TestRejectRefused(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(specText("T"))
+	j := f.planReady(planText("T"))
 	if err := f.engine.Reject(t.Context(), j.ID, " \n"); err == nil {
 		t.Error("a reason is required")
 	}
-	// Writing a new spec starts from a new clone, so it must not be possible
+	// Writing a new plan starts from a new clone, so it must not be possible
 	// for a job whose clone holds work.
 	for name, edit := range map[string]func(*job.Job){
 		"commits": func(j *job.Job) { j.Head = "abc" },
@@ -282,22 +282,22 @@ func TestRejectRefused(t *testing.T) {
 
 func TestRejectForgetsEarlierApproval(t *testing.T) {
 	f := newFixture(t)
-	j := f.specReady(specText("T"))
-	f.change(j.ID, func(j *job.Job) { j.SpecHash = "approved before it was edited" })
+	j := f.planReady(planText("T"))
+	f.change(j.ID, func(j *job.Job) { j.PlanHash = "approved before it was edited" })
 	if err := f.engine.Reject(t.Context(), j.ID, "why"); err != nil {
 		t.Fatal(err)
 	}
-	// Otherwise the rejected spec could be approved if the next one fails.
-	if got := f.job(j.ID); got.SpecHash != "" {
+	// Otherwise the rejected plan could be approved if the next one fails.
+	if got := f.job(j.ID); got.PlanHash != "" {
 		t.Errorf("job = %+v", got)
 	}
 }
 
 func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 	f := newFixture(t)
-	f.script(answer{Final: specText("T")})
+	f.script(answer{Final: planText("T")})
 	f.add("feature")
-	if err := f.engine.WriteSpecs(t.Context()); err != nil {
+	if err := f.engine.WritePlans(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -324,7 +324,7 @@ func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 	if exists(f.path(1, "clone")) {
 		t.Error("the clone is still there")
 	}
-	for _, name := range []string{"spec.md", "spec-events.jsonl", "job.json"} {
+	for _, name := range []string{"plan.md", "plan-events.jsonl", "job.json"} {
 		if !exists(f.path(1, name)) {
 			t.Errorf("%s is gone", name)
 		}
@@ -338,7 +338,7 @@ func TestDropRemovesCloneKeepsFiles(t *testing.T) {
 func TestDropAllowedFromAnyStageExceptDone(t *testing.T) {
 	f := newFixture(t)
 	f.add("feature")
-	for _, stage := range []job.Stage{job.Queued, job.Specing, job.SpecReady, job.Approved, job.Rework, job.Building,
+	for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Building,
 		job.Checking, job.Reviewing, job.Publishing, job.PROpen, job.Stuck, job.Closed, job.Done} {
 		f.change(1, func(j *job.Job) { j.Stage = stage })
 		writeFile(t, f.path(1, "clone/x"), "x")

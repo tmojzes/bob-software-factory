@@ -1,4 +1,4 @@
-package spec
+package plan
 
 import (
 	"reflect"
@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const fullSpec = `# Retry failed fetches
+const fullPlan = `# Retry failed fetches
 
 ## Goal
 Make the fetcher retry transient errors.
@@ -27,7 +27,7 @@ Two lines of goal.
 - Rate limits reset within a minute.
 
 ## Protected paths
-- internal/spec/: owned by the spec package
+- internal/plan/: owned by the plan package
 - .factory.yml: the factory's own config
 
 ## Open questions
@@ -79,11 +79,11 @@ func removeSection(md, heading string) string {
 }
 
 func TestParseFull(t *testing.T) {
-	got, err := Parse(fullSpec)
+	got, err := Parse(fullPlan)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	want := Spec{
+	want := Plan{
 		Title:      "Retry failed fetches",
 		Goal:       "Make the fetcher retry transient errors.\nTwo lines of goal.",
 		OutOfScope: "- Changing the cache.",
@@ -97,7 +97,7 @@ func TestParseFull(t *testing.T) {
 		},
 		Unproven: []string{"Rate limits reset within a minute."},
 		Protected: []ProtectedPath{
-			{Path: "internal/spec/", Reason: "owned by the spec package"},
+			{Path: "internal/plan/", Reason: "owned by the plan package"},
 			{Path: ".factory.yml", Reason: "the factory's own config"},
 		},
 		Unanswered: []string{"Should the cache be warmed?"},
@@ -110,7 +110,7 @@ func TestParseFull(t *testing.T) {
 func TestParseMissingSection(t *testing.T) {
 	for _, name := range sections {
 		t.Run(name, func(t *testing.T) {
-			_, err := Parse(removeSection(fullSpec, name))
+			_, err := Parse(removeSection(fullPlan, name))
 			if err == nil {
 				t.Fatalf("Parse without %q: no error", name)
 			}
@@ -122,7 +122,7 @@ func TestParseMissingSection(t *testing.T) {
 }
 
 func TestDuplicateSectionIsAnError(t *testing.T) {
-	md := fullSpec + "\n## Goal\nAgain.\n"
+	md := fullPlan + "\n## Goal\nAgain.\n"
 	_, err := Parse(md)
 	if err == nil || !strings.Contains(err.Error(), "## Goal") {
 		t.Fatalf("Parse with duplicate Goal: err = %v", err)
@@ -130,7 +130,7 @@ func TestDuplicateSectionIsAnError(t *testing.T) {
 }
 
 func TestProofMustMatchCriteria(t *testing.T) {
-	md := setSection(fullSpec, "Acceptance criteria",
+	md := setSection(fullPlan, "Acceptance criteria",
 		"1. one\n2. two\n3. three\n")
 	md = setSection(md, "Proof", "1. p1\n2. p2\n")
 	_, err := Parse(md)
@@ -140,7 +140,7 @@ func TestProofMustMatchCriteria(t *testing.T) {
 }
 
 func TestNoneIsEmpty(t *testing.T) {
-	md := setSection(fullSpec, "Out of scope", "- none")
+	md := setSection(fullPlan, "Out of scope", "- none")
 	md = setSection(md, "Unproven cloud behaviour", "- none")
 	md = setSection(md, "Protected paths", "- none")
 	md = setSection(md, "Open questions", "- none")
@@ -157,7 +157,7 @@ func TestNoneIsEmpty(t *testing.T) {
 }
 
 func TestNoCriteriaIsAnError(t *testing.T) {
-	md := setSection(fullSpec, "Acceptance criteria", "- none")
+	md := setSection(fullPlan, "Acceptance criteria", "- none")
 	md = setSection(md, "Proof", "- none")
 	if _, err := Parse(md); err == nil || !strings.Contains(err.Error(), "## Acceptance criteria") {
 		t.Fatalf("Parse with no criteria: err = %v", err)
@@ -165,14 +165,14 @@ func TestNoCriteriaIsAnError(t *testing.T) {
 }
 
 func TestEmptyGoalIsAnError(t *testing.T) {
-	md := setSection(fullSpec, "Goal", "\n")
+	md := setSection(fullPlan, "Goal", "\n")
 	if _, err := Parse(md); err == nil || !strings.Contains(err.Error(), "## Goal") {
 		t.Fatalf("Parse with empty goal: err = %v", err)
 	}
 }
 
 func TestApprovable(t *testing.T) {
-	md := setSection(fullSpec, "Open questions", "- Q: Which API?\n  A:\n")
+	md := setSection(fullPlan, "Open questions", "- Q: Which API?\n  A:\n")
 	got, err := Parse(md)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -181,7 +181,7 @@ func TestApprovable(t *testing.T) {
 		t.Fatalf("Approvable with empty answer: err = %v", err)
 	}
 
-	md = setSection(fullSpec, "Open questions", "- Q: Which API?\n  A: REST\n")
+	md = setSection(fullPlan, "Open questions", "- Q: Which API?\n  A: REST\n")
 	got, err = Parse(md)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -202,7 +202,7 @@ func TestProtectedRejectsWildAndEscape(t *testing.T) {
 	}
 	for name, line := range bad {
 		t.Run(name, func(t *testing.T) {
-			md := setSection(fullSpec, "Protected paths", line+"\n")
+			md := setSection(fullPlan, "Protected paths", line+"\n")
 			if _, err := Parse(md); err == nil {
 				t.Fatalf("Parse(%q): no error", line)
 			}
@@ -211,7 +211,7 @@ func TestProtectedRejectsWildAndEscape(t *testing.T) {
 }
 
 func TestToleratesFormatting(t *testing.T) {
-	md := strings.ReplaceAll(fullSpec, "\n", "\r\n")
+	md := strings.ReplaceAll(fullPlan, "\n", "\r\n")
 	md = strings.ReplaceAll(md, "1. Transient", "1)   Transient")
 	md = strings.ReplaceAll(md, "Rate limits reset within a minute.", "Rate limits reset within a minute.   ")
 	md += "\r\n\r\n"
@@ -227,7 +227,7 @@ func TestToleratesFormatting(t *testing.T) {
 }
 
 func TestFencedHeadingIsNotASection(t *testing.T) {
-	md := setSection(fullSpec, "Goal", "Show the layout:\n```md\n## Not a heading\n```\nDone.\n")
+	md := setSection(fullPlan, "Goal", "Show the layout:\n```md\n## Not a heading\n```\nDone.\n")
 	got, err := Parse(md)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -249,7 +249,7 @@ func TestExtractDropsPreamble(t *testing.T) {
 }
 
 func TestParseRequiresTitleFirst(t *testing.T) {
-	if _, err := Parse("Sure!\n" + fullSpec); err == nil {
+	if _, err := Parse("Sure!\n" + fullPlan); err == nil {
 		t.Fatal("Parse with preamble: no error")
 	}
 }

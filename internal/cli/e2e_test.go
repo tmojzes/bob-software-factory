@@ -155,9 +155,9 @@ auto-publish: true
 
 		p.must(0, "add", "retry downloads")
 		contains(t, p.must(0, "status").stdout, "1   retry downloads  queued  -      0\n")
-		p.must(0, "spec")
-		contains(t, p.must(0, "status").stdout, "spec-ready  -      250   approve spec\n")
-		if r := p.must(0, "show", "1"); !strings.Contains(r.stdout, specText("retry downloads")) {
+		p.must(0, "plan")
+		contains(t, p.must(0, "status").stdout, "plan-ready  -      250   approve plan\n")
+		if r := p.must(0, "show", "1"); !strings.Contains(r.stdout, planText("retry downloads")) {
 			t.Errorf("%v", r)
 		}
 		p.must(0, "approve", "1")
@@ -182,7 +182,7 @@ auto-publish: true
 
 		p.forge("MERGED")
 		contains(t, p.must(0, "status").stdout, "done")
-		if exists(p.path(1, "clone")) || exists(p.path(1, "verify")) || !exists(p.path(1, "spec.md")) {
+		if exists(p.path(1, "clone")) || exists(p.path(1, "verify")) || !exists(p.path(1, "plan.md")) {
 			t.Error("not cleaned up, or too much")
 		}
 	})
@@ -203,7 +203,7 @@ auto-publish: true
 		for _, feature := range []string{"fails its check", "weakens the Taskfile", "just works"} {
 			p.must(0, "add", feature)
 		}
-		p.must(0, "spec")
+		p.must(0, "plan")
 		p.must(0, "approve", "1", "2", "3")
 		p.must(0, "run")
 
@@ -245,7 +245,7 @@ auto-publish: true
 				answer{Sh: work},
 			)
 			p.must(0, "add", "retry downloads")
-			p.must(0, "spec")
+			p.must(0, "plan")
 			p.must(0, "approve", "1")
 			cmd, done := p.start("run")
 			pid := waitFor(t, begun)
@@ -308,7 +308,7 @@ func TestEndToEndLocalConfig(t *testing.T) {
 	p.forge("OPEN")
 
 	p.must(0, "add", "retry downloads")
-	p.must(0, "spec")
+	p.must(0, "plan")
 	p.must(0, "approve", "1")
 	r := p.must(0, "run")
 	contains(t, r.stdout, "using config "+filepath.Join(dir, "factory.yml"), prURL(1))

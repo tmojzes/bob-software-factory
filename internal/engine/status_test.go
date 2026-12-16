@@ -46,7 +46,7 @@ func (f *fixture) needs(id int) string {
 // records what is there to stay.
 var (
 	repositories = []string{"clone", "verify", "verify.new", "verify.old", "verify.index", "verify.push", "verify.push.left-123"}
-	records      = []string{"spec.md", "spec-events.jsonl", "rounds/1/findings.md", "verified/x", "clone.txt/x"}
+	records      = []string{"plan.md", "plan-events.jsonl", "rounds/1/findings.md", "verified/x", "clone.txt/x"}
 )
 
 // fill gives a job its files.
@@ -56,7 +56,7 @@ func (f *fixture) fill(id int) {
 		writeFile(f.t, f.path(id, filepath.Join(name, "dir", "x")), "x")
 	}
 	for _, name := range records {
-		writeFile(f.t, f.path(id, name), specText("T"))
+		writeFile(f.t, f.path(id, name), planText("T"))
 	}
 	writeFile(f.t, f.path(id, "stuck.md"), "stuck")
 	// As a check may leave it.
@@ -95,7 +95,7 @@ func TestSettle(t *testing.T) {
 		{job.PROpen, "OPEN", job.PROpen},
 		{job.Stuck, "MERGED", job.Done},
 		{job.Rework, "CLOSED", job.Closed},
-		{job.SpecReady, "MERGED", job.Done},
+		{job.PlanReady, "MERGED", job.Done},
 		{job.Dropped, "MERGED", job.Dropped},
 		{job.Closed, "MERGED", job.Closed},
 	} {
@@ -113,7 +113,7 @@ func TestSettle(t *testing.T) {
 			f.cleaned(id, c.want == job.Done || c.want == job.Closed)
 		}()
 	}
-	f.specReady(specText("T")) // without a PR
+	f.planReady(planText("T")) // without a PR
 	f.settle()
 	var asked []string
 	for id := 1; id <= 6; id++ {
@@ -188,7 +188,7 @@ func TestSettleWithoutGH(t *testing.T) {
 		t.Errorf("rows = %+v", rows)
 	}
 	// What needs no network is done all the same.
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	f.settle()
 	if !f.job(1).PROutdated {
 		t.Errorf("job = %+v", f.job(1))
@@ -394,19 +394,19 @@ func TestOutdatedPR(t *testing.T) {
 			t.Errorf("job = %+v, comments = %q", j, p.comments)
 		}
 	}
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	outdated(1)
-	contains(t, p.comments[0], "outdated", "spec")
-	if f.job(1).Stage != job.PROpen || f.needs(1) != "approve spec (PR outdated)" {
+	contains(t, p.comments[0], "outdated", "plan")
+	if f.job(1).Stage != job.PROpen || f.needs(1) != "approve plan (PR outdated)" {
 		t.Errorf("job = %+v, needs %q", f.job(1), f.needs(1))
 	}
 	// Edited back, and then again.
-	writeFile(t, f.path(1, "spec.md"), specText("T"))
+	writeFile(t, f.path(1, "plan.md"), planText("T"))
 	f.settle()
 	if j := f.job(1); j.PROutdated || j.OutdatedComment || f.needs(1) != "review PR" {
 		t.Errorf("job = %+v", j)
 	}
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	outdated(2)
 
 	if err := f.engine.Approve(t.Context(), 1); err != nil {
@@ -426,7 +426,7 @@ func TestOutdatedPR(t *testing.T) {
 	if len(p.comments) != 2 {
 		t.Errorf("comments = %q", p.comments)
 	}
-	if err := os.Remove(f.path(1, "spec.md")); err != nil {
+	if err := os.Remove(f.path(1, "plan.md")); err != nil {
 		t.Fatal(err)
 	}
 	outdated(3)
@@ -436,7 +436,7 @@ func TestOutdatedCommentIsTriedAgain(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
 	f.openJob()
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	p.errs["Comment"] = errors.New("try later")
 	f.settle()
 	if j := f.job(1); !j.PROutdated || j.OutdatedComment || j.Stage != job.PROpen {
@@ -456,7 +456,7 @@ func TestRunDuringAComment(t *testing.T) {
 	f := newFixture(t)
 	f.publishedJob()
 	p := f.pulls()
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	if err := f.engine.Approve(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
@@ -520,18 +520,18 @@ func TestJobChangesDuringAComment(t *testing.T) {
 	}
 }
 
-// Its spec is the one that the PR is for.
+// Its plan is the one that the PR is for.
 func TestReworkOfAPRThatIsNotOutdatedAnyMore(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
 	f.openJob()
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	p.errs["Comment"] = errors.New("try later")
 	f.settle()
 	delete(p.errs, "Comment")
 	f.openJob()
 	f.change(2, func(j *job.Job) { j.PROutdated, j.OutdatedComment = true, true })
-	writeFile(t, f.path(1, "spec.md"), specText("T"))
+	writeFile(t, f.path(1, "plan.md"), planText("T"))
 	for id := 1; id <= 2; id++ {
 		if j := f.mustRework(id, "note"); j.PROutdated || j.OutdatedComment {
 			t.Errorf("job = %+v", j)
@@ -547,7 +547,7 @@ func TestReworkOfAPRThatIsNotOutdatedAnyMore(t *testing.T) {
 func TestOutdatedCommentInAnyStage(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
-	stages := []job.Stage{job.SpecReady, job.Approved, job.Rework, job.Building, job.Checking, job.Reviewing, job.Publishing, job.Stuck}
+	stages := []job.Stage{job.PlanReady, job.Approved, job.Rework, job.Building, job.Checking, job.Reviewing, job.Publishing, job.Stuck}
 	for _, stage := range stages {
 		id := f.openJob().ID
 		f.change(id, func(j *job.Job) { j.Stage, j.PROutdated = stage, true })
@@ -561,7 +561,7 @@ func TestOutdatedCommentInAnyStage(t *testing.T) {
 		t.Errorf("%d comments, want %d", len(p.comments), len(stages))
 	}
 	for i, stage := range stages {
-		// Only for an open PR is the spec looked at.
+		// Only for an open PR is the plan looked at.
 		if j := f.job(i + 1); j.Stage != stage || !j.PROutdated || !j.OutdatedComment {
 			t.Errorf("job = %+v", j)
 		}
@@ -572,17 +572,17 @@ func TestRowsSaveThatThePRIsOutdated(t *testing.T) {
 	f := newFixture(t)
 	p := f.pulls()
 	f.openJob()
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
 	h := f.acquire(1)
-	if f.needs(1) != "approve spec (PR outdated)" || f.job(1).PROutdated {
+	if f.needs(1) != "approve plan (PR outdated)" || f.job(1).PROutdated {
 		t.Errorf("a job in use: job = %+v", f.job(1))
 	}
 	h.Release()
-	if f.needs(1) != "approve spec (PR outdated)" || !f.job(1).PROutdated || f.job(1).Stage != job.PROpen {
+	if f.needs(1) != "approve plan (PR outdated)" || !f.job(1).PROutdated || f.job(1).Stage != job.PROpen {
 		t.Errorf("job = %+v", f.job(1))
 	}
 	f.change(1, func(j *job.Job) { j.OutdatedComment = true })
-	writeFile(t, f.path(1, "spec.md"), specText("T"))
+	writeFile(t, f.path(1, "plan.md"), planText("T"))
 	if f.needs(1) != "review PR" || f.job(1).PROutdated || f.job(1).OutdatedComment {
 		t.Errorf("job = %+v", f.job(1))
 	}
@@ -595,13 +595,13 @@ func TestNeedsYou(t *testing.T) {
 	f := newFixture(t)
 	f.openJob()
 	for _, outdated := range []bool{false, true} {
-		for _, stage := range []job.Stage{job.Queued, job.Specing, job.SpecReady, job.Approved, job.Rework, job.Building, job.Checking,
+		for _, stage := range []job.Stage{job.Queued, job.Planning, job.PlanReady, job.Approved, job.Rework, job.Building, job.Checking,
 			job.Reviewing, job.Publishing, job.Ready, job.PROpen, job.Stuck, job.Done, job.Closed, job.Dropped} {
-			want := map[job.Stage]string{job.SpecReady: "approve spec", job.Ready: "open the PR (yours)", job.PROpen: "review PR", job.Stuck: "read stuck.md"}[stage]
-			writeFile(t, f.path(1, "spec.md"), specText("T"))
-			if outdated && (stage == job.SpecReady || stage == job.PROpen) {
-				want = "approve spec (PR outdated)"
-				writeFile(t, f.path(1, "spec.md"), specText("Other"))
+			want := map[job.Stage]string{job.PlanReady: "approve plan", job.Ready: "open the PR (yours)", job.PROpen: "review PR", job.Stuck: "read stuck.md"}[stage]
+			writeFile(t, f.path(1, "plan.md"), planText("T"))
+			if outdated && (stage == job.PlanReady || stage == job.PROpen) {
+				want = "approve plan (PR outdated)"
+				writeFile(t, f.path(1, "plan.md"), planText("Other"))
 			}
 			f.change(1, func(j *job.Job) { j.Stage, j.PROutdated = stage, outdated })
 			if got := f.needs(1); got != want {

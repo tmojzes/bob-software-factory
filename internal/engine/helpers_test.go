@@ -24,8 +24,8 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/gateway"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
 func TestMain(m *testing.M) {
@@ -374,10 +374,10 @@ func (f *fixture) rules(list ...rule) {
 	f.runner.Reset()
 }
 
-// script makes the fake gateway answer spec-writer calls in order.
+// script makes the fake gateway answer planner calls in order.
 func (f *fixture) script(responses ...answer) {
 	f.t.Helper()
-	f.rules(rule{Match: "ROLE: spec-writer", Responses: responses})
+	f.rules(rule{Match: "ROLE: planner", Responses: responses})
 }
 
 func (f *fixture) add(feature string) job.Job {
@@ -425,12 +425,12 @@ func (f *fixture) path(id int, name string) string {
 	return filepath.Join(f.store.Dir(id), name)
 }
 
-// specReady adds a job with the spec, as if Bob had written it.
-func (f *fixture) specReady(spec string) job.Job {
+// planReady adds a job with the plan, as if Bob had written it.
+func (f *fixture) planReady(plan string) job.Job {
 	f.t.Helper()
 	j := f.add("retry downloads")
-	writeFile(f.t, f.path(j.ID, "spec.md"), spec)
-	f.change(j.ID, func(j *job.Job) { j.Stage = job.SpecReady })
+	writeFile(f.t, f.path(j.ID, "plan.md"), plan)
+	f.change(j.ID, func(j *job.Job) { j.Stage = job.PlanReady })
 	return f.job(j.ID)
 }
 
@@ -505,8 +505,8 @@ func (f *fixture) orphan(id int, pidFile string) (ended func() bool) {
 	}
 }
 
-// specText is a valid spec without open questions.
-func specText(title string) string {
+// planText is a valid plan without open questions.
+func planText(title string) string {
 	return "# " + title + `
 
 ## Goal
@@ -532,9 +532,9 @@ Downloads are retried.
 `
 }
 
-// withQuestion is a spec whose open question has no answer.
+// withQuestion is a plan whose open question has no answer.
 func withQuestion(title string) string {
-	return strings.Replace(specText(title), "## Open questions\n- none", "## Open questions\n- Q: How often?\n  A:", 1)
+	return strings.Replace(planText(title), "## Open questions\n- none", "## Open questions\n- Q: How often?\n  A:", 1)
 }
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -623,14 +623,14 @@ func (f *fixture) checks(list string, replace ...string) {
 	f.cfg = nil
 }
 
-// building adds a job whose spec is approved and that is about to be built.
-func (f *fixture) building(specMD string) *job.Handle {
+// building adds a job whose plan is approved and that is about to be built.
+func (f *fixture) building(planMD string) *job.Handle {
 	f.t.Helper()
-	j := f.specReady(specMD)
+	j := f.planReady(planMD)
 	h := f.acquire(j.ID)
 	cfg := f.config()
 	f.giveClone(j)
-	h.Job.Stage, h.Job.SpecHash = job.Building, spec.Hash([]byte(specMD))
+	h.Job.Stage, h.Job.PlanHash = job.Building, plan.Hash([]byte(planMD))
 	h.Job.RoundsLeft = cfg.Limits.Rounds
 	if err := h.Save(); err != nil {
 		f.t.Fatal(err)
@@ -709,7 +709,7 @@ func (f *fixture) clone(args ...string) string {
 }
 
 func naming(path string) string {
-	return strings.Replace(specText("T"), "## Protected paths\n- none", "## Protected paths\n- "+path+": the job is about it", 1)
+	return strings.Replace(planText("T"), "## Protected paths\n- none", "## Protected paths\n- "+path+": the job is about it", 1)
 }
 
 // told runs the git commands of the findings of a round in the clone, as the
@@ -824,7 +824,7 @@ func (f *fixture) publishingJob() *job.Handle {
 func (f *fixture) jobThrough(stages ...job.Stage) *job.Handle {
 	f.t.Helper()
 	get := func() *job.Handle {
-		h := f.building(specText("T"))
+		h := f.building(planText("T"))
 		f.steps(h, stages...)
 		return h
 	}
@@ -862,7 +862,7 @@ func (f *fixture) jobThrough(stages ...job.Stage) *job.Handle {
 // approved adds a job that is approved, for a run to take.
 func (f *fixture) approved() job.Job {
 	f.t.Helper()
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	defer h.Release()
 	h.Job.Stage = job.Approved
 	if err := h.Save(); err != nil {
@@ -932,4 +932,4 @@ func sh(t *testing.T, dir, script string) {
 	}
 }
 
-func hashOf(specMD string) string { return spec.Hash([]byte(specMD)) }
+func hashOf(planMD string) string { return plan.Hash([]byte(planMD)) }

@@ -44,7 +44,7 @@ func TestReviewPasses(t *testing.T) {
 		if arg(c, "--disable-tool-groups") == "" || c.Resume || arg(c, "--max-turns") != "2" {
 			t.Errorf("request = %+v", c)
 		}
-		contains(t, c.Prompt, specText("T"), "+work", "- PASS `true`")
+		contains(t, c.Prompt, planText("T"), "+work", "- PASS `true`")
 	}
 	if got := readFile(t, f.path(1, "rounds/1/review-spec.md")); got != pass {
 		t.Errorf("review = %q", got)
@@ -416,11 +416,11 @@ func TestSavedReviewsOnlyCountForTheSame(t *testing.T) {
 			t.Errorf("%d calls", n)
 		}
 	})
-	t.Run("another spec", func(t *testing.T) {
+	t.Run("another plan", func(t *testing.T) {
 		f, h := setup(t)
 		f.set(h, func(j *job.Job) {
-			writeFile(t, f.path(1, "spec.md"), specText("Other"))
-			j.SpecHash = hashOf(specText("Other"))
+			writeFile(t, f.path(1, "plan.md"), planText("Other"))
+			j.PlanHash = hashOf(planText("Other"))
 		})
 		f.steps(h, job.Publishing)
 		if n := len(callsTo(t, "reviewer")); n != 6 {

@@ -30,6 +30,6 @@ func (a *app) skill(ctx context.Context, _ []string) error {
 	if err := writeNew(path, skillText, 0o600); err != nil {
 		return err
 	}
-	a.stdout.printf("wrote %s\nBob loads the skill in its next task. spec and run need BOB_API_KEY in Bob's environment: start Bob with the key exported.\n", path)
+	a.stdout.printf("wrote %s\nBob loads the skill in its next task. plan and run need BOB_API_KEY in Bob's environment: start Bob with the key exported.\n", path)
 	return nil
 }

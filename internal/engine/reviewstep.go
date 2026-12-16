@@ -16,10 +16,10 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/config"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
 // reviewAttempts is how often a reviewer may be asked: once and one retry.
@@ -77,14 +77,14 @@ func (r *reviewing) answered(res runtime.Result, err error) {
 
 // reviewStep has the reviewers judge the commit that passed the checks. It
 // may be repeated at any point: it makes the checkout that they read anew, and
-// keeps only reviews of the same commit, for the same spec, by the same
+// keeps only reviews of the same commit, for the same plan, by the same
 // instructions.
 func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	j := &h.Job
 	if err := e.killLeftovers(j.ID); err != nil {
 		return halt(ctx, h, err)
 	}
-	specMD, _, err := e.approvedSpec(*j)
+	planMD, _, err := e.approvedPlan(*j)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -126,7 +126,7 @@ func (e *Engine) reviewStep(ctx context.Context, h *job.Handle, cfg config.Confi
 		return halt(ctx, h, err)
 	}
 	e.say("job %d: reviewing, round %d", j.ID, j.Round)
-	if err := e.askAll(ctx, h, cfg, repo, specMD, reviewers); err != nil {
+	if err := e.askAll(ctx, h, cfg, repo, planMD, reviewers); err != nil {
 		return halt(ctx, h, err)
 	}
 	return e.concludeReview(ctx, h, repo, reviewers, cfg.AutoPublish)
@@ -323,7 +323,7 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*re
 // askAll asks the reviewers that have no review yet, and once more those
 // whose verdict cannot be used and those for whom Bob failed. How it went is
 // in the reviewers: an error means that it could not be recorded.
-func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, specMD string, reviewers []*reviewing) error {
+func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, planMD string, reviewers []*reviewing) error {
 	diff, err := repo.Diff(ctx, h.Job.CheckedBase)
 	if err != nil {
 		return err
@@ -339,7 +339,7 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, r
 		for _, r := range reviewers {
 			if attempt == 0 && r.message == "" || attempt > 0 && r.retriable() {
 				asked = append(asked, r)
-				prompts = append(prompts, prompt.Review(r.Reviewer, specMD, diff, report, r.problem()))
+				prompts = append(prompts, prompt.Review(r.Reviewer, planMD, diff, report, r.problem()))
 			}
 		}
 		if len(asked) == 0 {
@@ -437,7 +437,7 @@ type savedReview struct {
 
 // reviewOf is what a review is of. For anything else, it does not count.
 type reviewOf struct {
-	Head, Base, SpecHash string
+	Head, Base, PlanHash string
 	// Instructions is the hash of what the reviewer was told to look for.
 	Instructions string
 	// Config is the job's ConfigHash.
@@ -446,7 +446,7 @@ type reviewOf struct {
 
 // whatReviewed is what a review by r has to be of to count for the job.
 func whatReviewed(j job.Job, r review.Reviewer) reviewOf {
-	return reviewOf{Head: j.CheckedHead, Base: j.CheckedBase, SpecHash: j.SpecHash, Instructions: spec.Hash([]byte(r.Instructions)), Config: j.ConfigHash}
+	return reviewOf{Head: j.CheckedHead, Base: j.CheckedBase, PlanHash: j.PlanHash, Instructions: plan.Hash([]byte(r.Instructions)), Config: j.ConfigHash}
 }
 
 // reviewPath is a file of a reviewer in the job's round.

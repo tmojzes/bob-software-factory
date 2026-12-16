@@ -20,7 +20,7 @@ func (f *fixture) mergedJob() job.Job {
 	f.t.Helper()
 	f.forge()
 	f.bobs(works, nil)
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	defer h.Release()
 	f.steps(h, job.Checking)
 	f.upstream("theirs.txt", "x")

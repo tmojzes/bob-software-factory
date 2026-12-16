@@ -16,9 +16,9 @@ import (
 type Agent string
 
 const (
-	SpecWriter Agent = "spec-writer"
-	Builder    Agent = "builder"
-	Tester     Agent = "tester"
+	Planner Agent = "planner"
+	Builder Agent = "builder"
+	Tester  Agent = "tester"
 	// GateFinder reads a repo for `factory init` and proposes its gates.
 	GateFinder Agent = "gate-finder"
 )

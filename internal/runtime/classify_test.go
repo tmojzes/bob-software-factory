@@ -53,7 +53,7 @@ func TestAgentNames(t *testing.T) {
 		got  Agent
 		want string
 	}{
-		{SpecWriter, "spec-writer"},
+		{Planner, "planner"},
 		{Builder, "builder"},
 		{Tester, "tester"},
 		{Reviewer("spec"), "reviewer-spec"},

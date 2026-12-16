@@ -145,7 +145,7 @@ func starter(p proposal, base, model, profile, header string) (string, error) {
 		timeout += "m"
 	}
 	fmt.Fprintf(&b, "limits: { rounds: %d, step-timeout: %s, step-turns: %d }\n", l.Rounds, timeout, l.StepTurns)
-	b.WriteString("# A job changes these only if its spec allows it. .factory.yml, .factory/ and .github/workflows/ are always protected.\n")
+	b.WriteString("# A job changes these only if its plan allows it. .factory.yml, .factory/ and .github/workflows/ are always protected.\n")
 	paths := make([]string, len(p.Protected))
 	for i, path := range p.Protected {
 		paths[i] = path.Path

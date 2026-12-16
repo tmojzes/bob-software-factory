@@ -21,7 +21,7 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/gateway"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
 
 func TestMain(m *testing.M) { os.Exit(fakebin.Run(m)) }
@@ -214,7 +214,7 @@ func (f *fixture) path(id int, name string) string {
 	return filepath.Join(f.store().Dir(id), name)
 }
 
-// add adds a job as it would be in a stage, with a spec that was approved.
+// add adds a job as it would be in a stage, with a plan that was approved.
 func (f *fixture) add(feature string, stage job.Stage, edit ...func(*job.Job)) job.Job {
 	f.t.Helper()
 	store := f.store()
@@ -229,8 +229,8 @@ func (f *fixture) add(feature string, stage job.Stage, edit ...func(*job.Job)) j
 	defer h.Release()
 	h.Job.Stage = stage
 	if stage != job.Queued {
-		writeFile(f.t, f.path(j.ID, "spec.md"), specText(feature))
-		h.Job.SpecHash = spec.Hash([]byte(specText(feature)))
+		writeFile(f.t, f.path(j.ID, "plan.md"), planText(feature))
+		h.Job.PlanHash = plan.Hash([]byte(planText(feature)))
 	}
 	for _, e := range edit {
 		e(&h.Job)
@@ -279,10 +279,10 @@ func (f *fixture) rules(list ...rule) {
 	f.gw.Script(out...)
 }
 
-// script makes the fake gateway answer spec-writer calls in order.
+// script makes the fake gateway answer planner calls in order.
 func (f *fixture) script(responses ...answer) {
 	f.t.Helper()
-	f.rules(rule{Match: "ROLE: spec-writer", Responses: responses})
+	f.rules(rule{Match: "ROLE: planner", Responses: responses})
 }
 
 func fakegwRule(r rule) fakegw.Rule {
@@ -365,14 +365,14 @@ func failureResponse(stderr string) fakegw.Response {
 	return fakegw.Response{Status: status, Body: string(body)}
 }
 
-// bobs makes the fake gateway write specs, build and pass every review.
+// bobs makes the fake gateway write plans, build and pass every review.
 func (f *fixture) bobs(builder ...answer) {
 	f.t.Helper()
 	if builder == nil {
 		builder = []answer{{Sh: work, Cost: 0.5}}
 	}
 	f.rules(
-		rule{Match: "ROLE: spec-writer", Responses: []answer{{Final: specText("retry downloads"), Cost: 0.25}}},
+		rule{Match: "ROLE: planner", Responses: []answer{{Final: planText("retry downloads"), Cost: 0.25}}},
 		rule{Match: "ROLE: builder", Responses: builder},
 		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
 	)
@@ -427,7 +427,7 @@ func waitFor(t *testing.T, path string) string {
 	return ""
 }
 
-func specText(title string) string {
+func planText(title string) string {
 	return "# " + title + `
 
 ## Goal

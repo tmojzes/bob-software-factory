@@ -37,7 +37,7 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 		next, err = e.reentry(ctx, *j, note)
 	case job.PROpen:
 		notes, err = e.prNotes(ctx, h, note)
-		// The PR is for the current spec, or there is an error.
+		// The PR is for the current plan, or there is an error.
 		j.PROutdated, j.OutdatedComment = false, false
 	case job.Ready:
 		// The owner sends it back to the builder, with anything they said.
@@ -54,11 +54,11 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 
 	proceed := "factory run"
 	if next == job.Queued {
-		// There is no approved spec yet that a run could work from.
-		proceed = "factory spec"
+		// There is no approved plan yet that a run could work from.
+		proceed = "factory plan"
 		j.Stage, j.Next = job.Queued, ""
 		if note != "" {
-			// With a reason that no spec has answered yet.
+			// With a reason that no plan has answered yet.
 			j.RejectReason = strings.TrimSpace(j.RejectReason + "\n\n" + note)
 		}
 	} else {
@@ -119,12 +119,12 @@ func (e *Engine) prNotes(ctx context.Context, h *job.Handle, note string) ([]str
 	if state != prOpen {
 		return nil, fmt.Errorf("its PR is %s: use `factory status`", strings.ToLower(state))
 	}
-	current, err := e.specCurrent(ctx, h)
+	current, err := e.planCurrent(ctx, h)
 	if err != nil {
 		return nil, err
 	}
 	if !current {
-		return nil, fmt.Errorf("its spec has changed since it was approved: approve it first, with `factory approve %d`", h.Job.ID)
+		return nil, fmt.Errorf("its plan has changed since it was approved: approve it first, with `factory approve %d`", h.Job.ID)
 	}
 	feedback, err := e.Forge.Feedback(ctx, e.Owner.Dir, url)
 	if err != nil {

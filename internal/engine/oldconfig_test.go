@@ -102,7 +102,7 @@ func TestOldConfigStopsWork(t *testing.T) {
 			drop := setup(f)
 			f.bobs(nil, nil)
 			f.approved()
-			f.specReady(specText("T"))
+			f.planReady(planText("T"))
 			named := drop()
 			for what, err := range map[string]error{"Run": f.engine.Run(t.Context()), "Approve": f.engine.Approve(t.Context(), 2)} {
 				// A halted run says on a line of its own to run again.
@@ -111,7 +111,7 @@ func TestOldConfigStopsWork(t *testing.T) {
 					t.Errorf("%s: err = %q, want one line naming %s once, and the fix", what, err, named)
 				}
 			}
-			if one, two := f.job(1), f.job(2); one.Stage != job.Approved || two.Stage != job.SpecReady {
+			if one, two := f.job(1), f.job(2); one.Stage != job.Approved || two.Stage != job.PlanReady {
 				t.Errorf("jobs = %+v, %+v", one, two)
 			}
 			if n := len(calls(t)); n != 0 {

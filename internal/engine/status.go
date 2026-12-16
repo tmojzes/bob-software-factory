@@ -8,9 +8,9 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
 
-// outdatedText is the comment on a PR that is not for the current spec.
-const outdatedText = "This pull request is outdated: its spec has been changed, and the change is not in here yet. " +
-	"Please do not merge it. It will be updated once the changed spec has been approved, built, checked and reviewed."
+// outdatedText is the comment on a PR that is not for the current plan.
+const outdatedText = "This pull request is outdated: its plan has been changed, and the change is not in here yet. " +
+	"Please do not merge it. It will be updated once the changed plan has been approved, built, checked and reviewed."
 
 // Settle brings the jobs that have a PR up to date with it. If it was merged
 // or closed, so the job is done or closed, and what it no longer needs is
@@ -144,13 +144,13 @@ func (e *Engine) finishCleanup(ctx context.Context, id int) error {
 	})
 }
 
-// outdated tells whether a job has a PR that is not for its current spec. No
-// step looks at the spec while the PR is open, so that is done here.
+// outdated tells whether a job has a PR that is not for its current plan. No
+// step looks at the plan while the PR is open, so that is done here.
 func (e *Engine) outdated(j job.Job) bool {
 	if j.Stage != job.PROpen {
 		return j.PROutdated
 	}
-	current, err := e.specApproved(j)
+	current, err := e.planApproved(j)
 	if err != nil {
 		e.warn(j.ID, err)
 		return j.PROutdated
@@ -231,10 +231,10 @@ func (e *Engine) Rows(ctx context.Context) ([]Row, error) {
 
 func needsYou(j job.Job) string {
 	switch {
-	case j.PROutdated && (j.Stage == job.SpecReady || j.Stage == job.PROpen):
-		return "approve spec (PR outdated)"
-	case j.Stage == job.SpecReady:
-		return "approve spec"
+	case j.PROutdated && (j.Stage == job.PlanReady || j.Stage == job.PROpen):
+		return "approve plan (PR outdated)"
+	case j.Stage == job.PlanReady:
+		return "approve plan"
 	case j.Stage == job.Ready:
 		return "open the PR (yours)"
 	case j.Stage == job.PROpen:

@@ -69,10 +69,10 @@ var commands = []command{
 	{name: "init", args: "[--local] [--model ID] [--profile P]", help: "write a starter .factory.yml (or with --local one outside the repo); a model reads the repo and proposes the gates; ID is the model of every agent role; P is bob or litellm", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true, takesModel: true},
 	{name: "skill", help: "install the Bob skill that drives the factory", run: (*app).skill, stopped: "stopped: no SKILL.md was written"},
 	{name: "add", args: `"<feature>"`, help: "queue a feature", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added"},
-	{name: "spec", help: "write specs for every queued job", run: (*app).spec},
-	{name: "show", args: "<id>", help: "print the job's files, spec first", takes: [2]int{1, 1}, run: (*app).show},
-	{name: "approve", args: "<id>...", help: "approve specs", takes: [2]int{1, -1}, run: (*app).approve},
-	{name: "reject", args: `<id> "<why>"`, help: "back to queued; next `spec` run uses the reason", takes: [2]int{2, 2}, run: (*app).reject},
+	{name: "plan", help: "write plans for every queued job", run: (*app).plan},
+	{name: "show", args: "<id>", help: "print the job's files, plan first", takes: [2]int{1, 1}, run: (*app).show},
+	{name: "approve", args: "<id>...", help: "approve plans", takes: [2]int{1, -1}, run: (*app).approve},
+	{name: "reject", args: `<id> "<why>"`, help: "back to queued; next `plan` run uses the reason", takes: [2]int{2, 2}, run: (*app).reject},
 	{name: "run", help: "work through approved jobs, oldest first", run: (*app).run},
 	{name: "tui", help: "watch the jobs live, and run them there", run: (*app).tui, stopped: "stopped: the tui closed, and the jobs stay where they are"},
 	{name: "publish", args: "<id>...", help: "open the PRs of ready jobs", takes: [2]int{1, -1}, run: (*app).publish},
@@ -351,11 +351,11 @@ func (a *app) add(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	a.stdout.printf("job %d: queued: %s. `factory spec` writes its spec\n", j.ID, job.Title(feature))
+	a.stdout.printf("job %d: queued: %s. `factory plan` writes its plan\n", j.ID, job.Title(feature))
 	return nil
 }
 
-func (a *app) spec(ctx context.Context, _ []string) error {
+func (a *app) plan(ctx context.Context, _ []string) error {
 	if err := checkKey(); err != nil {
 		return err
 	}
@@ -366,14 +366,14 @@ func (a *app) spec(ctx context.Context, _ []string) error {
 	if err := a.useGateway(ctx, e); err != nil {
 		return err
 	}
-	err = e.WriteSpecs(ctx)
+	err = e.WritePlans(ctx)
 	if err == nil && !a.stdout.used {
-		a.stdout.printf("nothing to do: no job waits for its spec, see `factory status`\n")
+		a.stdout.printf("nothing to do: no job waits for its plan, see `factory status`\n")
 	}
 	if err == nil {
 		return nil
 	}
-	return stepError(err, "spec")
+	return stepError(err, "plan")
 }
 
 func (a *app) approve(ctx context.Context, args []string) error {
@@ -423,7 +423,7 @@ func (a *app) onJob(ctx context.Context, name, arg string, do func(e *engine.Eng
 
 func (a *app) reject(ctx context.Context, args []string) error {
 	if strings.TrimSpace(args[1]) == "" {
-		return usageError("say why: the next spec is written from that")
+		return usageError("say why: the next plan is written from that")
 	}
 	return a.onJob(ctx, "reject", args[0], func(e *engine.Engine, id int) error { return e.Reject(ctx, id, args[1]) })
 }
@@ -442,8 +442,8 @@ func (a *app) drop(ctx context.Context, args []string) error {
 
 // usableIn are the stages in which the commands about a job can be used.
 var usableIn = map[string][]job.Stage{
-	"approve": {job.SpecReady, job.Approved, job.Stuck, job.PROpen},
-	"reject":  {job.SpecReady},
+	"approve": {job.PlanReady, job.Approved, job.Stuck, job.PROpen},
+	"reject":  {job.PlanReady},
 	"rework":  {job.Stuck, job.Ready, job.PROpen},
 	"publish": {job.Ready},
 }
@@ -473,9 +473,9 @@ func withNext(store *job.Store, id int, name string, err error) error {
 // nextFor is the command with which a job goes on.
 func nextFor(j job.Job) string {
 	switch j.Stage {
-	case job.Queued, job.Specing:
-		return "`factory spec` writes its spec"
-	case job.SpecReady:
+	case job.Queued, job.Planning:
+		return "`factory plan` writes its plan"
+	case job.PlanReady:
 		return fmt.Sprintf("`factory approve %d` is next", j.ID)
 	case job.Ready:
 		return fmt.Sprintf("`factory publish %d` opens its PR", j.ID)

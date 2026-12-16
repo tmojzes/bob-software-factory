@@ -39,7 +39,7 @@ type proof struct {
 	repo       *gitx.Checkout
 	// cfg is the config that the commit was checked with.
 	cfg      config.Config
-	specMD   string
+	planMD   string
 	goal     string
 	unproven []string
 	outcomes []check.Outcome
@@ -119,19 +119,19 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 	if j.ReviewedHead != j.CheckedHead {
 		return missing("%s has passed the checks, but the reviewers have passed %q", j.CheckedHead, j.ReviewedHead)
 	}
-	current, err := e.specCurrent(ctx, h)
+	current, err := e.planCurrent(ctx, h)
 	if err != nil {
 		return proof{}, err
 	}
 	if !current {
-		return proof{}, errSpecChanged
+		return proof{}, errPlanChanged
 	}
 	p := proof{head: j.CheckedHead, base: j.CheckedBase, repo: &gitx.Checkout{Dir: e.path(j.ID, verifyDir)}, messages: map[string]string{}}
-	specMD, approved, err := e.approvedSpec(j)
+	planMD, approved, err := e.approvedPlan(j)
 	if err != nil {
 		return proof{}, err
 	}
-	p.specMD, p.goal, p.unproven = specMD, approved.Goal, slices.Clone(approved.Unproven)
+	p.planMD, p.goal, p.unproven = planMD, approved.Goal, slices.Clone(approved.Unproven)
 
 	after, err := p.repo.After(ctx)
 	if ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout) {
@@ -349,7 +349,7 @@ func (e *Engine) body(ctx context.Context, p proof) (string, error) {
 		}
 	}
 	return forge.Body(forge.Evidence{
-		SpecMD:        p.specMD,
+		PlanMD:        p.planMD,
 		Goal:          p.goal,
 		ProtectedDiff: diff,
 		Unproven:      p.unproven,

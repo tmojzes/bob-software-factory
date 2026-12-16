@@ -22,9 +22,9 @@ const maxBody = 65_000
 const maxCommand = 300
 
 // Evidence is what the owner reads to decide on a PR. Everything in it is
-// data: the spec, command output and Bob's words are shown, never obeyed.
+// data: the plan, command output and Bob's words are shown, never obeyed.
 type Evidence struct {
-	SpecMD, Goal, ProtectedDiff string
+	PlanMD, Goal, ProtectedDiff string
 	Unproven                    []string
 	Checks                      []check.Outcome
 	// CheckTails holds the end of each check's output, by command.
@@ -36,7 +36,7 @@ type Evidence struct {
 
 // Body writes the PR description for e. It is at most 65,000 characters, by
 // Go's count and by GitHub's. When the evidence is longer, output tails are
-// cut first (largest first), then the spec, then the protected diff; each
+// cut first (largest first), then the plan, then the protected diff; each
 // says that it was cut. The checks line, the verdicts, the unproven behaviour
 // and the goal stay, unless they alone are too long, and then verdicts
 // shrink to their first line, and after that the lists say how many items
@@ -134,7 +134,7 @@ func (c *cut) note(dropped int) string {
 type layout struct {
 	e                          Evidence
 	tails                      map[int]*cut // by index in e.Checks
-	diff, spec                 *cut
+	diff, plan                 *cut
 	verdictsShort              bool
 	unprovenShown, checksShown int // -1 shows all
 }
@@ -144,7 +144,7 @@ func newLayout(e Evidence) *layout {
 		e:             e,
 		tails:         map[int]*cut{},
 		diff:          newCut(e.ProtectedDiff, "Protected diff", false),
-		spec:          newCut(e.SpecMD, "Spec", false),
+		plan:          newCut(e.PlanMD, "Plan", false),
 		unprovenShown: -1,
 		checksShown:   -1,
 	}
@@ -163,7 +163,7 @@ func newLayout(e Evidence) *layout {
 func (l *layout) fits() bool { return size(l.render()) <= maxBody }
 
 // cutOrder lists what may be cut, in the order of cutting: tails by size,
-// largest first, then the spec, then the protected diff, which is the last
+// largest first, then the plan, then the protected diff, which is the last
 // thing the owner should lose.
 func (l *layout) cutOrder() []*cut {
 	var tails []*cut
@@ -171,7 +171,7 @@ func (l *layout) cutOrder() []*cut {
 		tails = append(tails, c)
 	}
 	sort.SliceStable(tails, func(i, j int) bool { return len(tails[i].text) > len(tails[j].text) })
-	return append(tails, l.spec, l.diff)
+	return append(tails, l.plan, l.diff)
 }
 
 // cutToFit cuts c as little as it takes to make the body fit and reports
@@ -250,13 +250,13 @@ func (l *layout) render() string {
 	if s := l.verdicts(); s != "" {
 		sections = append(sections, s)
 	}
-	if len(l.spec.text) > 0 {
-		kept, dropped := l.spec.kept()
-		s := "<details>\n<summary>The full spec</summary>\n\n"
+	if len(l.plan.text) > 0 {
+		kept, dropped := l.plan.kept()
+		s := "<details>\n<summary>The full plan</summary>\n\n"
 		if kept != "" {
 			s += fenced(kept, "")
 		}
-		sections = append(sections, s+l.spec.note(dropped)+"\n</details>\n")
+		sections = append(sections, s+l.plan.note(dropped)+"\n</details>\n")
 	}
 	return strings.Join(sections, "\n")
 }

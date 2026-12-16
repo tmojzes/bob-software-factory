@@ -2,14 +2,14 @@
 name: factory
 description: >
   Use when the user wants to drive the factory: queue a feature for the
-  repository, have its spec written, see what the factory is doing, approve
-  or reject a spec, publish a job that is ready, start or watch a build,
+  repository, have its plan written, see what the factory is doing, approve
+  or reject a plan, publish a job that is ready, start or watch a build,
   rework or drop a job, or open its pull requests.
 ---
 
 The factory builds features of a repository on its own: `factory` is its
 command line. The agents are models on the Bob gateway, which the factory
-calls itself. The user is the only one who approves a spec, publishes a ready
+calls itself. The user is the only one who approves a plan, publishes a ready
 job, reviews a pull request, or drops a job. A job either goes on by itself or
 gets stuck with a written reason; when it needs the user, say what `factory
 show` prints.
@@ -19,10 +19,10 @@ show` prints.
 Run these with the command tool, in the repo the user is in:
 
     factory add "<feature>"      queue a feature
-    factory spec                 have the spec writer write the spec of every queued job
-    factory show <id>            read the job's files, spec first
-    factory approve <id>...      approve specs
-    factory reject <id> "<why>"  have the spec written again, with your reason
+    factory plan                 have the planner write the plan of every queued job
+    factory show <id>            read the job's files, plan first
+    factory approve <id>...      approve plans
+    factory reject <id> "<why>"  have the plan written again, with your reason
     factory run                  work through all approved jobs, oldest first
     factory status               list the jobs, and see which ones need you
     factory publish <id>...      open the PRs of ready jobs
@@ -35,7 +35,7 @@ so it is not for the command tool.
 
 ## Rules
 
-- Before `factory approve`, always show the spec — its path, what gets
+- Before `factory approve`, always show the plan — its path, what gets
   built, the open questions — and run approve only when the user said so in
   this conversation. The same for `publish`, rework notes and `drop`.
 - A job at `ready` has passed its gates and every reviewer, and waits for
@@ -44,7 +44,7 @@ so it is not for the command tool.
   dir>`, and `job.json` there has `CheckedBase`) and the reviews and gates
   that `factory show` prints — then offer `factory publish <id>`, and run it
   only when the user said so in this conversation.
-- Start `run`, `spec` and `init` detached, never as one blocking call: a
+- Start `run`, `plan` and `init` detached, never as one blocking call: a
   foreground command is killed after its timeout, and that kills the
   command's process group mid-step. Use the command tool's background mode,
   which detaches and captures output to files, or `nohup` with stdout and
@@ -52,7 +52,7 @@ so it is not for the command tool.
   `status` and `drop` are quick and run in the foreground.
 - If a `run` answers "another factory run is active", that is fine: say so.
 - When the tool reports that a background command finished, run
-  `factory status` once and say what changed — spec-ready (show the spec),
+  `factory status` once and say what changed — plan-ready (show the plan),
   ready (show the diff summary, and offer `factory publish <id>`), stuck
   (what `show` prints), pr-open (the link `show` prints), done. Also run
   `status` and report whenever the user asks.
@@ -62,8 +62,8 @@ so it is not for the command tool.
   limit.
 - Retry `approve` and `rework` that answer "try again later": the run holds
   that job for at most one step.
-- If `init`, `spec`, `run` or `tui` says the key is missing, say that
+- If `init`, `plan`, `run` or `tui` says the key is missing, say that
   `BOB_API_KEY`, the key for the gateway, must be set in the environment.
   `init` needs it too: a model reads the repo to propose the gates.
-- Do not edit a spec, `.factory.yml`, or anything under `.factory/` unless
+- Do not edit a plan, `.factory.yml`, or anything under `.factory/` unless
   the user asks for exactly that.

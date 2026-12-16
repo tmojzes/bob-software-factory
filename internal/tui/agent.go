@@ -24,9 +24,9 @@ const (
 )
 
 // The names of the files the engine gives a step's transcript, in the job's
-// directory: specstep.go, buildstep.go and checkstep.go.
+// directory: planstep.go, buildstep.go and checkstep.go.
 const (
-	specTranscript   = "spec-events.jsonl"
+	planTranscript   = "plan-events.jsonl"
 	buildTranscript  = "build.jsonl"
 	testerTranscript = "tester.jsonl"
 )
@@ -107,13 +107,13 @@ type stepTranscript struct {
 func stepTranscripts(store *job.Store, j job.Job, running bool) []stepTranscript {
 	var steps []stepTranscript
 	// The stage whose step a run is in now, if one is.
-	liveSpec := running && j.Stage == job.Specing
+	livePlan := running && j.Stage == job.Planning
 	liveBuild := running && j.Stage == job.Building
 	liveTester := running && j.Stage == job.Checking
 	liveReviews := running && j.Stage == job.Reviewing
 
-	if !liveSpec {
-		steps = append(steps, stepTranscript{"spec", filepath.Join(store.Dir(j.ID), specTranscript)})
+	if !livePlan {
+		steps = append(steps, stepTranscript{"plan", filepath.Join(store.Dir(j.ID), planTranscript)})
 	}
 	for round := 1; round <= j.Round; round++ {
 		dir := store.RoundDir(j.ID, round)

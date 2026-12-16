@@ -14,15 +14,15 @@ import (
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/prompt"
-	"github.com/tmojzes/bob-software-factory/internal/spec"
 )
 
 func TestChecksPass(t *testing.T) {
 	f := newFixture(t)
 	f.checks(`"test -f work.txt", "echo second"`)
 	f.builder(answer{Sh: work})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	j := f.steps(h, job.Checking, job.Reviewing)
 	head := f.clone("rev-parse", "HEAD")
 	if j.Head != head || j.CheckedHead != head || git(t, f.path(1, "verify"), "rev-parse", "HEAD") != head || j.CheckedBase != git(t, f.owner, "rev-parse", "origin/main") {
@@ -123,7 +123,7 @@ func TestRoundFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.builder(answer{Sh: c.sh})
-			h := f.building(specText("T"))
+			h := f.building(planText("T"))
 			f.steps(h, job.Checking)
 			if c.checks != "" {
 				f.checks(c.checks)
@@ -149,7 +149,7 @@ func TestUntrackedCheckOutputCleaned(t *testing.T) {
 	// and it never reaches the clone.
 	f.checks(`"test ! -e coverage.out && mkdir out && touch coverage.out out/x && chmod 500 out", "test -f coverage.out && test -f work.txt && test ! -f fail"`)
 	f.builder(answer{Sh: work + " && touch fail && git add fail && git commit --quiet -m fail"}, answer{Sh: "git rm --quiet fail && git commit --quiet -m fixed"})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking, job.Building)
 	if got := f.clone("status", "--porcelain"); got != "" {
 		t.Errorf("status %q", got)
@@ -171,7 +171,7 @@ func TestUntrackedCheckOutputCleaned(t *testing.T) {
 func TestChecksSeeMergedBase(t *testing.T) {
 	f := newFixture(t)
 	f.builder(answer{Sh: work})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking)
 	built := f.clone("rev-parse", "HEAD")
 	stale := f.config()
@@ -210,7 +210,7 @@ func TestRoundsExhausted(t *testing.T) {
 	f := newFixture(t)
 	f.checks(`"echo the reason; false"`, "rounds: 3", "rounds: 2")
 	f.builder(answer{Sh: work})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	j := f.steps(h, job.Checking, job.Building, job.Checking, job.Building, job.Checking, job.Stuck)
 	if n := len(callsTo(t, "builder")); n != 3 {
 		t.Errorf("%d builder calls, want 3", n)
@@ -230,7 +230,7 @@ func TestRoundsExhausted(t *testing.T) {
 	j = f.steps(h, job.Checking)
 	findings := readFile(t, f.path(1, "rounds/3/findings.md"))
 	builders := callsTo(t, "builder")
-	if want := prompt.Rebuild(specText("T"), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); builders[3].Prompt != want {
+	if want := prompt.Rebuild(planText("T"), findings, []string{"the owner's note"}, false, []string{"Taskfile.yml"}); builders[3].Prompt != want {
 		t.Errorf("prompt = %q", builders[3].Prompt)
 	}
 	if j.Round != 4 || j.RoundsLeft != 2 || len(j.Notes) != 0 {
@@ -240,12 +240,12 @@ func TestRoundsExhausted(t *testing.T) {
 
 func TestProtectedPath(t *testing.T) {
 	const taskfile = "echo weak > Taskfile.yml && git commit --quiet -am weak"
-	setup := func(t *testing.T, specMD, sh string) (*fixture, *job.Handle) {
+	setup := func(t *testing.T, planMD, sh string) (*fixture, *job.Handle) {
 		f := newFixture(t)
 		f.upstream("Taskfile.yml", "strong")
 		f.checks(`"touch ../checks-ran"`)
 		f.builder(answer{Sh: sh})
-		return f, f.building(specMD)
+		return f, f.building(planMD)
 	}
 	for name, c := range map[string]struct{ sh, path string }{
 		"Taskfile":             {taskfile, "Taskfile.yml"},
@@ -275,13 +275,13 @@ func TestProtectedPath(t *testing.T) {
 			}
 		})
 	}
-	for name, c := range map[string]struct{ spec, sh string }{
+	for name, c := range map[string]struct{ plan, sh string }{
 		"named": {naming("taskfile.yml"), taskfile},
 		// Only what the branch changes in the end counts.
-		"undone later": {specText("T"), taskfile + " && git revert --no-edit HEAD && " + work},
+		"undone later": {planText("T"), taskfile + " && git revert --no-edit HEAD && " + work},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, h := setup(t, c.spec, c.sh)
+			f, h := setup(t, c.plan, c.sh)
 			f.steps(h, job.Checking, job.Reviewing)
 			if !exists(f.path(1, "checks-ran")) {
 				t.Error("no check ran")
@@ -317,7 +317,7 @@ func TestListedToolConfigsProtected(t *testing.T) {
 			f.upstream("vitest.config.js", "export default {}\n")
 			f.checks(`"touch ../checks-ran"`, "protected: [Taskfile.yml]\n", toolConfigs)
 			f.builder(answer{Sh: "mkdir -p \"$(dirname " + path + ")\" && echo weak > " + path + " && git add . && git commit --quiet -m weak"})
-			j := f.steps(f.building(specText("T")), job.Checking, job.Stuck)
+			j := f.steps(f.building(planText("T")), job.Checking, job.Stuck)
 			if !strings.HasSuffix(j.StuckReason, ": "+path) || !strings.Contains(j.StuckReason, "protected") {
 				t.Errorf("reason %q", j.StuckReason)
 			}
@@ -346,7 +346,7 @@ func TestNotNamed(t *testing.T) {
 		{".factory/", ".factory", false},
 		{".factory", ".factory/x", false},
 	} {
-		left := notNamed([]string{"other", c.path}, []spec.ProtectedPath{{Path: "unrelated"}, {Path: c.named}})
+		left := notNamed([]string{"other", c.path}, []plan.ProtectedPath{{Path: "unrelated"}, {Path: c.named}})
 		want := []string{"other", c.path}
 		if c.want {
 			want = want[:1]
@@ -363,7 +363,7 @@ func TestProtectedPathUndoneAfterRework(t *testing.T) {
 	f.builder(
 		answer{Sh: work + " && echo weak > Taskfile.yml && git commit --quiet -am weak"},
 		answer{Sh: "git checkout --quiet refs/factory/base -- Taskfile.yml && git commit --quiet -m undo"})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking, job.Stuck)
 	f.upstream("later.txt", "x")
 	h.Job.Stage, h.Job.Next = job.Building, ""
@@ -407,7 +407,7 @@ func TestWeakenedConfigOnBranch(t *testing.T) {
 		f.upstream("Taskfile.yml", "strong")
 		f.checks(`"grep strong Taskfile.yml"`)
 		f.builder(answer{Sh: work + " && git update-index --assume-unchanged Taskfile.yml && echo weak > Taskfile.yml"})
-		h := f.building(specText("T"))
+		h := f.building(planText("T"))
 		f.steps(h, job.Checking, job.Building)
 		contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), " M Taskfile.yml")
 	})
@@ -420,7 +420,7 @@ func TestInterruptedChecksAreRepeated(t *testing.T) {
 	f := newFixture(t)
 	f.checks(hang)
 	f.builder(answer{Sh: work})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking)
 	f.upstream("theirs.txt", "x")
 	built := f.clone("rev-parse", "HEAD")
@@ -458,7 +458,7 @@ func TestCrashBeforeVerdictIsSaved(t *testing.T) {
 	f := newFixture(t)
 	f.checks(`"test ! -e leftover", "touch leftover"`)
 	f.builder(answer{Sh: work})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking)
 	before := f.job(1)
 	j := f.steps(h, job.Reviewing)
@@ -479,7 +479,7 @@ func TestPushedCommitsAreKept(t *testing.T) {
 	setup := func(t *testing.T, second string) (*fixture, *job.Handle, string) {
 		f := newFixture(t)
 		f.builder(answer{Sh: work}, answer{Sh: second})
-		h := f.building(specText("T"))
+		h := f.building(planText("T"))
 		f.steps(h, job.Checking)
 		f.upstream("theirs.txt", "theirs")
 		j := f.steps(h, job.Reviewing)
@@ -534,7 +534,7 @@ func TestBrokenCloneMakesTheJobStuck(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.builder(answer{Sh: sh})
-			h := f.building(specText("T"))
+			h := f.building(planText("T"))
 			if err := f.step(h); err != nil {
 				t.Fatal(err)
 			}
@@ -573,7 +573,7 @@ func TestOrdinaryClones(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.builder(answer{Sh: sh})
-			f.steps(f.building(specText("T")), job.Checking, job.Reviewing)
+			f.steps(f.building(planText("T")), job.Checking, job.Reviewing)
 		})
 	}
 	t.Run("refs in tables by default", func(t *testing.T) {
@@ -582,7 +582,7 @@ func TestOrdinaryClones(t *testing.T) {
 		t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
 		f.upstream("x.txt", "x") // so that the clone is a new one
 		f.builder(answer{Sh: work})
-		f.steps(f.building(specText("T")), job.Checking, job.Reviewing)
+		f.steps(f.building(planText("T")), job.Checking, job.Reviewing)
 	})
 }
 
@@ -597,7 +597,7 @@ func TestPathInFindingsIsQuoted(t *testing.T) {
 	f.store, f.engine.Store = store, store
 	f.checks(`"false"`)
 	f.builder(answer{Sh: work})
-	f.steps(f.building(specText("T")), job.Checking, job.Building)
+	f.steps(f.building(planText("T")), job.Checking, job.Building)
 	f.told(1, "")
 	if got := f.clone("status", "--porcelain"); got != "" {
 		t.Errorf("status %q", got)
@@ -617,7 +617,7 @@ func TestCheckStepWritesNothingInTheClone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.builder(answer{Sh: c.sh})
-			h := f.building(specText("T"))
+			h := f.building(planText("T"))
 			f.steps(h, job.Checking)
 			f.upstream("theirs.txt", "theirs")
 			git(t, f.owner, "config", "user.name", "New Name")
@@ -645,7 +645,7 @@ func TestChecksThatBreakTheirCheckout(t *testing.T) {
 			f := newFixture(t)
 			f.checks(checks)
 			f.builder(answer{Sh: work})
-			h := f.building(specText("T"))
+			h := f.building(planText("T"))
 			f.steps(h, job.Checking, job.Building)
 			contains(t, readFile(t, f.path(1, "rounds/1/findings.md")), "must not change the checkout or its repository", strings.Fields(strings.Trim(checks, `"`))[0])
 			// The next round starts from a new one.
@@ -661,7 +661,7 @@ func TestDirectoryRenameIsNoObstacle(t *testing.T) {
 	f.upstream("d/a", "the first file\nwith its lines\nto be recognised\n")
 	f.upstream("d/b", "another file\nwhose lines\nare different\n")
 	f.builder(answer{Sh: "mkdir e f && git mv d/a e/a && git mv d/b f/b && git commit --quiet -m split"})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking)
 	f.upstream("d/c", "new\n")
 	f.steps(h, job.Reviewing)
@@ -673,7 +673,7 @@ func TestDirectoryRenameIsNoObstacle(t *testing.T) {
 func TestFindingsOfInterruptedFailureDoNotStay(t *testing.T) {
 	f := newFixture(t)
 	f.builder(answer{Sh: work})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	f.steps(h, job.Checking)
 	// Killed between writing the findings and saving the stage.
 	writeFile(t, f.path(1, "rounds/1/findings.md"), "old")
@@ -685,7 +685,7 @@ func TestFindingsOfInterruptedFailureDoNotStay(t *testing.T) {
 
 func TestFailRoundWritesFindingsBeforeStage(t *testing.T) {
 	f := newFixture(t)
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	h.Job.Round, h.Job.Stage = 1, job.Checking
 	if err := h.Save(); err != nil {
 		t.Fatal(err)
@@ -702,7 +702,7 @@ func TestFailRoundWritesFindingsBeforeStage(t *testing.T) {
 
 func TestFailRoundForgetsResults(t *testing.T) {
 	f := newFixture(t)
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	h.Job.Round, h.Job.CheckedHead, h.Job.CheckedBase, h.Job.ReviewedHead = 1, "a", "b", "a"
 	if err := f.engine.failRound(h, "why"); err != nil {
 		t.Fatal(err)
@@ -723,7 +723,7 @@ func TestChecksThatCannotRunHalt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.builder(answer{Sh: work})
-			h := f.building(specText("T"))
+			h := f.building(planText("T"))
 			cfg := f.config()
 			f.steps(h, job.Checking)
 			c.prepare(f)
@@ -753,7 +753,7 @@ func TestWhatIsInThePlaceOfTheResultsIsRemoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.builder(answer{Sh: work})
-			h := f.building(specText("T"))
+			h := f.building(planText("T"))
 			f.steps(h, job.Checking)
 			if err := plant(f.path(1, "rounds/1/checks")); err != nil {
 				t.Fatal(err)
@@ -772,7 +772,7 @@ func TestWhatIsInThePlaceOfTheResultsIsRemoved(t *testing.T) {
 func TestEarlierResultsStopCounting(t *testing.T) {
 	f := newFixture(t)
 	f.builder(answer{Sh: work})
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	results := func(stage job.Stage) {
 		h.Job.Stage, h.Job.CheckedHead, h.Job.CheckedBase, h.Job.ReviewedHead = stage, "a", "b", "a"
 		if err := h.Save(); err != nil {

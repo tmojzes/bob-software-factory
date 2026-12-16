@@ -151,7 +151,7 @@ func TestRunSteering(t *testing.T) {
 	}})
 
 	steer := make(chan string, 1)
-	steer <- "remember the spec"
+	steer <- "remember the plan"
 	dir := t.TempDir()
 	path := filepath.Join(t.TempDir(), "step.jsonl")
 	req := stepRequest(t, dir, path)
@@ -170,14 +170,14 @@ func TestRunSteering(t *testing.T) {
 		t.Fatal("the second call carried no messages")
 	}
 	last := second[len(second)-1]
-	if last.Role != "user" || last.Content != "remember the spec" {
+	if last.Role != "user" || last.Content != "remember the plan" {
 		t.Errorf("last message of the second call = %+v, want the steer note as a user message", last)
 	}
 
 	messages := readTranscript(t, path).Messages()
 	noteAt := -1
 	for i, m := range messages {
-		if m.Role == "user" && m.Content == "remember the spec" {
+		if m.Role == "user" && m.Content == "remember the plan" {
 			noteAt = i
 		}
 	}

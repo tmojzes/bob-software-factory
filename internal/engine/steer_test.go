@@ -25,7 +25,7 @@ func TestSteer(t *testing.T) {
 		rule{Match: "ROLE: builder", Responses: []answer{{Sh: work, Delay: 250 * time.Millisecond}}},
 		rule{Match: note, Responses: []answer{{Final: "done it"}}},
 	)
-	h := f.building(specText("T"))
+	h := f.building(planText("T"))
 	id := h.Job.ID
 	if f.engine.Steer(id, "too early") {
 		t.Fatal("Steer on a job with nothing running returned true")

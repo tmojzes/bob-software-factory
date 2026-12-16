@@ -28,8 +28,8 @@ func (a *app) show(ctx context.Context, args []string) error {
 			return fmt.Errorf("job %d: %w", id, err)
 		}
 		dir := e.Store.Dir(id)
-		if _, err := os.Stat(filepath.Join(dir, "spec.md")); errors.Is(err, fs.ErrNotExist) {
-			a.stdout.printf("job %d has no spec yet: `factory spec` writes it. The feature is:\n\n%s\n\n", id, j.Feature)
+		if _, err := os.Stat(filepath.Join(dir, "plan.md")); errors.Is(err, fs.ErrNotExist) {
+			a.stdout.printf("job %d has no plan yet: `factory plan` writes it. The feature is:\n\n%s\n\n", id, j.Feature)
 		}
 		files, err := readable(dir)
 		if err != nil {
@@ -55,11 +55,11 @@ func (a *app) show(ctx context.Context, args []string) error {
 	})
 }
 
-// readable are the files of a job that are made to be read: the spec, why it
+// readable are the files of a job that are made to be read: the plan, why it
 // is stuck, and then by round what the builder said, what was found, the
 // checks and the reviews. The logs of Bob are not.
 func readable(dir string) ([]string, error) {
-	files := []string{filepath.Join(dir, "spec.md"), filepath.Join(dir, "stuck.md")}
+	files := []string{filepath.Join(dir, "plan.md"), filepath.Join(dir, "stuck.md")}
 	rounds, err := list(filepath.Join(dir, "rounds"), "*")
 	if err != nil {
 		return nil, err

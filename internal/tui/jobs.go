@@ -65,10 +65,10 @@ func (m *jobsModel) clamp() {
 // engine/status.go, so the TUI and `factory status` say the same thing.
 func needsYou(j job.Job) string {
 	switch {
-	case j.PROutdated && (j.Stage == job.SpecReady || j.Stage == job.PROpen):
-		return "approve spec (PR outdated)"
-	case j.Stage == job.SpecReady:
-		return "approve spec"
+	case j.PROutdated && (j.Stage == job.PlanReady || j.Stage == job.PROpen):
+		return "approve plan (PR outdated)"
+	case j.Stage == job.PlanReady:
+		return "approve plan"
 	case j.Stage == job.Ready:
 		return "open the PR (yours)"
 	case j.Stage == job.PROpen:

@@ -95,25 +95,25 @@ func TestRoundsUntilThePR(t *testing.T) {
 
 func TestRunWithNothingToDo(t *testing.T) {
 	f := newFixture(t)
-	f.specReady(specText("T"))
+	f.planReady(planText("T"))
 	f.run()
-	if j := f.job(1); j.Stage != job.SpecReady {
+	if j := f.job(1); j.Stage != job.PlanReady {
 		t.Errorf("job = %+v", j)
 	}
 }
 
-func TestSpecEditedMidRun(t *testing.T) {
-	// Where the spec is edited.
+func TestPlanEditedMidRun(t *testing.T) {
+	// Where the plan is edited.
 	for name, c := range map[string]struct {
 		builder, reviewer, check string
 		// pr is whether the job has a PR already.
 		pr bool
 	}{
-		"while building":  {builder: "echo >> ../spec.md"},
-		"while checking":  {check: "echo >> ../spec.md"},
-		"while reviewing": {reviewer: "echo >> ../spec.md"},
-		"of an open PR":   {builder: "echo >> ../spec.md", pr: true},
-		"removed":         {builder: "rm ../spec.md"},
+		"while building":  {builder: "echo >> ../plan.md"},
+		"while checking":  {check: "echo >> ../plan.md"},
+		"while reviewing": {reviewer: "echo >> ../plan.md"},
+		"of an open PR":   {builder: "echo >> ../plan.md", pr: true},
+		"removed":         {builder: "rm ../plan.md"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -121,13 +121,13 @@ func TestSpecEditedMidRun(t *testing.T) {
 				f.checks(`"` + c.check + `"`)
 			}
 			if c.reviewer != "" {
-				// A reviewer is read-only, so the test edits the spec itself
+				// A reviewer is read-only, so the test edits the plan itself
 				// at the same point.
 				f.bobs([]answer{{Sh: work + ";" + c.builder}}, nil)
 				real := f.engine.Runner
 				f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 					if strings.HasPrefix(r.Prompt, "ROLE: reviewer spec") {
-						path := f.path(1, "spec.md")
+						path := f.path(1, "plan.md")
 						writeFile(t, path, readFile(t, path)+"\n")
 					}
 					return real.Run(ctx, r)
@@ -141,13 +141,13 @@ func TestSpecEditedMidRun(t *testing.T) {
 			}
 			f.run()
 			j := f.job(1)
-			if j.Stage != job.SpecReady || j.CheckedHead != "" || j.ReviewedHead != "" || j.PROutdated != c.pr {
+			if j.Stage != job.PlanReady || j.CheckedHead != "" || j.ReviewedHead != "" || j.PROutdated != c.pr {
 				t.Errorf("job = %+v", j)
 			}
 			if f.pushes() != nil || len(fakebin.GHCalls(t)) != 0 {
 				t.Error("it was published")
 			}
-			contains(t, f.out.String(), "factory approve 1", "(retry downloads): spec-ready")
+			contains(t, f.out.String(), "factory approve 1", "(retry downloads): plan-ready")
 			if !c.pr {
 				return
 			}
@@ -163,19 +163,19 @@ func TestSpecEditedMidRun(t *testing.T) {
 	}
 }
 
-// Between the run's own look at the spec and that of the step.
-func TestSpecEditedAtTheLastMoment(t *testing.T) {
+// Between the run's own look at the plan and that of the step.
+func TestPlanEditedAtTheLastMoment(t *testing.T) {
 	f := newFixture(t)
 	f.bobs(works, nil)
 	f.approved()
 	r := run{Engine: f.engine, base: "main", busy: map[int]bool{}, unproven: map[int]bool{}}
 	h := f.acquire(1)
 	f.set(h, func(j *job.Job) { j.Stage = job.Building })
-	writeFile(t, f.path(1, "spec.md"), specText("Other"))
-	if err := r.step(t.Context(), h, f.config()); !errors.Is(err, errSpecChanged) {
+	writeFile(t, f.path(1, "plan.md"), planText("Other"))
+	if err := r.step(t.Context(), h, f.config()); !errors.Is(err, errPlanChanged) {
 		t.Fatalf("err = %v", err)
 	}
-	if err := r.work(t.Context(), h); err != nil || f.job(1).Stage != job.SpecReady {
+	if err := r.work(t.Context(), h); err != nil || f.job(1).Stage != job.PlanReady {
 		t.Errorf("err = %v, job = %+v", err, f.job(1))
 	}
 }
@@ -311,7 +311,7 @@ func TestPicksUpNewWork(t *testing.T) {
 	f.bobs(works, nil)
 	f.approved()
 	f.approved()
-	f.change(2, func(j *job.Job) { j.Stage = job.SpecReady })
+	f.change(2, func(j *job.Job) { j.Stage = job.PlanReady })
 	f.during("builder", func() {
 		if err := f.elsewhere().Approve(t.Context(), 2); err != nil {
 			t.Error(err)
@@ -561,7 +561,7 @@ func TestUnprovenJobDoesNotBlock(t *testing.T) {
 
 func TestDropRemovesUnfinishedCheckouts(t *testing.T) {
 	f := newFixture(t)
-	f.specReady(specText("T"))
+	f.planReady(planText("T"))
 	for _, name := range []string{"verify", "verify.new", "verify.old"} {
 		writeFile(t, f.path(1, filepath.Join(name, "x")), "x")
 	}
