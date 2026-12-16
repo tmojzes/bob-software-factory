@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/tmojzes/bob-software-factory/internal/decide"
@@ -8,22 +9,37 @@ import (
 
 // The JSON the manager's prompts ask for, one shape for each decision.
 const (
-	shapePieces = `{
-  "failures": {"<command of a red must-pass gate>": <failure count>},
+	conflictShape  = `{"redo": true, "instruction": "<what the worker does on the merged head>"}`
+	integrityShape = `{"findings": [{"file": "<path>", "problem": "<the concrete problem>"}]}`
+)
+
+// nextShapes are three examples of the next decision, each valid JSON: pieces
+// with new steps, stuck, and replan. They count failures for the first red
+// gate, if there is one.
+func nextShapes(red []string) (pieces, stuck, replan string) {
+	failures := "{}"
+	if len(red) > 0 {
+		key, err := json.Marshal(red[0])
+		if err != nil {
+			panic("prompt: " + err.Error())
+		}
+		failures = "{" + string(key) + ": 2}"
+	}
+	pieces = `{
+  "failures": ` + failures + `,
   "pieces": [{"instruction": "<what the worker does>", "area": "<files or directories>"}],
   "steps": ["<a new step of the plan>"]
 }`
-	shapeStuck = `{
-  "failures": {"<command of a red must-pass gate>": <failure count>},
+	stuck = `{
+  "failures": ` + failures + `,
   "stuck": "<why the owner must look>"
 }`
-	shapeReplan = `{
-  "failures": {"<command of a red must-pass gate>": <failure count>},
+	replan = `{
+  "failures": ` + failures + `,
   "replan": {"reason": "<why the plan must change>", "plan": "<the whole new plan>"}
 }`
-	conflictShape  = `{"redo": <true or false>, "instruction": "<what the worker does on the merged head, or empty>"}`
-	integrityShape = `{"findings": [{"file": "<path>", "problem": "<the concrete problem>"}]}`
-)
+	return pieces, stuck, replan
+}
 
 // Outcome is what one piece of the last pass came to.
 type Outcome struct {
@@ -69,6 +85,7 @@ func ManagerNext(in NextInput) string {
 			findings = append(findings, f.Problem)
 		}
 	}
+	shapePieces, shapeStuck, shapeReplan := nextShapes(in.Red)
 	return render("manager-next", struct {
 		NextInput
 		IntegrityText, RedText, Protected    string

@@ -57,9 +57,9 @@ type Integrity struct {
 
 // object reads the first JSON object in final into v.
 func object(final string, v any) error {
-	raw, ok := jsonobj.First(final)
-	if !ok {
-		return errors.New("the reply has no JSON object: reply with one JSON object in the shape asked for")
+	raw, err := jsonobj.Outer(final)
+	if err != nil {
+		return err
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
 		return fmt.Errorf("the JSON object is not in the shape asked for: %w", err)

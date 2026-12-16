@@ -218,3 +218,22 @@ func TestAppendSyncsANewLogsDirectory(t *testing.T) {
 		t.Fatalf("Read = %v, %v", got, err)
 	}
 }
+
+func TestBrokenJSONIsReportedAsBroken(t *testing.T) {
+	const want = "the reply's JSON object could not be read"
+	_, err := ParseNext(`{"failures":{"task test":three},"pieces":[{"instruction":"a"}]}`, []string{"task test"}, 4)
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "exactly one") {
+		t.Errorf("ParseNext err = %v", err)
+	}
+	// An inner object that is whole must not stand for the broken outer one.
+	_, err = ParseNext(`{"pieces":[{"instruction":"a",}],"steps":["x"]}`, nil, 4)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ParseNext err = %v", err)
+	}
+	if _, err := ParseConflict(`{"redo":yes,"instruction":"x"}`); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ParseConflict err = %v", err)
+	}
+	if _, err := ParseIntegrity(`{"findings":[{"file":"a","problem":oops}]}`); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ParseIntegrity err = %v", err)
+	}
+}

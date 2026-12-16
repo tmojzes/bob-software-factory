@@ -19,3 +19,17 @@ func TestFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestOuter(t *testing.T) {
+	got, err := Outer("Here:\n```json\n{\"a\":{\"b\":2}}\n```")
+	if err != nil || string(got) != `{"a":{"b":2}}` {
+		t.Errorf("Outer = %s, %v", got, err)
+	}
+	// The inner object is whole, but the outer one is not read.
+	if got, err := Outer(`{"a":{"b":2},"c":oops}`); err == nil {
+		t.Errorf("Outer = %s, want an error", got)
+	}
+	if _, err := Outer("no object"); err == nil {
+		t.Error("Outer found an object in no object")
+	}
+}

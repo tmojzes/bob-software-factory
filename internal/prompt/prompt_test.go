@@ -624,3 +624,55 @@ func TestProtectedPathsAreExplainedOnce(t *testing.T) {
 		}
 	}
 }
+
+// fences are the contents of the fenced blocks of a prompt, in order.
+func fences(prompt string) []string {
+	var out []string
+	var cur []string
+	open := ""
+	for _, line := range strings.Split(prompt, "\n") {
+		switch {
+		case open == "" && strings.Trim(line, "`") == "" && len(line) >= 3:
+			open, cur = line, nil
+		case open != "" && line == open:
+			out = append(out, strings.Join(cur, "\n"))
+			open = ""
+		case open != "":
+			cur = append(cur, line)
+		}
+	}
+	return out
+}
+
+func TestManagerExamplesAreValidDecisions(t *testing.T) {
+	for _, red := range [][]string{nil, {"task test", "go vet `./...`"}, {`echo "hi"`}} {
+		in := NextInput{Plan: "plan", Pass: 1, GateReport: "report", Red: red, Protected: protected, MaxPieces: 2}
+		examples := 0
+		for _, block := range fences(ManagerNext(in)) {
+			if !strings.Contains(block, `"failures"`) {
+				continue
+			}
+			examples++
+			if _, err := decide.ParseNext(block, in.Red, in.MaxPieces); err != nil {
+				t.Errorf("red %q: the example does not parse: %v\n%s", red, err, block)
+			}
+		}
+		if examples != 3 {
+			t.Errorf("red %q: %d examples, want 3", red, examples)
+		}
+	}
+	for _, block := range fences(ManagerConflict(ConflictInput{Piece: decide.Piece{Instruction: "x"}, Paths: []string{"a"}, Summary: "s"})) {
+		if strings.Contains(block, `"redo"`) {
+			if _, err := decide.ParseConflict(block); err != nil {
+				t.Errorf("the conflict example does not parse: %v\n%s", err, block)
+			}
+		}
+	}
+	for _, block := range fences(ManagerIntegrity(IntegrityInput{Diff: "d", GateReport: "r", Plan: "p"})) {
+		if strings.Contains(block, `"findings"`) {
+			if _, err := decide.ParseIntegrity(block); err != nil {
+				t.Errorf("the integrity example does not parse: %v\n%s", err, block)
+			}
+		}
+	}
+}
