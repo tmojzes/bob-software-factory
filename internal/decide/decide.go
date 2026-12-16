@@ -57,7 +57,7 @@ type Integrity struct {
 
 // object reads the first JSON object in final into v.
 func object(final string, v any) error {
-	raw, err := jsonobj.Outer(final)
+	raw, err := jsonobj.Last(final)
 	if err != nil {
 		return err
 	}

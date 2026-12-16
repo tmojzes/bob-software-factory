@@ -237,3 +237,33 @@ func TestBrokenJSONIsReportedAsBroken(t *testing.T) {
 		t.Errorf("ParseIntegrity err = %v", err)
 	}
 }
+
+func TestTheAnswerIsTheLastObject(t *testing.T) {
+	red := []string{"task test"}
+	answer := `{"failures":{"task test":2},"pieces":[{"instruction":"fix a"}]}`
+	example := `{"failures":{},"stuck":"<why the owner must look>"}`
+	for name, final := range map[string]string{
+		"prose brace before a bare object":  "I'll use the {pieces} form.\n" + answer,
+		"prose brace before a fence":        "I'll use the {pieces} form.\n```json\n" + answer + "\n```",
+		"an example fence, then the answer": "Not this:\n```json\n" + example + "\n```\nThis:\n```json\n" + answer + "\n```",
+		"an example, then the answer":       "Not this: " + example + "\nThis: " + answer,
+	} {
+		n, err := ParseNext(final, red, 4)
+		if err != nil || len(n.Pieces) != 1 || n.Stuck != "" {
+			t.Errorf("%s: %+v, %v", name, n, err)
+		}
+	}
+	if _, err := ParseNext("Use {x} or {{ }}, not JSON.", red, 4); err == nil || !strings.Contains(err.Error(), "no JSON object") {
+		t.Errorf("prose with braces: err = %v", err)
+	}
+	if _, err := ParseNext("My answer: "+`{"pieces":[{"instruction":"a"}],"stuck":oops}`, red, 4); err == nil ||
+		!strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), "exactly one") {
+		t.Errorf("broken final object: err = %v", err)
+	}
+	if _, err := ParseConflict("Not this: {x}\n" + `{"redo":false,"instruction":""}`); err != nil {
+		t.Errorf("ParseConflict with a brace in prose: %v", err)
+	}
+	if _, err := ParseIntegrity("See {file}.\n```json\n" + `{"findings":[]}` + "\n```"); err != nil {
+		t.Errorf("ParseIntegrity with a brace in prose: %v", err)
+	}
+}

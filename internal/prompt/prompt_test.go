@@ -481,6 +481,9 @@ func TestManagerPrompts(t *testing.T) {
 	integrity := ManagerIntegrity(IntegrityInput{Diff: diff, GateReport: report, NotThisTask: aside, Plan: planMD, Changed: []string{"a.go", "odd```name"}, ParseError: parseErr})
 
 	for name, p := range map[string]string{"next": next, "conflict": conflict, "integrity": integrity} {
+		if !strings.Contains(p, "End your reply with exactly one JSON object, your decision. Do not repeat the examples.") {
+			t.Errorf("%s: does not say to end with one object", name)
+		}
 		lines := strings.SplitN(p, "\n", 5)
 		if lines[0] != "ROLE: manager" {
 			t.Errorf("%s: first line = %q", name, lines[0])
