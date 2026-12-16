@@ -978,3 +978,74 @@ func TestBaseMovedDuringChecksPromotesAGate(t *testing.T) {
 		t.Errorf("job = %+v", j)
 	}
 }
+
+// An owner who edits plan.md while the gates run on the base keeps the edit,
+// and the job goes back to them: the check step neither overwrites it nor
+// takes it as approved.
+func TestPlanEditedWhileTheBaseGatesRun(t *testing.T) {
+	f := newFixture(t)
+	path := f.path(1, "plan.md")
+	f.checks(`"true", "echo '- the owner edits' >> ` + shellQuote(path) + `"`)
+	f.builder(answer{Sh: work})
+	h := f.building(planText("T"))
+	f.steps(h, job.Checking)
+	f.upstream("x.txt", "x")
+	j := f.steps(h, job.PlanReady)
+	md := readFile(t, path)
+	contains(t, md, "- the owner edits\n", "`true`: green at base, must pass")
+	if j.PlanHash == hashOf(md) {
+		t.Error("the edited plan was taken as approved")
+	}
+	if exists(f.path(1, "rounds/1/checks")) {
+		t.Error("the gates ran on the job")
+	}
+}
+
+// An owner who edits plan.md after the check step read it, and before the
+// gates on the base are reconciled, keeps the edit too.
+func TestPlanEditedBeforeTheBaseGatesRun(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true", "false"`)
+	f.builder(answer{Sh: work})
+	h := f.building(withGates("- `true`: red at base, must pass", "- `false`: red at base, must pass"))
+	approvedMD := readFile(t, f.path(1, "plan.md"))
+	f.steps(h, job.Checking)
+	// What the step read is approvedMD; the owner sets a gate aside since.
+	edited := strings.Replace(approvedMD, "`false`: red at base, must pass", "`false`: red at base, not this task: the owner says so", 1)
+	writeFile(t, f.path(1, "plan.md"), edited)
+	f.upstream("x.txt", "x")
+	h.Job = f.job(1)
+	_, replan, err := f.engine.holdToBase(t.Context(), h, f.config(), f.base(), approvedMD)
+	if err != nil || replan != errPlanChanged.Error() {
+		t.Fatalf("replan %q, err %v", replan, err)
+	}
+	if err := f.engine.conclude(h, verdict{replan: replan}); err != nil {
+		t.Fatal(err)
+	}
+	j := f.job(1)
+	if j.Stage != job.PlanReady || j.PlanHash != hashOf(approvedMD) {
+		t.Errorf("job = %+v", j)
+	}
+	if got := readFile(t, f.path(1, "plan.md")); got != edited {
+		t.Errorf("plan.md = %s", got)
+	}
+}
+
+// Only a red gate that is not this task, with a reason, need not pass.
+func TestMustPassFailsClosed(t *testing.T) {
+	p := plan.Plan{Gates: []plan.Gate{
+		{Command: "green", MustPass: true},
+		{Command: "red, must pass", RedAtBase: true, MustPass: true},
+		{Command: "red, not this task", RedAtBase: true, Reason: "old failure"},
+		{Command: "red, no choice", RedAtBase: true},
+		{Command: "green, no choice"},
+		{Command: "green, with a reason", Reason: "not allowed"},
+	}}
+	want := map[string]bool{"green": true, "red, must pass": true, "red, not this task": false, "red, no choice": true, "green, no choice": true, "green, with a reason": true}
+	if got := mustPass(p); !maps.Equal(got, want) {
+		t.Errorf("mustPass = %v, want %v", got, want)
+	}
+	if got := notThisTask(mustPass(p)); !maps.Equal(got, map[string]bool{"red, not this task": true}) {
+		t.Errorf("notThisTask = %v", got)
+	}
+}

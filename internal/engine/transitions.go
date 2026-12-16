@@ -54,7 +54,10 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 		return err
 	}
 	// The hash below is of the plan as reconciled, changed or not.
-	md, _, unassigned, err := e.reconcileBase(ctx, h, cfg, base)
+	md, _, unassigned, err := e.reconcileBase(ctx, h, cfg, base, string(data))
+	if errors.Is(err, errPlanChanged) {
+		return fmt.Errorf("job %d: %s changed while it was being approved: run `factory approve %d` again", id, path, id)
+	}
 	if err != nil {
 		return fmt.Errorf("job %d: %s: %w", id, path, err)
 	}

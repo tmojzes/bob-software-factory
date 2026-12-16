@@ -157,17 +157,21 @@ func gatesNow(run baseRun) (section, tmpl string, err error) {
 // A choice is kept for a gate that was red and still is. A gate that is
 // green must pass, and a new red gate has no choice yet.
 //
+// from is the plan that the caller holds the job to. plan.md must be that
+// text when it is read, and still be when it is written, since the owner can
+// edit it at any time, also while the gates run: else the error is
+// errPlanChanged, and plan.md is left as the owner has it.
+//
 // It writes plan.md when it changed, saves GatesBase, and says on Out what
 // changed, one line per gate. It returns the plan as it is on disk, whether
 // it wrote it, and the red gates that have no choice: the job may not go on
 // while there is one. It does not change PlanHash: that is the caller's.
-func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Config, base string) (md string, changed bool, unassigned []string, err error) {
+func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Config, base, from string) (md string, changed bool, unassigned []string, err error) {
 	path := e.path(h.Job.ID, planFile)
-	data, err := os.ReadFile(path)
-	if err != nil {
+	if err := samePlan(path, from); err != nil {
 		return "", false, nil, err
 	}
-	md = string(data)
+	md = from
 	p, err := plan.Parse(md)
 	if err != nil {
 		return "", false, nil, err
@@ -186,6 +190,10 @@ func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Co
 		return "", false, nil, err
 	}
 	if rewritten != md {
+		// The run may have taken minutes.
+		if err := samePlan(path, from); err != nil {
+			return "", false, nil, err
+		}
 		if err := writeAtomic(path, rewritten); err != nil {
 			return "", false, nil, err
 		}
@@ -205,6 +213,18 @@ func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Co
 		}
 	}
 	return md, changed, unassigned, nil
+}
+
+// samePlan is errPlanChanged if the file at path is not the plan md.
+func samePlan(path, md string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if string(data) != md {
+		return errPlanChanged
+	}
+	return nil
 }
 
 // planGates are the commands of the plan's gates, in order.

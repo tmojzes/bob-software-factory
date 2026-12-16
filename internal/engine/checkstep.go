@@ -166,19 +166,18 @@ func (e *Engine) verify(ctx context.Context, h *job.Handle, cfg config.Config, c
 // commit that the job is verified with. A gate that has turned green there
 // must pass from now on, and the plan with it is the approved one. replan is
 // why the plan goes back to the owner instead: a gate has no choice, or the
-// plan was edited.
+// owner has edited plan.md since it was read as planMD.
 func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Config, base, planMD string) (approved plan.Plan, replan string, err error) {
-	md, changed, unassigned, err := e.reconcileBase(ctx, h, cfg, base)
+	md, changed, unassigned, err := e.reconcileBase(ctx, h, cfg, base, planMD)
+	if errors.Is(err, errPlanChanged) {
+		return plan.Plan{}, errPlanChanged.Error(), nil
+	}
 	if err != nil {
 		return plan.Plan{}, "", err
 	}
 	if len(unassigned) > 0 {
 		return plan.Plan{}, fmt.Sprintf("the gates on the base branch at %.12s changed, and %s %s no choice in %s",
 			base, strings.Join(codeSpans(unassigned), ", "), has(len(unassigned)), e.path(h.Job.ID, planFile)), nil
-	}
-	// Only reconcileBase may change the plan, and only its Gates section.
-	if changed && !sameButGates(md, planMD) || !changed && md != planMD {
-		return plan.Plan{}, errPlanChanged.Error(), nil
 	}
 	if changed {
 		h.Job.PlanHash = plan.Hash([]byte(md))
@@ -188,13 +187,6 @@ func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Confi
 	}
 	approved, err = plan.Parse(md)
 	return approved, "", err
-}
-
-// sameButGates tells whether two plans differ in their Gates sections at most.
-func sameButGates(a, b string) bool {
-	a, errA := plan.ReplaceGates(a, "")
-	b, errB := plan.ReplaceGates(b, "")
-	return errA == nil && errB == nil && a == b
 }
 
 // codeSpans puts each command in backticks.
@@ -214,11 +206,14 @@ func has(n int) string {
 	return "have"
 }
 
-// mustPass tells, by command, whether each gate of the plan must pass.
+// mustPass tells, by command, whether each gate of the plan must pass. Only a
+// gate that is red at the base and not this task, with a reason, need not:
+// any other must, also one without a choice.
 func mustPass(p plan.Plan) map[string]bool {
 	must := make(map[string]bool, len(p.Gates))
 	for _, g := range p.Gates {
-		must[g.Command] = g.MustPass
+		aside := g.RedAtBase && !g.MustPass && g.Reason != ""
+		must[g.Command] = !aside
 	}
 	return must
 }
