@@ -8,14 +8,28 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/tmojzes/bob-software-factory/internal/job"
 )
 
-// A duration is one or more number and unit pairs, such as 1.23s or 1h2m3s.
-const duration = `\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h)`
+// A duration is one number and unit pair, such as 1.23s, 45 ms or 3h. Jest
+// puts a space before the unit ("12 ms", "1.234 s").
+const duration = `\d+(?:\.\d+)?(?: ?)(?:ns|µs|us|ms|s|m|h)`
+
+// pathBody is the rest of a path. It stops at a colon, so a trailing
+// ":line:col" stays.
+const pathBody = `[^\s"'` + "`" + `:)]*`
+
+// leftEdge is what a temp path may follow: the start of a line, whitespace, a
+// quote, "(", "=" or ":". It must not follow a word character or a slash, or
+// "internal/tmp/foo.go" would read as a temp path.
+const leftEdge = `(?m)(^|[\s"'` + "`" + `(=:])`
 
 var (
+	ansi = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	// A server on a random local port.
+	ports = regexp.MustCompile(`(127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1\]):\d{2,5}\b`)
 	// Timestamps: RFC 3339, Go log ("2006/01/02 15:04:05"), syslog
 	// ("Jan  2 15:04:05") and a bare time of day.
 	timestamps = regexp.MustCompile(
@@ -23,26 +37,57 @@ var (
 			`|\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?` +
 			`|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d{1,2} \d{2}:\d{2}:\d{2}` +
 			`|\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`)
-	// Durations: 1.23s, 45ms, (0.12s), in 3.4s. Also the "(cached)" that go
-	// test prints in place of a timing.
+	// Random seeds: seed=1, --randomly-seed=1, -test.shuffle 1.
+	seeds = regexp.MustCompile(`(seed=|-test\.shuffle[ =])\d+`)
+	// Durations: 1.23s, 45ms, (0.12s), in 3.4s, jest's (12 ms). Also the
+	// "(cached)" that go test prints in place of a timing.
+	//
+	// Known limit: a value that carries a unit, such as "expected 100ms", is
+	// taken for a duration and removed too.
 	durations = regexp.MustCompile(
 		`(?:\bin )?\(?\b(?:` + duration + `)+\b\)?|\(cached\)`)
 	hexAddrs = regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`)
-	tmpPaths = regexp.MustCompile(`(?:/private)?/var/folders/[^\s"'` + "`" + `]*|/tmp/[^\s"'` + "`" + `]*`)
-	spaces   = regexp.MustCompile(`\s+`)
+	// The temp paths that do not depend on os.TempDir. The /private prefix is
+	// optional, as macOS shows both /var/folders and /private/var/folders.
+	tmpPaths = regexp.MustCompile(
+		leftEdge + `((?:/private)?/var/folders/` + pathBody + `|/tmp/` + pathBody + `)`)
+	spaces = regexp.MustCompile(`\s+`)
+
+	tmpDirMu sync.Mutex
+	tmpDir   string
+	tmpDirRe *regexp.Regexp
 )
 
-// Normalize drops what changes between identical runs: timestamps, durations,
-// temp paths, hex addresses and go test timings. It then collapses runs of
-// whitespace, so the same failure reads the same every time.
-func Normalize(output string) string {
-	// The system temp directory differs between machines and runs.
-	if dir := strings.TrimRight(os.TempDir(), "/"); dir != "" {
-		output = regexp.MustCompile(regexp.QuoteMeta(dir)+`(?:/[^\s"'`+"`"+`]*)?`).
-			ReplaceAllString(output, "<tmp>")
+// tmpDirPattern is the pattern for paths under os.TempDir(). It is made again
+// only when the directory changes, as TMPDIR can.
+func tmpDirPattern() *regexp.Regexp {
+	dir := strings.TrimRight(os.TempDir(), "/")
+	tmpDirMu.Lock()
+	defer tmpDirMu.Unlock()
+	if dir != tmpDir {
+		tmpDir, tmpDirRe = dir, nil
+		if dir != "" {
+			rest := strings.TrimPrefix(dir, "/private")
+			tmpDirRe = regexp.MustCompile(leftEdge + `((?:/private)?` +
+				regexp.QuoteMeta(rest) + `(?:/` + pathBody + `)?)`)
+		}
 	}
-	output = tmpPaths.ReplaceAllString(output, "<tmp>")
+	return tmpDirRe
+}
+
+// Normalize drops what changes between identical runs: colour codes,
+// random ports, timestamps, seeds, durations, temp paths, hex addresses and go
+// test timings. It then collapses runs of whitespace, so the same failure
+// reads the same every time.
+func Normalize(output string) string {
+	output = ansi.ReplaceAllString(output, "")
+	output = ports.ReplaceAllString(output, "${1}:<port>")
+	if re := tmpDirPattern(); re != nil {
+		output = re.ReplaceAllString(output, "${1}<tmp>")
+	}
+	output = tmpPaths.ReplaceAllString(output, "${1}<tmp>")
 	output = timestamps.ReplaceAllString(output, " ")
+	output = seeds.ReplaceAllString(output, "${1}<seed>")
 	output = durations.ReplaceAllString(output, " ")
 	output = hexAddrs.ReplaceAllString(output, " ")
 	return strings.TrimSpace(spaces.ReplaceAllString(output, " "))
