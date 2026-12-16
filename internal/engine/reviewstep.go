@@ -335,7 +335,7 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg, checked config.
 	if err != nil {
 		return err
 	}
-	aside := notThisTask(mustPass(approved))
+	aside := NotThisTask(approved)
 	report := check.ReportAside(outcomes, aside)
 	notThis, err := e.leftRed(ctx, h.Job, checked, repo, outcomes, aside)
 	if err != nil {

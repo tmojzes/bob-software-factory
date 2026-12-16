@@ -136,7 +136,7 @@ func (e *Engine) prove(ctx context.Context, h *job.Handle, branch string) (proof
 		return proof{}, err
 	}
 	p.planMD, p.goal, p.unproven = planMD, approved.Goal, slices.Clone(approved.Unproven)
-	p.gateFiles, p.aside = slices.Clone(approved.GateFiles), notThisTask(mustPass(approved))
+	p.gateFiles, p.aside = slices.Clone(approved.GateFiles), NotThisTask(approved)
 
 	after, err := p.repo.After(ctx)
 	if ctx.Err() == nil && errors.Is(err, gitx.ErrCheckout) {

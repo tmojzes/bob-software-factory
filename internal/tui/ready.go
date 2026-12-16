@@ -19,6 +19,7 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/review"
 )
 
@@ -28,6 +29,7 @@ const (
 	roundsDirName = "rounds"
 	checksDirName = "checks"
 	checksJSON    = "checks.json"
+	planFileName  = "plan.md"
 	reviewPrefix  = "review-"
 	// verifyDirName is the engine's own checkout, which holds the commit that
 	// passed the gates.
@@ -117,6 +119,8 @@ type readyCheck struct {
 	command string
 	how     string
 	tail    string
+	// aside means that the approved plan lets the job leave the gate failing.
+	aside bool
 }
 
 // wire gives the gate the engine's three transitions and the diff of the
@@ -260,7 +264,8 @@ func readReviews(store *job.Store, id int) []readyReview {
 
 // readChecks reads the outcomes of the checked round, with the end of each
 // gate's output. A round with no gates file has no gates; a file that
-// cannot be read is an error the view names.
+// cannot be read is an error the view names. A gate that the approved plan
+// sets aside is marked so.
 func readChecks(store *job.Store, j job.Job) ([]readyCheck, error) {
 	if j.Round <= 0 {
 		return nil, nil
@@ -278,6 +283,7 @@ func readChecks(store *job.Store, j job.Job) ([]readyCheck, error) {
 	if err := json.Unmarshal(data, &outcomes); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	aside := setAside(store, j)
 	checks := make([]readyCheck, 0, len(outcomes))
 	for i, o := range outcomes {
 		path := o.OutputPath
@@ -295,9 +301,24 @@ func readChecks(store *job.Store, j job.Job) ([]readyCheck, error) {
 		if !o.Passed() {
 			status = "FAIL"
 		}
-		checks = append(checks, readyCheck{status: status, command: o.Command, how: how, tail: tail})
+		checks = append(checks, readyCheck{status: status, command: o.Command, how: how, tail: tail, aside: aside[o.Command]})
 	}
 	return checks, nil
+}
+
+// setAside are the gates that the job's approved plan lets it leave failing,
+// by command. There are none if plan.md is not the approved plan, or cannot be
+// read.
+func setAside(store *job.Store, j job.Job) map[string]bool {
+	data, err := os.ReadFile(filepath.Join(store.Dir(j.ID), planFileName))
+	if err != nil || plan.Hash(data) != j.PlanHash {
+		return nil
+	}
+	approved, err := plan.Parse(string(data))
+	if err != nil {
+		return nil
+	}
+	return engine.NotThisTask(approved)
 }
 
 // tailLines is the last at most n lines of a file, reading at most the last
@@ -551,7 +572,11 @@ func (m readyModel) View() string {
 		b.WriteString("  (no gates are recorded)\n")
 	}
 	for _, c := range m.checks {
-		fmt.Fprintf(&b, "  %s %s (%s)\n", clean.String(c.status), clean.String(c.command), clean.String(c.how))
+		mark := ""
+		if c.aside {
+			mark = " (not this task)"
+		}
+		fmt.Fprintf(&b, "  %s %s (%s)%s\n", clean.String(c.status), clean.String(c.command), clean.String(c.how), mark)
 		if c.tail != "" {
 			writeIndented(&b, c.tail, "    ")
 		}

@@ -223,6 +223,10 @@ func mustPass(p plan.Plan) map[string]bool {
 	return must
 }
 
+// NotThisTask are the gates that the plan p lets the job leave failing, by
+// command: see mustPass. A gate that p does not have must pass.
+func NotThisTask(p plan.Plan) map[string]bool { return notThisTask(mustPass(p)) }
+
 // notThisTask are the gates that the plan lets the job leave failing, by
 // command. A gate that the plan does not have must pass.
 func notThisTask(must map[string]bool) map[string]bool {
@@ -412,7 +416,7 @@ func (e *Engine) inspect(ctx context.Context, h *job.Handle, repo *gitx.Checkout
 	if err := allRan(outcomes, cfg.Gates); err != nil {
 		return verdict{}, err
 	}
-	aside := notThisTask(mustPass(approved))
+	aside := NotThisTask(approved)
 	findings, err := afterChecks(ctx, *j, repo, into, outcomes, aside)
 	if err != nil || findings != "" {
 		if must := required(outcomes, aside); err == nil && anyFailed(must) {

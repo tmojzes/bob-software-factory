@@ -11,6 +11,7 @@ import (
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
 
 // TestReadyView renders the proof of a job at the ready gate from the files
@@ -178,6 +179,69 @@ func TestReadyView(t *testing.T) {
 		t.Fatal("drop did not run after confirmation")
 	}
 	m.done(done)
+}
+
+// TestReadyViewMarksGatesSetAside marks a gate that the approved plan sets
+// aside as not this task, under the gates heading, as the PR body does.
+func TestReadyViewMarksGatesSetAside(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.Add("leave lint red")
+	if err != nil {
+		t.Fatal(err)
+	}
+	planMD := "# Leave lint red\n\n## Goal\nLint may stay red.\n\n## Out of scope\n- none\n\n## Gates\n" +
+		"- `go test ./...`: green at base, must pass\n- `lint`: red at base, not this task: old failures\n- `vet`: red at base, must pass\n\n" +
+		"## Acceptance criteria\n1. It works.\n\n## Proof\n1. go test ./...\n\n## Steps\n1. Do it.\n\n" +
+		"## Unproven cloud behaviour\n- none\n\n## Gate files\n- none\n\n## Protected paths\n- none\n\n## Open questions\n- none\n"
+	if _, err := plan.Parse(planMD); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir(j.ID), "plan.md"), []byte(planMD), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Acquire(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Job.Stage, h.Job.Round, h.Job.PlanHash = job.Ready, 1, plan.Hash([]byte(planMD))
+	if err := h.Save(); err != nil {
+		h.Release()
+		t.Fatal(err)
+	}
+	h.Release()
+	if j, err = store.Get(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	checks := filepath.Join(store.RoundDir(j.ID, 1), "checks")
+	if err := os.MkdirAll(checks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal([]check.Outcome{{Command: "go test ./..."}, {Command: "lint", ExitCode: 1}, {Command: "vet"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checks, "checks.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var m readyModel
+	m.attach(store, j)
+	_, gates, ok := strings.Cut(m.View(), "\ngates:\n")
+	if !ok {
+		t.Fatalf("the view has no gates heading:\n%s", m.View())
+	}
+	gates, _, _ = strings.Cut(gates, "\nreviews:")
+	for _, want := range []string{"PASS go test ./... (exit 0)\n", "FAIL lint (exit 1) (not this task)\n", "PASS vet (exit 0)\n"} {
+		if !strings.Contains(gates, want) {
+			t.Errorf("the gates have no %q:\n%s", want, gates)
+		}
+	}
+	if strings.Count(gates, "not this task") != 1 {
+		t.Errorf("only lint is set aside:\n%s", gates)
+	}
 }
 
 // TestReadyActionRunsInACommand pins the gate's lifecycle: confirming an
