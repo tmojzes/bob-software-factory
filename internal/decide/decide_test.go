@@ -12,7 +12,7 @@ import (
 func TestParseNext(t *testing.T) {
 	red := []string{"task test", "task lint"}
 	fenced := "Here is my decision.\n```json\n" +
-		`{"failures":{"task test":2},"pieces":[{"instruction":"fix a","area":"a/"}]}` + "\n```\nDone."
+		`{"failures":{"task test":2,"task lint":1},"pieces":[{"instruction":"fix a","area":"a/"}]}` + "\n```\nDone."
 	cases := []struct {
 		name    string
 		final   string
@@ -20,19 +20,19 @@ func TestParseNext(t *testing.T) {
 		wantErr string
 		check   func(t *testing.T, n Next)
 	}{
-		{"pieces with steps", `{"failures":{"task test":3,"task lint":0},"pieces":[{"instruction":"fix a","area":"a/"},{"instruction":"fix b"}],"steps":["one","two"]}`, 4, "",
+		{"pieces with steps", `{"failures":{"task test":3,"task lint":1},"pieces":[{"instruction":"fix a","area":"a/"},{"instruction":"fix b"}],"steps":["one","two"]}`, 4, "",
 			func(t *testing.T, n Next) {
 				if len(n.Pieces) != 2 || n.Pieces[0].Area != "a/" || n.Failures["task test"] != 3 || len(n.Steps) != 2 {
 					t.Errorf("got %+v", n)
 				}
 			}},
-		{"stuck", `{"failures":{},"stuck":"the base is broken"}`, 4, "",
+		{"stuck", `{"failures":{"task test":1,"task lint":2},"stuck":"the base is broken"}`, 4, "",
 			func(t *testing.T, n Next) {
 				if n.Stuck != "the base is broken" || len(n.Pieces) != 0 {
 					t.Errorf("got %+v", n)
 				}
 			}},
-		{"replan", `{"replan":{"reason":"scope grew","plan":"# Plan\n"}}`, 4, "",
+		{"replan", `{"failures":{"task test":1,"task lint":1},"replan":{"reason":"scope grew","plan":"# Plan\n"}}`, 4, "",
 			func(t *testing.T, n Next) {
 				if n.Replan == nil || n.Replan.Reason != "scope grew" {
 					t.Errorf("got %+v", n)
@@ -47,13 +47,13 @@ func TestParseNext(t *testing.T) {
 		{"pieces and stuck", `{"pieces":[{"instruction":"x"}],"stuck":"why"}`, 4, "exactly one of pieces, stuck or replan", nil},
 		{"pieces and replan", `{"pieces":[{"instruction":"x"}],"replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck or replan", nil},
 		{"stuck and replan", `{"stuck":"why","replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck or replan", nil},
-		{"blank stuck beside pieces", `{"pieces":[{"instruction":"x"}],"stuck":"   "}`, 4, "",
+		{"blank stuck beside pieces", `{"failures":{"task test":1,"task lint":1},"pieces":[{"instruction":"x"}],"stuck":"   "}`, 4, "",
 			func(t *testing.T, n Next) {
 				if n.Stuck != "" || len(n.Pieces) != 1 || n.Replan != nil {
 					t.Errorf("got %+v", n)
 				}
 			}},
-		{"empty replan beside pieces", `{"pieces":[{"instruction":"x"}],"replan":{"reason":" ","plan":""}}`, 4, "",
+		{"empty replan beside pieces", `{"failures":{"task test":1,"task lint":1},"pieces":[{"instruction":"x"}],"replan":{"reason":" ","plan":""}}`, 4, "",
 			func(t *testing.T, n Next) {
 				if n.Replan != nil || len(n.Pieces) != 1 {
 					t.Errorf("got %+v", n)
@@ -64,7 +64,11 @@ func TestParseNext(t *testing.T) {
 		{"none of them", `{"failures":{}}`, 4, "exactly one of pieces, stuck or replan", nil},
 		{"too many pieces", `{"pieces":[{"instruction":"a"},{"instruction":"b"},{"instruction":"c"}]}`, 2, "pieces: 3 pieces, at most 2", nil},
 		{"failure for a gate that is not red", `{"failures":{"task fmt":1},"pieces":[{"instruction":"a"}]}`, 4, `failures["task fmt"]: not a red gate`, nil},
-		{"negative count", `{"failures":{"task test":-1},"pieces":[{"instruction":"a"}]}`, 4, `failures["task test"]: -1 is below 0`, nil},
+		{"negative count", `{"failures":{"task test":-1,"task lint":1},"pieces":[{"instruction":"a"}]}`, 4, `failures["task test"]: -1 is below 1`, nil},
+		{"a red gate left out", `{"failures":{"task test":2},"pieces":[{"instruction":"a"}]}`, 4, `failures["task lint"]: missing`, nil},
+		{"no failures at all", `{"pieces":[{"instruction":"a"}]}`, 4, `failures["task test"]: missing`, nil},
+		{"a red gate with 0", `{"failures":{"task test":0,"task lint":1},"pieces":[{"instruction":"a"}]}`, 4, `failures["task test"]: 0 is below 1`, nil},
+		{"a left out gate on stuck", `{"failures":{"task test":1},"stuck":"why"}`, 4, `failures["task lint"]: missing`, nil},
 		{"empty instruction", `{"pieces":[{"instruction":"  ","area":"a"}]}`, 4, "pieces[0].instruction: is empty", nil},
 		{"replan without a plan", `{"replan":{"reason":"r","plan":""}}`, 4, "replan.plan: is empty", nil},
 		{"replan without a reason", `{"replan":{"reason":"","plan":"p"}}`, 4, "replan.reason: is empty", nil},

@@ -635,6 +635,16 @@ const doTheWork = "Do the work."
 // onePiece is the manager's next decision with one piece, doTheWork.
 var onePiece = decision(nil, doTheWork)
 
+// counting is the manager's next decision with one piece, doTheWork, that
+// counts one failure for each of the red gates.
+func counting(red ...string) answer {
+	failures := map[string]int{}
+	for _, gate := range red {
+		failures[gate] = 1
+	}
+	return decision(failures, doTheWork)
+}
+
 // workers makes the fake gateway answer the workers in order, and the
 // manager with onePiece every time.
 func (f *fixture) workers(responses ...answer) {

@@ -80,7 +80,8 @@ of `decisions.jsonl` and the manager's last decision.
 - When `run` has ended but `status` still shows `approved` or `rework`,
   start another run the same way.
 - `working` for a long stretch is normal: a job goes through many passes, and a
-  step can run to its 45-minute limit. A job that makes no progress for
+  step can run to its 45-minute limit. A pass makes progress only if it beats
+  the best open work so far. A job that makes no progress for
   `limits.stall-passes` passes in a row (3 by default) gets stuck, with "no
   progress" as its reason.
 - If the manager changed the plan, other than its steps, the job waits at

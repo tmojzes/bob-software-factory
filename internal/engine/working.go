@@ -139,6 +139,7 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 			Plan:       planMD,
 			Pass:       j.Pass,
 			GateReport: last.report(),
+			GatesRan:   last.outcomes != nil,
 			Red:        red,
 			Integrity:  last.integrity,
 			Reviews:    last.reviews,
@@ -162,8 +163,8 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 		// Saved with what the decision leads to, so that it is recorded once.
 		j.Progress = append(j.Progress, e.openWork(j.ID, last, next.Failures, lastOpen(j.Progress)))
 		if progress.Stalled(j.Progress, cfg.Limits.StallPasses) {
-			return e.stickWith(h, fmt.Sprintf("no progress in %d passes in a row: the open work after the last pass is no less than before", cfg.Limits.StallPasses),
-				"What the last verify found:\n\n"+last.report(), at(job.PhaseNext))
+			return e.stickWith(h, fmt.Sprintf("no progress in %d passes in a row: the open work after each is no less than the best before it", cfg.Limits.StallPasses),
+				"What the last verify found:\n\n"+last.report()+"\n"+account(j.Pass, next), at(job.PhaseNext))
 		}
 	}
 	switch {
@@ -187,6 +188,34 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	j.Phase = job.PhaseWork
 	// In the same save as the pieces, which are for this plan.
 	return e.saveWithPlan(ctx, h, md)
+}
+
+// account is the manager's account of the last gate output, in its next
+// decision of pass: the failures it counted, and what it would have done.
+func account(pass int, next decide.Next) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "What the manager made of it, in its decision of pass %d:\n\n", pass)
+	if len(next.Failures) > 0 {
+		b.WriteString("Failures it counted:\n")
+		for _, gate := range slices.Sorted(maps.Keys(next.Failures)) {
+			n := next.Failures[gate]
+			fmt.Fprintf(&b, "- %s: %d %s\n", codeSpan(oneLine(gate)), n, plural(n, "failure"))
+		}
+		b.WriteString("\n")
+	}
+	switch {
+	case next.Stuck != "":
+		fmt.Fprintf(&b, "It said it is stuck: %s\n", oneLine(cut(next.Stuck, maxStuckReason)))
+	case next.Replan != nil:
+		fmt.Fprintf(&b, "It asked to change the plan: %s\n", oneLine(cut(next.Replan.Reason, maxStuckReason)))
+	default:
+		b.WriteString("The pieces it gave:\n")
+		for _, p := range next.Pieces {
+			first, _, _ := strings.Cut(strings.TrimSpace(p.Instruction), "\n")
+			fmt.Fprintf(&b, "- %s\n", oneLine(first))
+		}
+	}
+	return b.String()
 }
 
 // parseNext reads the manager's next decision, as decide.ParseNext does. The

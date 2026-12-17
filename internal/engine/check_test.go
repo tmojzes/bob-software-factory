@@ -154,7 +154,8 @@ func TestUntrackedCheckOutputCleaned(t *testing.T) {
 	// Output of one check is there for the next, but not for the next round,
 	// and it never reaches the clone.
 	f.checks(`"test ! -e coverage.out && mkdir out && touch coverage.out out/x && chmod 500 out", "test -f coverage.out && test -f work.txt && test ! -f fail"`)
-	f.workers(answer{Sh: work + " && touch fail && git add fail && git commit --quiet -m fail"}, answer{Sh: "git rm --quiet fail && git commit --quiet -m fixed"})
+	f.rules(manager(onePiece, counting("test -f coverage.out && test -f work.txt && test ! -f fail")),
+		rule{Match: "ROLE: worker", Responses: []answer{{Sh: work + " && touch fail && git add fail && git commit --quiet -m fail"}, {Sh: "git rm --quiet fail && git commit --quiet -m fixed"}}})
 	h := f.started(planText("T"))
 	f.steps(h, job.PhaseVerify, job.PhaseNext)
 	if got := f.clone("status", "--porcelain"); got != "" {
@@ -828,7 +829,7 @@ func TestNotThisTaskGateDoesNotFailTheRound(t *testing.T) {
 func TestMustPassRedGateFailsThePass(t *testing.T) {
 	f := newFixture(t)
 	f.checks(`"true", "false", "exit 7"`)
-	f.workers(answer{Sh: work})
+	f.rules(manager(onePiece, counting("false")), rule{Match: "ROLE: worker", Responses: []answer{{Sh: work}}})
 	h := f.started(withGates("- `true`: green at base, must pass", "- `false`: red at base, must pass",
 		"- `exit 7`: red at base, not this task: it fails on main"))
 	j := f.steps(h, job.PhaseVerify, job.PhaseNext)
@@ -844,7 +845,7 @@ func TestMustPassRedGateFailsThePass(t *testing.T) {
 	// the gate that must pass.
 	f.steps(h, job.PhaseWork)
 	asked := asked(t, askedNext)[1].Prompt
-	contains(t, asked, "### Failed: `false`", "exactly as written here:\n```\nfalse\n```\n")
+	contains(t, asked, "### Failed: `false`", "exactly as written here. Give every one of them a count of at least 1:\n```\nfalse\n```\n")
 }
 
 func TestGateFilesAreProtected(t *testing.T) {
@@ -901,7 +902,7 @@ func TestBaseMovedDuringChecksPromotesAGate(t *testing.T) {
 	const gate = "test -f ok && test ! -f broke"
 	f := newFixture(t)
 	f.checks(`"true", "` + gate + `"`)
-	f.workers(answer{Sh: "touch broke && git add broke && " + work})
+	f.rules(manager(onePiece, counting(gate)), rule{Match: "ROLE: worker", Responses: []answer{{Sh: "touch broke && git add broke && " + work}}})
 	h := f.started(withGates("- `true`: green at base, must pass", "- `"+gate+"`: red at base, not this task: ok is not there yet"))
 	f.steps(h, job.PhaseVerify)
 	f.upstream("ok", "x\n")

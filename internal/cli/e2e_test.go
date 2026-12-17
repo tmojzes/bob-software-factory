@@ -196,7 +196,7 @@ auto-publish: true
 		})
 		p.gates = "- `test ! -f broken`: green at base, must pass"
 		p.forge("OPEN")
-		p.bobs(
+		p.bobsCounting("test ! -f broken",
 			answer{Sh: "touch broken && git add broken && git commit --quiet -m broken"},
 			answer{Sh: work},
 			answer{Sh: work},

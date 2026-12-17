@@ -637,7 +637,7 @@ func TestRows(t *testing.T) {
 func TestRowsShowTheRedGates(t *testing.T) {
 	f := newFixture(t)
 	f.checks(`"true", "echo no; false"`)
-	f.workers(answer{Sh: work})
+	f.rules(manager(onePiece, counting("echo no; false")), rule{Match: "ROLE: worker", Responses: []answer{{Sh: work}}})
 	h := f.started(planText("T"))
 	f.steps(h, job.PhaseNext)
 	want := Row{ID: 1, Feature: "retry downloads", Stage: "working", Pass: 2, Phase: "next", Red: []string{"echo no; false"}}

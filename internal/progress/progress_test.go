@@ -159,6 +159,11 @@ func TestProgressed(t *testing.T) {
 			work([]string{"a"}, hs("a", "h1"), fs("a", 1), 2),
 			work([]string{"a"}, hs("a", "h1"), fs("a", 1), 2), false},
 		{"all empty", job.OpenWork{}, job.OpenWork{}, false},
+		// The gates did not run before, so the gates that must pass were
+		// taken as red, with no count: a count now is not more than none.
+		{"first counts after gates that did not run",
+			work([]string{"a", "b"}, hs("a", "h0", "b", "h0"), nil, 0),
+			work([]string{"a"}, hs("a", "h1"), fs("a", 5), 0), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,6 +171,42 @@ func TestProgressed(t *testing.T) {
 				t.Errorf("Progressed = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// The cheat that the integrity check finds, and its undoing: the reviewers
+// find 3, a cheat leaves 1 integrity finding and no review, and undoing it
+// brings the 3 back. Each pass beats the one before it every other time, but
+// never the best.
+func TestOscillationStalls(t *testing.T) {
+	reviewed, cheated := job.OpenWork{Findings: 3}, job.OpenWork{Findings: 1}
+	history := []job.OpenWork{reviewed}
+	for pass := 1; pass <= 6; pass++ {
+		if Stalled(history, 3) {
+			if pass < 5 {
+				t.Fatalf("stalled after %d passes: %+v", pass, history)
+			}
+			return
+		}
+		if pass%2 == 1 {
+			history = append(history, cheated)
+		} else {
+			history = append(history, reviewed)
+		}
+	}
+	t.Fatalf("never stalled: %+v", history)
+}
+
+// The first open work, of a pass whose gates did not run, has no counts. The
+// passes after it count their failures, and must still beat it.
+func TestImprovingAfterGatesThatDidNotRunNeverStalls(t *testing.T) {
+	notRun := job.OpenWork{Red: []string{"a", "b"}, Hashes: map[string]string{"a": "h0", "b": "h0"}}
+	history := []job.OpenWork{notRun}
+	for n := 5; n >= 1; n-- {
+		history = append(history, job.OpenWork{Red: []string{"a"}, Hashes: map[string]string{"a": "h" + string(rune('0'+n))}, Failures: map[string]int{"a": n}})
+		if Stalled(history, 3) {
+			t.Fatalf("stalled while the failures went down: %+v", history)
+		}
 	}
 }
 
@@ -186,6 +227,12 @@ func TestStalled(t *testing.T) {
 		{"empty history", nil, 3, false},
 		{"n of 1", []job.OpenWork{w(5), w(5)}, 1, true},
 		{"n of 0 never stalls", []job.OpenWork{w(5), w(5)}, 0, false},
+		// Judged against the best so far, not the pass before.
+		{"A, B, A, B stalls", []job.OpenWork{w(3), w(1), w(3), w(1), w(3)}, 3, true},
+		{"A, B, A, B, before stall-passes", []job.OpenWork{w(3), w(1), w(3), w(1)}, 3, false},
+		{"steady progress never stalls", []job.OpenWork{w(9), w(8), w(7), w(6), w(5), w(4), w(3)}, 1, false},
+		{"a regression, then a pass that beats the best", []job.OpenWork{w(5), w(4), w(6), w(5), w(3)}, 3, false},
+		{"a regression, then a pass that only beats the regression", []job.OpenWork{w(5), w(4), w(6), w(5), w(4)}, 3, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

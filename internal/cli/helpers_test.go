@@ -380,17 +380,42 @@ var onePiece = answer{Final: `{"failures": {}, "pieces": [{"instruction": "Do th
 // team is bobs with the manager's decisions too.
 func (f *fixture) team(decisions []answer, workers ...answer) {
 	f.t.Helper()
+	f.teamCounting("", decisions, workers...)
+}
+
+// bobsCounting is bobs, with a manager that counts one failure of gate in
+// each decision that it is red for.
+func (f *fixture) bobsCounting(gate string, workers ...answer) {
+	f.t.Helper()
+	f.teamCounting(gate, []answer{onePiece}, workers...)
+}
+
+// teamCounting is team, with a manager that counts one failure of gate in
+// each decision that it is red for, if gate is not "".
+func (f *fixture) teamCounting(gate string, decisions []answer, workers ...answer) {
+	f.t.Helper()
 	if workers == nil {
 		workers = []answer{{Sh: work, Cost: 0.5}}
 	}
-	f.rules(
-		rule{Match: "ROLE: planner", Responses: []answer{{Final: f.plan("retry downloads"), Cost: 0.25}}},
+	rules := []rule{
+		{Match: "ROLE: planner", Responses: []answer{{Final: f.plan("retry downloads"), Cost: 0.25}}},
 		// The manager's integrity check finds nothing.
-		rule{Match: "What you decide: the problems in the change that the gates do not show", Responses: []answer{{Final: `{"findings": []}`}}},
+		{Match: "What you decide: the problems in the change that the gates do not show", Responses: []answer{{Final: `{"findings": []}`}}},
+	}
+	if gate != "" {
+		key, err := json.Marshal(gate)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		// Only a decision with a red gate is asked for a count.
+		rules = append(rules, rule{Match: "Give every one of them a count of at least 1", Responses: []answer{
+			{Final: `{"failures": {` + string(key) + `: 1}, "pieces": [{"instruction": "Do the work.", "area": "."}]}`}}})
+	}
+	f.rules(append(rules,
 		rule{Match: "What you decide: the work of this pass", Responses: decisions},
 		rule{Match: "ROLE: worker", Responses: workers},
 		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
-	)
+	)...)
 }
 
 // bobCalls are the requests the fake gateway answered.

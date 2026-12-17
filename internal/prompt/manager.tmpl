@@ -13,11 +13,14 @@ The results of the repository's gates, as the program ran them on a fresh checko
 {{fence .GateReport}}
 {{- if .RedText}}
 
-The red must-pass gates, each as its command is written in the report. These are the only keys you may use in failures, and each one exactly as written here:
+The red must-pass gates, each as its command is written in the report. These are the only keys you may use in failures, and each one exactly as written here. Give every one of them a count of at least 1:
 {{fence .RedText}}
-{{- else}}
+{{- else if .GatesRan}}
 
 No must-pass gate is red. Give failures as {}.
+{{- else}}
+
+No gate has run on the work yet, or the last verify stopped before its gates ran, so no gate result is known. Give failures as {}.
 {{- end}}
 {{- if .Integrity}}
 
@@ -83,7 +86,7 @@ End your reply with exactly one JSON object, your decision. Do not repeat the ex
 Rules:
 - Split the work into pieces that touch separate files where it can. Two pieces that change the same lines conflict, and the later one is merged on the first.
 - Read the failed gate output yourself. Explain each failure to the workers in their instructions: what failed, what the output means, which file and line to look at first. A worker sees no gate output.
-- In failures, report the failure count for each red must-pass gate listed above, as the gate's output shows it: the number of failing tests, lint issues or errors it prints. If it shows no number, count the distinct failures. Leave out a gate that is not listed.
+- In failures, report the failure count for every red must-pass gate listed above, as the gate's output shows it: the number of failing tests, lint issues or errors it prints. If it shows no number, count the distinct failures. A red gate has at least 1. Give no other gate.
 - Never claim a gate passed. The program runs the gates and decides that; what you say about them is not counted.
 - Steps is optional, and only with pieces. Give it to replace the plan's Steps with a new list when the work needs other steps. Any other change to the plan is a replan.
 - Do not give a piece to do what the plan puts out of scope, or to change a protected path the plan does not name.

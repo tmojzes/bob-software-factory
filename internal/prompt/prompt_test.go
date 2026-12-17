@@ -476,9 +476,26 @@ func TestWorkerPrompt(t *testing.T) {
 }
 
 func TestNextPromptNamesTheRedGatesOrNone(t *testing.T) {
-	p := ManagerNext(NextInput{Plan: "plan", Pass: 1, GateReport: "report", Protected: protected, MaxPieces: 4})
+	p := ManagerNext(NextInput{Plan: "plan", Pass: 2, GateReport: "report", GatesRan: true, Protected: protected, MaxPieces: 4})
 	if !strings.Contains(p, "No must-pass gate is red") || strings.Contains(p, "only keys you may use") {
 		t.Errorf("prompt does not say that no gate is red:\n%s", p)
+	}
+	// The gates did not run: nothing is known of them, not that they are
+	// green.
+	p = ManagerNext(NextInput{Plan: "plan", Pass: 1, GateReport: "report", Protected: protected, MaxPieces: 4})
+	if strings.Contains(p, "No must-pass gate is red") || !strings.Contains(p, "no gate result is known") ||
+		!strings.Contains(p, "Give failures as {}") {
+		t.Errorf("prompt does not say that the gates did not run:\n%s", p)
+	}
+	// Each red gate needs a count of at least 1, and the example has them all.
+	p = ManagerNext(NextInput{Plan: "plan", Pass: 2, GateReport: "report", GatesRan: true, Red: []string{"a", "b"}, MaxPieces: 4})
+	for _, want := range []string{"every red must-pass gate listed above", "at least 1", `{"a": 2, "b": 2}`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "Leave out a gate") {
+		t.Errorf("prompt still lets the manager leave out a gate:\n%s", p)
 	}
 	if strings.Contains(p, "marked red") {
 		t.Error("prompt names a red mark the report does not have")

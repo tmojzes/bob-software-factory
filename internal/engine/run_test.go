@@ -86,7 +86,8 @@ func TestPassesUntilThePR(t *testing.T) {
 	f := newFixture(t)
 	f.forge()
 	f.checks(`"test -f second.txt"`)
-	f.bobs([]answer{{Sh: work}, {Sh: "touch second.txt && git add . && git commit --quiet -m second"}, {Sh: work}},
+	f.team([]answer{onePiece, counting("test -f second.txt"), onePiece},
+		[]answer{{Sh: work}, {Sh: "touch second.txt && git add . && git commit --quiet -m second"}, {Sh: work}},
 		map[string][]answer{"security": {{Final: changes}, {Final: pass}}})
 	f.approved()
 	f.run()

@@ -17,14 +17,16 @@ const (
 // with new steps, stuck, and replan. They count failures for the first red
 // gate, if there is one.
 func nextShapes(red []string) (pieces, stuck, replan string) {
-	failures := "{}"
-	if len(red) > 0 {
-		key, err := json.Marshal(red[0])
+	// Every red gate has a count, as the manager's decision must.
+	counts := make([]string, len(red))
+	for i, gate := range red {
+		key, err := json.Marshal(gate)
 		if err != nil {
 			panic("prompt: " + err.Error())
 		}
-		failures = "{" + string(key) + ": 2}"
+		counts[i] = string(key) + ": 2"
 	}
+	failures := "{" + strings.Join(counts, ", ") + "}"
 	pieces = `{
   "failures": ` + failures + `,
   "pieces": [{"instruction": "<what the worker does>", "area": "<files or directories>"}],
@@ -57,6 +59,9 @@ type NextInput struct {
 	Pass int
 	// GateReport is the gates' results, the red ones marked.
 	GateReport string
+	// GatesRan says whether the gates ran on the work. If they did not, as
+	// in a first pass or after a base conflict, nothing is known of them.
+	GatesRan bool
 	// Red is the command of each red must-pass gate: one that FAILs in the
 	// report and is not marked "not this task". They are the only keys the
 	// manager may use in failures.

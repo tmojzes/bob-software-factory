@@ -318,22 +318,29 @@ After each pass, code records the pass's **open work**:
   output (timestamps, durations and temp paths removed, as far as is
   practical);
 - for each red `must pass` gate, the number of failures the manager reads
-  from its output (reported at step 6);
+  from its output (reported at step 6). Every red gate must have a count of
+  at least 1: a decision that leaves one out is not usable;
 - the number of open findings: integrity findings plus reviewer findings
   (CHANGES verdicts, counted per finding). Reviewers only run once the gates
   are green, so in a pass that never reached review, that part is the
   integrity findings alone.
 
-A pass **made progress** if some part of its open work went down from the
-previous pass and no other part went up. The order is: red gates first, then
-failure counts, then findings. Everything else, including a mixed pass (one
-gate green, another newly red), counts as **no progress**. A pass whose red
-set and output hashes match the previous pass, and whose findings did not go
-down, made no progress whatever the manager reports, so the manager can't
-talk itself into continuing. This bounds every loop the old `limits.rounds`
-bounded, the reviewer and integrity loops included: a feature whose reviewers
-keep finding as much as the last pass stalls out just like a red gate that
-doesn't move.
+A pass **made progress** if it beats the **best open work so far**: some
+part of its open work went down from the best and no other part went up. The
+best so far is the open work after the first pass since the owner last sent
+the task on (`approve` or `rework`), and a pass that made progress becomes the
+new best. The order is: red gates first, then failure counts, then findings.
+Everything else, including a mixed pass (one gate green, another newly red),
+counts as **no progress**. A pass whose red set and output hashes match the
+best so far, and whose findings did not go down, made no progress whatever
+the manager reports, so the manager can't talk itself into continuing. Since
+a pass is held to the best and not to the pass before it, open work that
+goes back and forth (a cheat the integrity check finds, then its undoing)
+does not count as progress every other pass. This bounds every loop the old
+`limits.rounds` bounded, the reviewer and integrity loops included: a feature
+whose reviewers keep finding as much as before stalls out just like a red
+gate that doesn't move. A pass whose gates did not run carries the open work
+of the pass before it.
 - After `limits.stall-passes` passes in a row without progress, the task is
   `stuck` with the last gate output and the manager's account of it.
 - The manager may also declare itself stuck at step 6.

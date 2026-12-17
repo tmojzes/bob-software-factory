@@ -1,5 +1,6 @@
-// Package progress decides whether a pass of a job made progress, and
-// whether the job has stalled. It is pure: it only compares open work.
+// Package progress decides whether a pass of a job made progress over the
+// best so far, and whether the job has stalled. It is pure: it only compares
+// open work.
 package progress
 
 import (
@@ -146,19 +147,16 @@ func compareSets(prev, cur []string) (down, up bool) {
 	return down && !up, up
 }
 
-// compareFailures compares the failure counts per gate. A gate that is not in
-// a map counts as zero.
+// compareFailures compares the failure counts per gate. A gate counted in
+// prev and not in cur is green now, which counts as zero. A gate counted in
+// cur and not in prev is not compared: it is newly red, which the red set
+// tells, or its count was not known, as when the gates did not run.
 func compareFailures(prev, cur map[string]int) (down, up bool) {
 	for g, p := range prev {
 		switch c := cur[g]; {
 		case c < p:
 			down = true
 		case c > p:
-			up = true
-		}
-	}
-	for g, c := range cur {
-		if _, ok := prev[g]; !ok && c > 0 {
 			up = true
 		}
 	}
@@ -175,16 +173,23 @@ func hashesSame(prev, cur job.OpenWork) bool {
 	return true
 }
 
-// Stalled says whether the last n passes in a row made no progress. It needs
-// n+1 entries in history, as a pass is judged against the one before it.
+// Stalled says whether the last n passes in a row made no progress. history
+// is the open work after each pass since the owner last sent the job on. A
+// pass makes progress only if it beats the best open work so far, as
+// Progressed judges it, and then it is the new best. The first entry is the
+// first best, so history needs n+1 entries. A job whose open work goes back
+// and forth does not progress, even if every other pass beats the one before.
 func Stalled(history []job.OpenWork, n int) bool {
 	if n <= 0 || len(history) < n+1 {
 		return false
 	}
-	for i := len(history) - n; i < len(history); i++ {
-		if Progressed(history[i-1], history[i]) {
-			return false
+	best, without := history[0], 0
+	for _, cur := range history[1:] {
+		if Progressed(best, cur) {
+			best, without = cur, 0
+		} else {
+			without++
 		}
 	}
-	return true
+	return without >= n
 }

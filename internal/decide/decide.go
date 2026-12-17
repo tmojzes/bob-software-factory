@@ -26,7 +26,8 @@ type Replan struct {
 // Next is the manager's decision at the start of a pass. Exactly one of
 // Pieces, Stuck and Replan is set.
 type Next struct {
-	// Failures is the failure count for each red must-pass gate.
+	// Failures is the failure count for each red must-pass gate, and has
+	// every one of them.
 	Failures map[string]int `json:"failures"`
 	Pieces   []Piece        `json:"pieces"`
 	// Steps are the plan's new Steps, if they change.
@@ -68,8 +69,9 @@ func object(final string, v any) error {
 }
 
 // ParseNext reads a Next from the final message, which may have prose or a
-// code fence around the object. red names the red must-pass gates, and
-// maxPieces is the most pieces a pass may have. An error names the field.
+// code fence around the object. red names the red must-pass gates: failures
+// has a count of at least 1 for each of them, and no other key. maxPieces is
+// the most pieces a pass may have. An error names the field.
 func ParseNext(final string, red []string, maxPieces int) (Next, error) {
 	var n Next
 	if err := object(final, &n); err != nil {
@@ -93,8 +95,8 @@ func ParseNext(final string, red []string, maxPieces int) (Next, error) {
 		if !contains(red, gate) {
 			return Next{}, fmt.Errorf("failures[%q]: not a red gate", gate)
 		}
-		if count < 0 {
-			return Next{}, fmt.Errorf("failures[%q]: %d is below 0", gate, count)
+		if count < 1 {
+			return Next{}, fmt.Errorf("failures[%q]: %d is below 1: a red gate has at least one failure", gate, count)
 		}
 	}
 	if len(n.Pieces) > maxPieces {
@@ -119,6 +121,12 @@ func ParseNext(final string, red []string, maxPieces int) (Next, error) {
 	for i, s := range n.Steps {
 		if strings.TrimSpace(s) == "" {
 			return Next{}, fmt.Errorf("steps[%d]: is empty", i)
+		}
+	}
+	// A count that is left out would read as no failures, which is progress.
+	for _, gate := range red {
+		if _, ok := n.Failures[gate]; !ok {
+			return Next{}, fmt.Errorf("failures[%q]: missing: give a count of at least 1 for each red gate", gate)
 		}
 	}
 	return n, nil

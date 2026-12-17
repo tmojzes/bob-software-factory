@@ -253,7 +253,8 @@ and `factory status` shows the one the job is in, as `working (pass 2, verify)`.
    `pieces`, `replan` or `stuck`. The pieces are the work of this pass, at most
    `limits.workers` of them, each with an instruction and the files or
    directories it is in. With them, the manager may give new Steps. It also
-   reports how often each red gate has failed, as the gate's output shows it.
+   reports how often each red gate has failed, as the gate's output shows it: a
+   count of at least 1 for every red gate, or the reply is not usable.
    The manager reads the output of a failed gate itself and tells the workers
    what failed: a worker sees no gate output.
 2. **work**: each piece is done by one worker, a model on `models.worker`, in its
@@ -313,16 +314,20 @@ the last decision.
 **Progress.** The factory keeps the open work after each pass. That is four
 things: the set of red must-pass gates, a hash of each one's normalized output,
 the manager's failure count for each one, and the number of open findings
-(integrity plus reviewer findings). A pass made progress if some part went down
-and no other part went up. Anything else is no progress, and so is a mixed pass.
+(integrity plus reviewer findings). A pass made progress if it beats the best
+open work so far: some part went down from the best and no other part went up.
+Then it is the new best. Anything else is no progress, and so is a mixed pass.
 The code has the last word: a pass whose red set and hashes are the same as the
-last pass's, and whose findings did not go down, is no progress, whatever the
-manager reports. A hash is of the output without what changes from run to run,
-such as timings, temp paths and ports. The first pass has nothing before it to be
-compared with.
+best so far, and whose findings did not go down, is no progress, whatever the
+manager reports. So open work that goes back and forth does not count as
+progress every other pass. A pass whose gates did not run keeps the open work of
+the pass before it. A hash is of the output without what changes from run to
+run, such as timings, temp paths and ports. The first pass has nothing before it
+to be compared with: it is the first best.
 
 After `limits.stall-passes` passes in a row without progress, the job is `stuck`,
-and `stuck.md` says so and has what the last verify found. There is no limit on
+and `stuck.md` says so and has what the last verify found, with the manager's
+account of it: the failures it counted and the pieces it gave. There is no limit on
 the number of passes: a job that makes progress goes on. `approve` and `rework`
 start the count again.
 

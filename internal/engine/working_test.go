@@ -195,7 +195,10 @@ func TestRedGateThatDoesNotMoveStalls(t *testing.T) {
 	if j.Next != job.Stage(job.PhaseNext) || len(callsTo(t, "worker")) != 3 || len(callsTo(t, "reviewer")) != 0 {
 		t.Errorf("job = %+v, calls = %+v", j, calls(t))
 	}
-	contains(t, readFile(t, f.path(1, "stuck.md")), "no progress in 2 passes in a row", "it fails the same way")
+	// With the manager's account of the last gate output: what it counted,
+	// and what it would have done.
+	contains(t, readFile(t, f.path(1, "stuck.md")), "no progress in 2 passes in a row", "it fails the same way",
+		"What the manager made of it, in its decision of pass 4", "- `"+gate+"`: 1 failure", "- Fix it")
 }
 
 func TestReviewFindingsThatDoNotShrinkStall(t *testing.T) {
