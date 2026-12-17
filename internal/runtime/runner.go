@@ -39,8 +39,6 @@ type Request struct {
 	MaxTurns int
 	// Timeout is the step's wall clock. Zero is no limit.
 	Timeout time.Duration
-	// Steer carries owner notes, drained between turns into user messages.
-	Steer <-chan string
 	// TranscriptPath is the step's JSONL log, and Resume replays it instead of
 	// starting over.
 	TranscriptPath string
@@ -181,29 +179,6 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 		return nil
 	}
 
-	steer := req.Steer
-	// drainSteer appends every note already queued as a user message, without
-	// waiting. A closed channel is emptied once and then disabled, so the loop
-	// cannot spin on its zero value.
-	drainSteer := func() error {
-		for {
-			select {
-			case note, ok := <-steer:
-				if !ok {
-					steer = nil
-					return nil
-				}
-				if note == "" {
-					continue
-				}
-				if err := appendMessage(Message{Role: "user", Content: note}); err != nil {
-					return err
-				}
-			default:
-				return nil
-			}
-		}
-	}
 	usage := Usage{}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -263,11 +238,6 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 			if err := appendMessage(Message{Role: "tool", Content: out, ToolCallID: call.ID}); err != nil {
 				return Result{Usage: usage}, err
 			}
-		}
-
-		// Notes that arrived while the turn ran join the next one.
-		if err := drainSteer(); err != nil {
-			return Result{Usage: usage}, err
 		}
 	}
 }

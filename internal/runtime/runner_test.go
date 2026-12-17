@@ -143,52 +143,6 @@ func TestRunToolLoop(t *testing.T) {
 	}
 }
 
-func TestRunSteering(t *testing.T) {
-	runner, s := newTestRunner(t)
-	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{
-		{ToolCalls: []fakegw.ToolCall{{ID: "call_1", Name: "bash", Arguments: `{"command":"true"}`}}},
-		{Final: "done"},
-	}})
-
-	steer := make(chan string, 1)
-	steer <- "remember the plan"
-	dir := t.TempDir()
-	path := filepath.Join(t.TempDir(), "step.jsonl")
-	req := stepRequest(t, dir, path)
-	req.Steer = steer
-
-	if _, err := runner.Run(context.Background(), req); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	calls := s.Calls()
-	if len(calls) != 2 {
-		t.Fatalf("%d calls, want 2", len(calls))
-	}
-	second := calls[1].Messages
-	if len(second) == 0 {
-		t.Fatal("the second call carried no messages")
-	}
-	last := second[len(second)-1]
-	if last.Role != "user" || last.Content != "remember the plan" {
-		t.Errorf("last message of the second call = %+v, want the steer note as a user message", last)
-	}
-
-	messages := readTranscript(t, path).Messages()
-	noteAt := -1
-	for i, m := range messages {
-		if m.Role == "user" && m.Content == "remember the plan" {
-			noteAt = i
-		}
-	}
-	if noteAt < 0 {
-		t.Fatal("the steer note is not in the transcript")
-	}
-	if noteAt != len(messages)-2 {
-		t.Errorf("note at message %d of %d: want it before the final assistant message", noteAt, len(messages))
-	}
-}
-
 func TestRunRateLimit(t *testing.T) {
 	runner, s := newTestRunner(t)
 	const body = `{"error":{"message":"slow down","type":"rate_limit_error"}}`
@@ -516,28 +470,6 @@ func TestRunResumeUnusableTranscriptStartsOver(t *testing.T) {
 	if len(got) < 2 || got[0].Content != "prime text" || got[1].Content != "do the work" {
 		t.Errorf("the new transcript messages = %+v, want the prime and the prompt", got)
 	}
-}
-
-func TestRunSteerAfterEnd(t *testing.T) {
-	runner, s := newTestRunner(t)
-	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{{Final: "done"}}})
-
-	steer := make(chan string, 1)
-	dir := t.TempDir()
-	path := filepath.Join(t.TempDir(), "step.jsonl")
-	req := stepRequest(t, dir, path)
-	req.Steer = steer
-
-	res, err := runner.Run(context.Background(), req)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if res.Final != "done" {
-		t.Errorf("Final = %q, want done", res.Final)
-	}
-	// A note sent after the step ended has no reader; it is dropped safely.
-	steer <- "too late"
-	close(steer)
 }
 
 func TestRunReadOnly(t *testing.T) {

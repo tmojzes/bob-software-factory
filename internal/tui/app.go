@@ -111,7 +111,7 @@ func newModel(ctx context.Context, e *engine.Engine, cfg config.Config, run *run
 		run:    run,
 		events: events,
 	}
-	// Steering goes through this same engine instance: its channels are per
+	// Steering goes through this same engine instance: its notes are per
 	// instance, and this one is what Run executes the steps on.
 	m.agent.steer = e.Steer
 	// The gate's three transitions go through the same instance too, but on a
