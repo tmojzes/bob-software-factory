@@ -251,6 +251,8 @@ type fixture struct {
 	moved bool
 	// cfg is what config has read.
 	cfg *config.Config
+	// scripted is what the test last scripted the fake gateway with.
+	scripted []fakegw.Rule
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -383,6 +385,7 @@ func (f *fixture) rules(list ...rule) {
 	for i, r := range list {
 		out[i] = fakegwRule(r)
 	}
+	f.scripted = out
 	f.gw.Script(out...)
 	f.runner.Reset()
 }
@@ -979,9 +982,15 @@ func (f *fixture) jobThrough(places ...any) *job.Handle {
 	dir, results := f.store.Dir(1), "passes/1/gates/checks.json"
 	kept := filepath.Join(template.dir, fmt.Sprintf("job-%v", places[len(places)-1]))
 	if !exists(kept) {
+		scripted := f.scripted
 		f.bobs(works, nil)
 		h := get()
 		h.Release()
+		// Building the job is not part of this test: it leaves no steps in
+		// the record, and the test's own script as it was before.
+		f.gw.Script(scripted...)
+		f.runner.Reset()
+		f.scripted = scripted
 		if err := os.CopyFS(kept, os.DirFS(dir)); err != nil {
 			f.t.Fatal(err)
 		}
