@@ -50,6 +50,9 @@ type reviewing struct {
 	fresh bool
 	// err is why there is none, if the reviewer has been asked.
 	err error
+	// reply is the review it wrote last, if that had no usable verdict. It is
+	// asked for the verdict on it, instead of a review again.
+	reply string
 }
 
 // retriable tells whether the reviewer, having failed, may be asked again.
@@ -67,9 +70,13 @@ func (r *reviewing) problem() string {
 
 // answered takes in how Bob ended.
 func (r *reviewing) answered(res runtime.Result, err error) {
+	r.reply = ""
 	if err == nil {
 		if _, err = review.ParseVerdict(res.Final); err != nil {
 			err = fmt.Errorf("%w: %w", errBadVerdict, err)
+			if strings.TrimSpace(res.Final) != "" {
+				r.reply = res.Final
+			}
 		}
 	}
 	if r.err = err; err == nil {
@@ -349,8 +356,9 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*re
 }
 
 // askAll asks the reviewers that have no review yet, and once more those
-// whose verdict cannot be used and those for whom Bob failed. How it went is
-// in the reviewers: an error means that it could not be recorded.
+// whose verdict cannot be used and those for whom Bob failed. One that wrote
+// a review without a usable verdict is asked for the verdict on it only. How
+// it went is in the reviewers: an error means that it could not be recorded.
 func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, planMD string, approved plan.Plan, reviewers []*reviewing) error {
 	diff, err := repo.Diff(ctx, h.Job.CheckedBase)
 	if err != nil {
@@ -365,7 +373,11 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, r
 		var asked []*reviewing
 		var prompts []string
 		for _, r := range reviewers {
-			if attempt == 0 && r.message == "" || attempt > 0 && r.retriable() {
+			switch {
+			case attempt > 0 && r.reply != "":
+				asked = append(asked, r)
+				prompts = append(prompts, prompt.Verdict(r.Reviewer, r.reply, r.problem()))
+			case attempt == 0 && r.message == "" || attempt > 0 && r.retriable():
 				asked = append(asked, r)
 				prompts = append(prompts, prompt.Review(r.Reviewer, planMD, diff, report, r.problem()))
 			}

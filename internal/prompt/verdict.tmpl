@@ -1,0 +1,12 @@
+ROLE: reviewer {{.Name}}
+{{dataRule}}
+
+You are the "{{.Name}}" reviewer. You have reviewed a change already, but your review has no verdict that can be used. Do not review again: your review is below, and all that is missing is its verdict. Your final message is your output; nothing you write to a file is kept.
+
+Your review:
+{{fence .Review}}
+
+What was wrong with it:
+{{fence .Problem}}
+
+Your final message must begin with a first line that is exactly `VERDICT: PASS` or `VERDICT: CHANGES`, with nothing before it. The verdict must follow from the review you wrote: `VERDICT: CHANGES` if it found anything that must be changed, else `VERDICT: PASS`. After that line, list the review's findings, each as `file:line` and the concrete failure.

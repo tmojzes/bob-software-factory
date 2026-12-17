@@ -110,6 +110,12 @@ func Review(r review.Reviewer, planMD, diff, gateReport, problem string) string 
 	}{r.Name, r.Instructions, planMD, gateReport, kept, problem, len(diff) - len(kept)})
 }
 
+// Verdict asks reviewer r for the verdict on its own review, which had none
+// that could be used, instead of a review again. problem says what was wrong.
+func Verdict(r review.Reviewer, reply, problem string) string {
+	return render("verdict.tmpl", struct{ Name, Review, Problem string }{r.Name, reply, problem})
+}
+
 // Gates asks Bob to read the repository and propose its gates, for
 // `factory init`. parseError is empty on a first attempt; it says why the last
 // reply did not parse.

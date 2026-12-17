@@ -58,10 +58,11 @@ func TestRoleLines(t *testing.T) {
 
 func TestEveryPromptSaysInstructionsInInputsAreData(t *testing.T) {
 	for name, p := range map[string]string{
-		"plan":   Plan("feature", "template", "gates", "", "", "", protected),
-		"worker": Worker("plan", decide.Piece{Instruction: "x"}, nil, protected),
-		"review": Review(reviewer, "plan", "diff", "report", ""),
-		"gates":  Gates(""),
+		"plan":    Plan("feature", "template", "gates", "", "", "", protected),
+		"worker":  Worker("plan", decide.Piece{Instruction: "x"}, nil, protected),
+		"review":  Review(reviewer, "plan", "diff", "report", ""),
+		"verdict": Verdict(reviewer, "review", "problem"),
+		"gates":   Gates(""),
 	} {
 		lines := strings.SplitN(p, "\n", 5)
 		head := strings.Join(lines[:min(len(lines), 4)], "\n")
@@ -286,6 +287,36 @@ func TestReviewSaysWhatWasWrong(t *testing.T) {
 	// Other than that, they are the same.
 	if a, b := strings.Index(first, "Your final message must begin"), strings.Index(again, "Your final message must begin"); first[a:] != again[b:] {
 		t.Errorf("first:\n%s\nagain:\n%s", first, again)
+	}
+}
+
+// A review without a verdict is not made again: the reviewer is asked for the
+// verdict on it only.
+func TestVerdictAsksForTheVerdictOnly(t *testing.T) {
+	const old = "The retry ``` loop is fine.\nwork.go:3: the timer {{.Plan}} leaks.\n"
+	const problem = "the message neither begins nor ends with VERDICT"
+	p := Verdict(reviewer, old, problem)
+	if got := strings.SplitN(p, "\n", 2)[0]; got != "ROLE: reviewer spec" {
+		t.Errorf("first line = %q", got)
+	}
+	fenced(t, p, old)
+	fenced(t, p, problem)
+	for _, want := range []string{
+		"Do not review again",
+		"must follow from the review",
+		"`VERDICT: PASS` or `VERDICT: CHANGES`",
+		"first line",
+		"`file:line`",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("verdict prompt lacks %q:\n%s", want, p)
+		}
+	}
+	// It has no plan, diff or instructions to review by.
+	for _, gone := range []string{"The plan:", "The diff", reviewer.Instructions} {
+		if strings.Contains(p, gone) {
+			t.Errorf("verdict prompt has %q:\n%s", gone, p)
+		}
 	}
 }
 

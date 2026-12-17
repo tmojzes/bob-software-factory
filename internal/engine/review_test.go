@@ -92,10 +92,53 @@ func TestBadVerdictRetriedOnce(t *testing.T) {
 		if len(calls) != 2 || len(callsTo(t, "reviewer")) != 4 || j.Cost != tokens(1) {
 			t.Fatalf("%d calls, job = %+v", len(calls), j)
 		}
-		contains(t, calls[1].Prompt, "Looks good to me.", "neither begins nor ends with VERDICT")
+		contains(t, calls[1].Prompt, "Looks good to me.", "neither begins nor ends with VERDICT", "Do not review again")
 		if strings.Contains(calls[0].Prompt, "neither begins nor ends with VERDICT") {
 			t.Error("the first call is told of a retry")
 		}
+		// It is asked for the verdict on its review only, not for the review.
+		for _, gone := range []string{planText("T"), "+work", "- PASS `true`"} {
+			if strings.Contains(calls[1].Prompt, gone) {
+				t.Errorf("the second call has %q:\n%s", gone, calls[1].Prompt)
+			}
+		}
+		if calls[1].Model != calls[0].Model || calls[1].Dir != calls[0].Dir || arg(calls[1], "--disable-tool-groups") == "" {
+			t.Errorf("first = %+v\nsecond = %+v", calls[0], calls[1])
+		}
+		if got := readFile(t, f.path(1, "passes/1/review-security.md")); got != pass {
+			t.Errorf("review = %q", got)
+		}
+	})
+	t.Run("then changes", func(t *testing.T) {
+		f := newFixture(t)
+		h := f.reviewingJob()
+		review := "work.txt:1: it does not work\n"
+		f.bobs(works, map[string][]answer{"security": {{Final: review}, {Final: changes}}})
+		j := f.steps(h, job.PhaseNext)
+		if j.Pass != 2 {
+			t.Errorf("job = %+v", j)
+		}
+		calls := callsTo(t, "reviewer security")
+		if len(calls) != 2 {
+			t.Fatalf("%d calls", len(calls))
+		}
+		contains(t, calls[1].Prompt, review, "Do not review again")
+		if strings.Contains(calls[1].Prompt, planText("T")) {
+			t.Errorf("the second call has the plan:\n%s", calls[1].Prompt)
+		}
+		contains(t, readFile(t, f.path(1, "passes/1/reviews.json")), "VERDICT: CHANGES")
+	})
+	t.Run("empty", func(t *testing.T) {
+		f := newFixture(t)
+		h := f.reviewingJob()
+		f.bobs(works, map[string][]answer{"security": {{Final: " \n"}, {Final: pass}}})
+		f.steps(h, job.Publishing)
+		calls := callsTo(t, "reviewer security")
+		if len(calls) != 2 {
+			t.Fatalf("%d calls", len(calls))
+		}
+		// With nothing to judge, it reviews again.
+		contains(t, calls[1].Prompt, planText("T"), "+work", "the message is empty")
 	})
 	t.Run("twice", func(t *testing.T) {
 		f := newFixture(t)
@@ -144,6 +187,10 @@ func TestFailedReviewerRetriedOnce(t *testing.T) {
 			}
 			if j.Cost != tokens(c.cost) || j.BobFailed != c.bobFailed || j.Stage == job.Stuck && j.Next != at(job.PhaseReview) {
 				t.Errorf("job = %+v", j)
+			}
+			// It reviews again, whole.
+			if calls := callsTo(t, "reviewer spec"); len(calls) == 2 {
+				contains(t, calls[1].Prompt, planText("T"), "+work")
 			}
 		})
 	}
