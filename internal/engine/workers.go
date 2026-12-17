@@ -124,14 +124,16 @@ func (e *Engine) workPhase(ctx context.Context, h *job.Handle, cfg config.Config
 		// pending.
 		stopped := a.err != nil && stepCtx.Err() != nil
 		err := e.workDone(ctx, h, task, clones[a.n], &j.Pieces[todo[a.n]], a.res, a.err, stopped)
-		if err != nil && halted == nil {
+		// An error that only says that the run was stopped gives way to one
+		// that says more.
+		if err != nil && (halted == nil || !beyond(halted, ctx.Err())) {
 			halted = err
 			stop() // the others end, and their pieces stay pending
 		}
 	}
 	running.Wait()
-	if err := ctx.Err(); err != nil {
-		return err
+	if halted == nil {
+		return ctx.Err()
 	}
 	return halted
 }
@@ -155,6 +157,9 @@ func (e *Engine) workDone(ctx context.Context, h *job.Handle, task *gitx.Checkou
 		return unsaved
 	}
 	if err := ctx.Err(); err != nil {
+		if stepErr != nil {
+			return stepErr // it may be more than that
+		}
 		return err
 	}
 	switch {

@@ -59,7 +59,7 @@ func TestParseDefaults(t *testing.T) {
 	if want := []string{"spec", "concurrency", "security"}; !reflect.DeepEqual(cfg.Reviewers, want) {
 		t.Errorf("reviewers = %q, want %q", cfg.Reviewers, want)
 	}
-	want := Limits{Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
+	want := Limits{Tasks: 3, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	if cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
@@ -73,6 +73,25 @@ func TestAlwaysProtected(t *testing.T) {
 	for _, p := range []string{".factory.yml", ".factory/reviewers/x.md", ".github/workflows/ci.yml", "Makefile"} {
 		if len(cfg.ProtectedMatches([]string{p})) != 1 {
 			t.Errorf("%q not protected", p)
+		}
+	}
+}
+
+func TestParseTasks(t *testing.T) {
+	base := "gates: [x]\n" + modelsBlock
+	if cfg := mustParse(t, base); cfg.Limits.Tasks != 3 {
+		t.Errorf("default: tasks = %d, want 3", cfg.Limits.Tasks)
+	}
+	if cfg := mustParse(t, base+"limits: { workers: 2 }\n"); cfg.Limits.Tasks != 3 {
+		t.Errorf("other limits: tasks = %d, want 3", cfg.Limits.Tasks)
+	}
+	if cfg := mustParse(t, base+"limits: { tasks: 5 }\n"); cfg.Limits.Tasks != 5 || cfg.Limits.Workers != 4 {
+		t.Errorf("explicit: limits = %+v, want 5 tasks and 4 workers", cfg.Limits)
+	}
+	for _, n := range []string{"0", "-1"} {
+		_, err := Parse([]byte(base + "limits: { tasks: " + n + " }\n"))
+		if err == nil || err.Error() != "limits.tasks: must be at least 1" {
+			t.Errorf("tasks %s: err = %v", n, err)
 		}
 	}
 }
@@ -346,7 +365,7 @@ func TestParseGates(t *testing.T) {
 	if len(cfg.Protected) != 0 || cfg.Base != "main" {
 		t.Errorf("protected = %q, base = %q", cfg.Protected, cfg.Base)
 	}
-	if want := (Limits{Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}); cfg.Limits != want {
+	if want := (Limits{Tasks: 3, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}); cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
 }

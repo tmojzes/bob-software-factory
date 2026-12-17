@@ -58,7 +58,7 @@ gates: ["true"]
 models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 auto-publish: true
 protected: [Taskfile.yml]
-limits: { step-timeout: 30s, step-turns: 2 }
+limits: { tasks: 1, step-timeout: 30s, step-turns: 2 }
 `
 
 const (
@@ -908,12 +908,12 @@ func callsTo(t *testing.T, role string) []runtime.Request {
 
 func prURL(id int) string { return fmt.Sprintf("https://git.example.com/team/repo/pull/%d", 100+id) }
 
-// forge makes the fake gh answer as GitHub does for the first three jobs: the
+// forge makes the fake gh answer as GitHub does for the first four jobs: the
 // first list of a job's PRs is empty, and later ones have its PR.
 func (f *fixture) forge() {
 	f.t.Helper()
 	rules := []fakebin.GHRule{{Match: "auth status"}}
-	for id := 1; id <= 3; id++ {
+	for id := 1; id <= 4; id++ {
 		branch := fmt.Sprintf("factory/%d-retry-downloads", id)
 		listed := fmt.Sprintf(`[{"url":%q,"headRefName":%q,"isCrossRepository":false}]`, prURL(id), branch)
 		rules = append(rules,

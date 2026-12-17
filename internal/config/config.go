@@ -28,8 +28,10 @@ const (
 	LocalReviewers = "reviewers"
 )
 
-// Limits bound a job. Tokens are counted but never limited.
+// Limits bound a run and its jobs. Tokens are counted but never limited.
 type Limits struct {
+	// Tasks is how many jobs one run works on at once.
+	Tasks int
 	// Workers caps the pieces of one pass, and StallPasses is how many passes
 	// in a row without progress make a job stuck.
 	Workers     int
@@ -73,7 +75,7 @@ var alwaysProtected = []string{".factory.yml", ".factory/", ".github/workflows/"
 
 var (
 	defaultReviewers = []string{"spec", "concurrency", "security"}
-	defaultLimits    = Limits{Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
+	defaultLimits    = Limits{Tasks: 3, Workers: 4, StallPasses: 3, StepTimeout: 45 * time.Minute, StepTurns: 200}
 	// defaultGateway is the bob profile with its own base. It is what a config
 	// that says nothing about a gateway uses.
 	defaultGateway = Gateway{Profile: "bob", Base: gatewayBase("bob")}
@@ -123,6 +125,7 @@ type rawModels struct {
 }
 
 type rawLimits struct {
+	Tasks       *int    `yaml:"tasks"`
 	Workers     *int    `yaml:"workers"`
 	StallPasses *int    `yaml:"stall-passes"`
 	StepTimeout *string `yaml:"step-timeout"`
@@ -401,6 +404,12 @@ func applyModels(m *Models, r *rawModels) error {
 }
 
 func applyLimits(l *Limits, r *rawLimits) error {
+	if r.Tasks != nil {
+		if *r.Tasks < 1 {
+			return errors.New("limits.tasks: must be at least 1")
+		}
+		l.Tasks = *r.Tasks
+	}
 	if r.Workers != nil {
 		if *r.Workers < 1 {
 			return errors.New("limits.workers: must be at least 1")

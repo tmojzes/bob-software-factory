@@ -223,7 +223,8 @@ func (e *Engine) keepFindings(j job.Job, wanted map[string]string) error {
 }
 
 // notTheirs is the error that is not the job's own fault, if a reviewer has
-// one. Bob's being unavailable comes first, since it ends the others.
+// one. Bob's being unavailable comes first, since it ends the others, and that
+// a reviewer was stopped comes last, since it says the least.
 func notTheirs(reviewers []*reviewing) error {
 	var found error
 	for _, r := range reviewers {
@@ -233,7 +234,7 @@ func notTheirs(reviewers []*reviewing) error {
 		if errors.Is(r.err, runtime.ErrUnavailable) {
 			return fmt.Errorf("reviewer %s: %w", r.Name, r.err)
 		}
-		if found == nil {
+		if found == nil || errors.Is(found, context.Canceled) {
 			found = fmt.Errorf("reviewer %s: %w", r.Name, r.err)
 		}
 	}

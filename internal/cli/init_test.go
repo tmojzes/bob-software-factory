@@ -67,7 +67,7 @@ func TestInitWritesProposedGates(t *testing.T) {
 	text, cfg := f.read()
 	contains(t, text, "gates:\n  # from Taskfile.yml\n  - task lint\n  # from Taskfile.yml\n  - task test\n",
 		"protected: [Taskfile.yml]\n", "models: { manager: premium-shell, worker: premium-shell }\n",
-		"gateway: { profile: litellm }\n", "step-timeout: 45m,")
+		"gateway: { profile: litellm }\n", "limits: { tasks: 3, workers: 4, ", "step-timeout: 45m,")
 	if !slices.Equal(cfg.Gates, []string{"task lint", "task test"}) || !slices.Equal(cfg.Protected, []string{"Taskfile.yml"}) || cfg.Base != "main" {
 		t.Errorf("config = %+v", cfg)
 	}

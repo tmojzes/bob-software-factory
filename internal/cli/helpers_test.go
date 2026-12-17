@@ -32,7 +32,7 @@ gates: ["true"]
 gateway: { profile: litellm }
 models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
 auto-publish: true
-limits: { step-timeout: 60s }
+limits: { tasks: 1, step-timeout: 60s }
 `
 	testKey = "test-key-0123456789"
 	// originURL is what the owner's checkout calls the origin.

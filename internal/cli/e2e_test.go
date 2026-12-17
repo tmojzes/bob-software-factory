@@ -191,7 +191,7 @@ auto-publish: true
 	t.Run("a failing check and a weakened Taskfile", func(t *testing.T) {
 		p := newProgram(t)
 		p.upstream(map[string]string{
-			".factory.yml": "base: main\ngates: ['test ! -f broken']\nprotected: [Taskfile.yml]\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\nlimits: { stall-passes: 2 }\n",
+			".factory.yml": "base: main\ngates: ['test ! -f broken']\nprotected: [Taskfile.yml]\ngateway: { profile: litellm }\nmodels: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }\nauto-publish: true\nlimits: { tasks: 1, stall-passes: 2 }\n",
 			"Taskfile.yml": "version: '3'\ntasks:\n  test: go test ./...\n",
 		})
 		p.gates = "- `test ! -f broken`: green at base, must pass"

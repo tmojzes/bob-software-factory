@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/config"
@@ -23,32 +24,43 @@ const maxBobFailures = 2
 // busyWait is how long a run waits for jobs in use, when there is nothing else
 // left, before it ends without them. It looks again after busyPause, then
 // after twice as long each time.
+//
+// lookPause is how often a run that has room for another job looks for one
+// while the steps of others are running.
 var (
 	busyWait  = 5 * time.Second
 	busyPause = 100 * time.Millisecond
+	lookPause = time.Second
 )
 
 // runnable are the stages that a run works on.
 var runnable = []job.Stage{job.Approved, job.Rework, job.Working, job.Publishing}
 
-// run is what a run remembers.
+// run is what a run remembers. Only schedule's goroutine uses it, apart from
+// base, which does not change, and unproven.
 type run struct {
 	*Engine
 	base string
 	// busy are the jobs that were said to be in use.
 	busy map[int]bool
+	// failed are the jobs that got stuck last, if that is because Bob failed.
+	failed []int
+
+	// mu guards unproven, which the steps of several jobs use at once.
+	mu sync.Mutex
 	// unproven are the jobs that were sent back to their gates for want of
 	// proof.
 	unproven map[int]bool
-	// failed are the jobs that got stuck last, if that is because Bob failed.
-	failed []int
 }
 
-// Run works on all jobs that are approved or begun, the oldest first, until
-// there is none left that it can work on. A job that gets stuck does not stop
-// it, nor does one that cannot be proven after its gates once more. The
-// error is ErrHalted if something else does, ctx's own if ctx is done, and
-// job.ErrRunLocked if there is another run.
+// Run works on all jobs that are approved or begun, the oldest first and
+// limits.tasks at once, until there is none left that it can work on. The
+// limit is the one there is when the run starts. A job that gets stuck does
+// not stop the run, nor does one that cannot be proven after its gates once
+// more. The error is ErrHalted if something else does, ctx's own if ctx is
+// done, and job.ErrRunLocked if there is another run. Whatever it is, no step
+// is running any more when Run returns, and the jobs whose steps were stopped
+// are where they were.
 //
 // While it runs, Steer takes the owner's notes for its working jobs. When it
 // ends, however it ends, the notes that no decision took are kept in their
@@ -73,36 +85,124 @@ func (e *Engine) Run(ctx context.Context) (err error) {
 		return halted(ctx, err)
 	}
 	r.base = cfg.Base
+	return r.schedule(ctx, cfg.Limits.Tasks)
+}
+
+// stepEnd is how a step of a job ended.
+type stepEnd struct {
+	// job is the job as the step left it.
+	job job.Job
+	// err is one to halt for.
+	err error
+}
+
+// schedule does the run's work in slots steps at once, each of another job and
+// in a goroutine of its own. A slot is for one step: when that ends, the oldest
+// free job is next. Everything that is decided about the run is decided here,
+// in one goroutine, as the steps end. The first error stops the other steps,
+// and schedule returns once all of them have ended.
+func (r *run) schedule(ctx context.Context, slots int) error {
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	results := make(chan stepEnd)
+	// stepping are the jobs that have a step running.
+	stepping := map[int]bool{}
+	var failed []error
+	fail := func(err error) {
+		// A step that only stopped because it was told to has no error.
+		if beyond(err, runCtx.Err()) {
+			failed = append(failed, err)
+		}
+		stop()
+	}
 	waited, pause := time.Duration(0), busyPause
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
+		busy := false
+		for runCtx.Err() == nil && len(stepping) < slots {
+			h, inUse, err := r.next(stepping)
+			if err != nil {
+				fail(err)
+				break
+			}
+			if h == nil {
+				busy = inUse
+				break
+			}
+			waited, pause = 0, busyPause
+			stepping[h.Job.ID] = true
+			go func() {
+				err := r.work(runCtx, h)
+				h.Release()
+				results <- stepEnd{h.Job, err}
+			}()
 		}
-		h, busy, err := r.next()
-		if err != nil {
-			return halted(ctx, err)
-		}
-		if h == nil {
+
+		var stopped <-chan struct{}
+		var again <-chan time.Time
+		switch {
+		case runCtx.Err() != nil:
+			if len(stepping) == 0 {
+				return r.over(ctx, failed)
+			}
+		case len(stepping) > 0:
+			stopped = runCtx.Done()
+			if len(stepping) < slots {
+				// A job may be approved, or no longer in use, by then.
+				again = time.After(lookPause)
+			}
+		case !busy || waited >= busyWait:
+			return nil
+		default:
 			// A job may be in use only for a moment, as by `factory status`.
-			if !busy || waited >= busyWait {
-				return nil
-			}
+			stopped = runCtx.Done()
 			pause = min(pause, busyWait-waited)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pause):
-			}
+			again = time.After(pause)
 			waited, pause = waited+pause, pause*2
-			continue
 		}
-		waited, pause = 0, busyPause
-		err = r.work(ctx, h)
-		h.Release()
-		if err != nil {
-			return halted(ctx, err)
+		select {
+		case e := <-results:
+			delete(stepping, e.job.ID)
+			if e.err == nil {
+				e.err = r.breaker(e.job)
+			}
+			if e.err != nil {
+				fail(e.err)
+			}
+		case <-again:
+		case <-stopped:
 		}
 	}
+}
+
+// over is what schedule returns for a run that was stopped, by ctx or by the
+// first of the errors. The errors that it does not return are said on Out, so
+// that none is lost.
+func (r *run) over(ctx context.Context, failed []error) error {
+	err := ctx.Err()
+	if err == nil {
+		err, failed = halted(ctx, failed[0]), failed[1:]
+	}
+	for _, other := range failed {
+		r.say("this went wrong, too: %v", other)
+	}
+	return err
+}
+
+// beyond tells whether err says anything but that the run was stopped, for
+// which cause is the context's error, or nil if it was not stopped.
+func beyond(err, cause error) bool {
+	if err == nil || err == cause {
+		return false
+	}
+	var within []error
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		within = []error{e.Unwrap()}
+	case interface{ Unwrap() []error }:
+		within = e.Unwrap()
+	}
+	within = slices.DeleteFunc(slices.Clone(within), func(err error) bool { return err == nil })
+	return len(within) == 0 || slices.ContainsFunc(within, func(err error) bool { return beyond(err, cause) })
 }
 
 // halted is what Run returns for an error that no job is to blame for.
@@ -119,14 +219,15 @@ func halted(ctx context.Context, err error) error {
 
 // next returns the oldest job that there is something to do for, or nil, and
 // whether one was left out because it is in use. Such jobs are tried again
-// after the next step of another.
-func (r *run) next() (h *job.Handle, busy bool, err error) {
+// after the next step of another. The jobs in stepping, which have a step of
+// this run running, are left out, and are not in use by another.
+func (r *run) next(stepping map[int]bool) (h *job.Handle, busy bool, err error) {
 	jobs, err := r.Store.List()
 	if err != nil {
 		return nil, false, err
 	}
 	for _, j := range jobs {
-		if !slices.Contains(runnable, j.Stage) {
+		if stepping[j.ID] || !slices.Contains(runnable, j.Stage) {
 			continue
 		}
 		h, err := r.acquire(j.ID)
@@ -148,7 +249,8 @@ func (r *run) next() (h *job.Handle, busy bool, err error) {
 	return nil, busy, nil
 }
 
-// work does one step of a job. An error is one to halt for.
+// work does one step of a job. An error is one to halt for. The steps of
+// several jobs run at once.
 func (r *run) work(ctx context.Context, h *job.Handle) error {
 	j := &h.Job
 	was := j.Stage
@@ -160,9 +262,8 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 	case errors.Is(err, errPlanChanged):
 		// It was edited just now.
 		err = r.toPlanReady(h, errPlanChanged.Error())
-	case errors.Is(err, errUnproven) && !r.unproven[j.ID]:
+	case errors.Is(err, errUnproven) && r.firstUnproven(j.ID):
 		// Once, so that a proof that cannot be had does not cost any more.
-		r.unproven[j.ID] = true
 		err = r.recheck(h, err.Error())
 	case errors.Is(err, errUnproven):
 		// It is the job's alone, so the others go on.
@@ -179,7 +280,17 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 	if j.Stage != was {
 		r.announce(*j)
 	}
-	return r.breaker(*j)
+	return nil
+}
+
+// firstUnproven tells whether a job is without proof for the first time in
+// the run, and remembers that it was.
+func (r *run) firstUnproven(id int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	first := !r.unproven[id]
+	r.unproven[id] = true
+	return first
 }
 
 // advance does the next step of a job, if its plan is still the approved one.
@@ -290,7 +401,8 @@ func (e *Engine) announce(j job.Job) {
 }
 
 // breaker halts the run if too many jobs in a row got stuck because Bob
-// failed: then it may not be the jobs.
+// failed: then it may not be the jobs. It is told of each step that ended, in
+// the order in which they did, so that is what in a row means.
 func (r *run) breaker(j job.Job) error {
 	switch {
 	case j.Stage == job.Stuck && j.BobFailed:

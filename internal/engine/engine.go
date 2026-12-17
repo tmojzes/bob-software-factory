@@ -89,9 +89,13 @@ type Engine struct {
 	// LocalConfig is the owner's directory of config for the repo, or "".
 	// Its factory.yml, if there is one, is the config instead of the repo's.
 	LocalConfig string
-	// Out gets a line for each thing that happens to a job.
+	// Out gets a line for each thing that happens to a job, one whole line at
+	// a time.
 	Out io.Writer
 
+	// outMu guards the writes to Out, usedLocal and toldLocal: a run works on
+	// several jobs at once.
+	outMu sync.Mutex
 	// usedLocal means that a local config was read, and toldLocal that Out
 	// has been told so.
 	usedLocal, toldLocal bool
@@ -220,8 +224,10 @@ func (e *Engine) path(id int, name string) string {
 }
 
 // say tells Out. The first time after a local config was read, it tells
-// which config that is first.
+// which config that is first. It is safe to call from any goroutine.
 func (e *Engine) say(format string, args ...any) {
+	e.outMu.Lock()
+	defer e.outMu.Unlock()
 	if e.usedLocal && !e.toldLocal {
 		e.toldLocal = true
 		fmt.Fprintf(e.Out, "using config %s\n", e.localPath())
@@ -253,7 +259,9 @@ func (e *Engine) loadConfig(ctx context.Context) (config.Config, error) {
 		return config.Config{}, err
 	}
 	if found {
+		e.outMu.Lock()
 		e.usedLocal = true
+		e.outMu.Unlock()
 		if err := e.Owner.Fetch(ctx, cfg.Base); err != nil {
 			return config.Config{}, fmt.Errorf("the base branch %s, which %s names: %w", cfg.Base, e.localPath(), err)
 		}

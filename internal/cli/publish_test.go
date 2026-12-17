@@ -12,7 +12,7 @@ const gatedConfig = `base: main
 gates: ["true"]
 gateway: { profile: litellm }
 models: { manager: reviewer-model, worker: builder-model, reviewer: reviewer-model }
-limits: { step-timeout: 60s }
+limits: { tasks: 1, step-timeout: 60s }
 `
 
 // TestPublishCommand: factory publish opens the PR for a job that is ready,
