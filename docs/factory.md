@@ -308,10 +308,11 @@ kept, but it fails no pass.
 
 A gate that was red and turns green on the base while the job is worked on
 becomes one that must pass. So does a gate that you add to `gates` in the
-config. Either way the job gets its full `limits.stall-passes` for it: the count
-of passes without progress starts afresh, since what was left to do before the
-gate counted is no best to hold the job to. No other change of the base does
-that.
+config, if it is green on the base: a red one has no choice yet, and sends the
+job to you. Either way the job gets its full `limits.stall-passes` for it: the
+count of passes without progress starts afresh, since the work that was left
+before the gate counted cannot be compared with the work that is left after. No
+other change of the base does that.
 
 **Decisions.** Every decision of the manager is a line in `decisions.jsonl`: the
 time, the pass, the kind, and the decision as JSON. It is saved before the factory
@@ -353,10 +354,13 @@ job waits at `plan-ready`. `factory status` and `factory show` print the manager
 reason. Look at the difference, then `factory approve` it, or edit it first.
 Until then nothing of the job runs.
 
-Your notes go to the manager's next decision, and to the workers it then starts:
-a note of `factory rework`, what a PR says, and a note from the `tui`'s steer line.
-A note is cleared only once a worker or the manager has read it: a run that was
-stopped before a worker started leaves it for the next one.
+Your notes go to the manager's next decision. A note of `factory rework`, what a
+PR says, and a note from the `tui`'s steer line that no decision took (the job
+left working, or the run ended first) go to the manager and to the workers it
+then starts. They are cleared once the workers of a pass have run: a run that was
+stopped before then leaves them for the next one. A steer note that a decision
+takes goes to that manager only: it is removed once the decision is saved, and
+the workers do not read it.
 See [Watching and steering](#watching-and-steering).
 
 ## Jobs at once
@@ -380,14 +384,16 @@ in its own checkout, but nothing else is kept apart. A gate that uses a fixed po
 database that all jobs share, or a cache or temporary directory with a fixed
 name can fail because another job's gate uses it. The factory cannot tell that
 from a real failure. For such a repo, set `limits.tasks: 1`, or make the gate
-pick its own port or directory, for example from a variable of its own checkout.
+pick its own port or directory, for example from its working directory.
 
 Two jobs that change the same files do not see each other. The second one meets
 the first when its PR is merged: then the base has moved, the job is merged with
 it in its next verify, and its manager is told of the conflict.
 
-The factory writes to your repository only to fetch the base branch and to push
-a job's branch. Two such writes at the same moment would make git refuse the
+The factory writes to your repository only to fetch the base branch and what
+others pushed to a job's branch, to push a job's branch, and to remove what
+those left: refs under `refs/factory/` and the temporary worktree of a push. Two
+such writes at the same moment would make git refuse the
 second one, so a lock keeps them apart, between the jobs of a run and between
 factory processes: the second waits for the first. The lock is the file
 `owner-repo.lock`, see [Where files are](#where-files-are).
@@ -396,8 +402,8 @@ What is not a job's fault halts the whole run, see
 [Limits and cost](#limits-and-cost). It stops every job where it is. None of
 them is stuck by it, and the next `run` goes on with them. If several steps fail
 for such reasons together, the run says the first as its reason, and the others
-on its output as "this went wrong, too". Ctrl-C stops all of them in the same
-way.
+in the output of `factory run` as "this went wrong, too". The `tui` shows the
+first only. Ctrl-C stops all of them in the same way.
 
 ## Watching and steering
 
@@ -691,8 +697,9 @@ fails. A step is tried once more. What is not a job's fault halts the whole run
 and leaves every job as it was: no key or credit, no network, a `gh` login that
 has expired, a push or PR that fails on this machine and not at `origin` or
 GitHub, as on a full disk. The run also halts when two jobs in a row got stuck
-because the gateway failed, since that may not be because of them. In a row is
-the order in which their steps end, and jobs that run at once end in any order.
+because the gateway failed, since that may not be because of them. "In a row"
+means the order in which their steps end, and jobs that run at once end in any
+order.
 
 | Exit code | Meaning |
 |---|---|
@@ -721,7 +728,9 @@ directory has:
   `git clone --shared` from `task/`. The factory takes a worker's branch with a
   fetch and runs no git of its own in the clone. The clone is removed once its
   piece is merged, failed, dropped or done again by another piece. If it cannot be
-  removed, the run warns and goes on.
+  removed, the run warns and goes on: the next pass sets what is left aside,
+  next to it, and makes a fresh clone. The warning is in the output of
+  `factory run`; the `tui` does not show it.
 - `passes/<n>/`: what pass `n` did. What each worker said (`worker-<k>.md`), the
   output of the gates (`gates/`), `findings.md` when the verify found something
   (a red gate, for one), `integrity.md` when the integrity check found something,
