@@ -19,6 +19,8 @@ show` prints.
 Run these with the command tool, in the repo the user is in:
 
     factory add "<feature>"      queue a feature
+    factory add --after <id> "<feature>"
+                                 queue a feature that waits until job <id> is merged
     factory plan                 run the gates on the base, then write the plan of every queued job
     factory show <id>            read the job's files, plan and gate table first
     factory approve <id>...      approve plans
@@ -47,6 +49,15 @@ job. Suggest it to the user; do not edit the config yourself.
 
 ## Rules
 
+- One request of the user is one job: one `factory add`, with the user's
+  words, however large the request is. Never split a request into several jobs.
+  The job's manager splits the work into pieces, and its workers do them in
+  parallel. One job ends in one PR.
+- Add several jobs only when the user asks for several separate PRs.
+- A job starts from the base branch, and it sees no other job's work until
+  that job's PR is merged. So when the user wants a job that builds on another
+  job's work, use `factory add --after <id> "<feature>"`: it waits until job
+  `<id>` is merged.
 - Before `factory approve`, always show the plan — its path, what gets
   built, the gate table that `factory show` prints, the choice for each red
   gate, and the open questions — and run approve only when the user said so in

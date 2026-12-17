@@ -133,3 +133,20 @@ func TestSkillCancelled(t *testing.T) {
 	}
 	oneLineWith(t, r.stderr, "stopped: no SKILL.md was written")
 }
+
+// One request of the user is one job and one PR: the manager splits the work,
+// never Bob. A job that builds on another waits for it with --after.
+func TestSkillTeachesOneTaskOneJob(t *testing.T) {
+	for _, want := range []string{
+		"One request of the user is one job",
+		"Never split a request into several jobs",
+		"One job ends in one PR",
+		"only when the user asks for several separate PRs",
+		"it sees no other job's work until",
+		`factory add --after <id> "<feature>"`,
+	} {
+		if !strings.Contains(skillText, want) {
+			t.Errorf("the skill does not teach %q", want)
+		}
+	}
+}
