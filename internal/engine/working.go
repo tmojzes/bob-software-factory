@@ -161,9 +161,8 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	}
 	if j.Pass > 1 {
 		// Saved with what the decision leads to, so that it is recorded once.
-		j.Progress = append(j.Progress, e.openWork(j.ID, last, next.Failures, lastOpen(j.Progress)))
-		if progress.Stalled(j.Progress, cfg.Limits.StallPasses) {
-			return e.stickWith(h, fmt.Sprintf("no progress in %d passes in a row: the open work after each is no less than the best before it", cfg.Limits.StallPasses),
+		if why := e.recordOpenWork(j, last, next.Failures, cfg.Limits.StallPasses); why != "" {
+			return e.stickWith(h, fmt.Sprintf("no progress in %d passes in a row: %s", cfg.Limits.StallPasses, why),
 				"What the last verify found:\n\n"+last.report()+"\n"+account(j.Pass, next), at(job.PhaseNext))
 		}
 	}
@@ -231,6 +230,27 @@ func parseNext(final string, red []string, maxPieces int) (decide.Next, error) {
 		}
 	}
 	return next, nil
+}
+
+// recordOpenWork records what was left to do after the last verify, and
+// returns why the job has stalled, or "". Until the gates have run since the
+// owner last sent the job on, there is no open work to hold a pass to: such a
+// pass is only counted. As with the open work, the first one is where the
+// count starts, and n more without a gate result are a stall.
+func (e *Engine) recordOpenWork(j *job.Job, last verified, failures map[string]int, n int) string {
+	prev := lastOpen(j.Progress)
+	if last.outcomes == nil && prev == nil {
+		j.Unknown++
+		if j.Unknown > n {
+			return "no gate has run on the work after any of them"
+		}
+		return ""
+	}
+	j.Progress = append(j.Progress, e.openWork(j.ID, last, failures, prev))
+	if progress.Stalled(j.Progress, n) {
+		return "the open work after each is no less than the best before it"
+	}
+	return ""
 }
 
 // lastOpen is the open work after the last pass that has it, or nil.
@@ -539,9 +559,7 @@ type verified struct {
 	integrity []decide.Finding
 	// reviews are the reviews that want changes.
 	reviews []string
-	// must are the gates that must pass, in the plan's order, and aside the
-	// others.
-	must  []string
+	// aside are the gates that need not pass.
 	aside map[string]bool
 	// verifyDir is where the gates ran.
 	verifyDir string
@@ -551,11 +569,6 @@ type verified struct {
 // found, with what the integrity check and the reviewers of that pass found.
 func (e *Engine) lastVerified(j job.Job, approved plan.Plan) (verified, error) {
 	v := verified{aside: NotThisTask(approved), verifyDir: e.path(j.ID, verifyDir)}
-	for _, g := range approved.Gates {
-		if !v.aside[g.Command] {
-			v.must = append(v.must, g.Command)
-		}
-	}
 	for p := j.Pass - 1; p >= 1; p-- {
 		dir := e.Store.PassDir(j.ID, p)
 		findings, err := os.ReadFile(filepath.Join(dir, findingsFile))
@@ -622,31 +635,22 @@ func (v verified) report() string {
 
 // openWork is what was left to do after the verify v, with the failures that
 // the manager counted in its output. prev is the open work after the pass
-// before, if there is one. If the gates did not run, nothing is known of them
-// that was not known then: the open work is the same.
+// before. If the gates did not run, nothing is known of them that was not
+// known then: the open work is the same. There must be a prev in that case.
 func (e *Engine) openWork(id int, v verified, failures map[string]int, prev *job.OpenWork) job.OpenWork {
-	if v.outcomes == nil && prev != nil {
+	if v.outcomes == nil {
 		return job.OpenWork{Red: slices.Clone(prev.Red), Hashes: maps.Clone(prev.Hashes), Failures: maps.Clone(prev.Failures), Findings: prev.Findings}
 	}
-	open := job.OpenWork{Hashes: map[string]string{}, Failures: failures}
-	if v.outcomes != nil {
-		open.Red = v.red()
-		for _, o := range v.outcomes {
-			if slices.Contains(open.Red, o.Command) {
-				data, _ := os.ReadFile(o.OutputPath) // what cannot be read hashes as nothing
-				open.Hashes[o.Command] = e.outputHash(id, v.verifyDir, string(data))
-			}
+	open := job.OpenWork{Red: v.red(), Hashes: map[string]string{}, Failures: failures}
+	for _, o := range v.outcomes {
+		if slices.Contains(open.Red, o.Command) {
+			data, _ := os.ReadFile(o.OutputPath) // what cannot be read hashes as nothing
+			open.Hashes[o.Command] = e.outputHash(id, v.verifyDir, string(data))
 		}
-		if v.findings != "" && len(open.Red) == 0 {
-			// Something else was wrong, which counts as one finding.
-			open.Findings++
-		}
-	} else {
-		// The gates did not run: none of those that must pass is known to.
-		open.Red = slices.Clone(v.must)
-		for _, command := range open.Red {
-			open.Hashes[command] = e.outputHash(id, v.verifyDir, v.findings)
-		}
+	}
+	if v.findings != "" && len(open.Red) == 0 {
+		// Something else was wrong, which counts as one finding.
+		open.Findings++
 	}
 	// Counted as the manager listed them.
 	open.Findings += len(v.integrity)

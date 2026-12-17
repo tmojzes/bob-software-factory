@@ -81,12 +81,14 @@ type Job struct {
 	Cost     int64
 	PlanHash string
 	// Phase and Pass say where a working job is, Pieces are the pieces of
-	// the pass, and Progress is the open work after each pass. TaskHead is
+	// the pass, and Progress is the open work after each pass, from the first
+	// whose gates ran. Unknown counts the passes before that one. TaskHead is
 	// the head of the task branch in the task repository.
 	Phase    Phase
 	Pass     int
 	Pieces   []Piece
 	Progress []OpenWork
+	Unknown  int
 	TaskHead string
 	// GatesBase is the commit of the base branch that the plan's gate states
 	// are from.

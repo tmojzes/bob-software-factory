@@ -115,7 +115,7 @@ func (e *Engine) approvable(ctx context.Context, cfg config.Config, base, md str
 // renew lets a job that the owner sends on use up its limits anew: passes
 // without progress count from now on.
 func renew(j *job.Job) {
-	j.Progress, j.BaseReturns = nil, 0
+	j.Progress, j.Unknown, j.BaseReturns = nil, 0, 0
 }
 
 // Publish opens the PR of a job that is ready. It runs the same step that

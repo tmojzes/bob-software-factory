@@ -147,16 +147,19 @@ func compareSets(prev, cur []string) (down, up bool) {
 	return down && !up, up
 }
 
-// compareFailures compares the failure counts per gate. A gate counted in
-// prev and not in cur is green now, which counts as zero. A gate counted in
-// cur and not in prev is not compared: it is newly red, which the red set
-// tells, or its count was not known, as when the gates did not run.
+// compareFailures compares the failure counts per gate. A gate that is not in
+// a map counts as zero.
 func compareFailures(prev, cur map[string]int) (down, up bool) {
 	for g, p := range prev {
 		switch c := cur[g]; {
 		case c < p:
 			down = true
 		case c > p:
+			up = true
+		}
+	}
+	for g, c := range cur {
+		if _, ok := prev[g]; !ok && c > 0 {
 			up = true
 		}
 	}

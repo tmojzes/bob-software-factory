@@ -3,6 +3,7 @@ package progress
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/tmojzes/bob-software-factory/internal/job"
@@ -159,11 +160,6 @@ func TestProgressed(t *testing.T) {
 			work([]string{"a"}, hs("a", "h1"), fs("a", 1), 2),
 			work([]string{"a"}, hs("a", "h1"), fs("a", 1), 2), false},
 		{"all empty", job.OpenWork{}, job.OpenWork{}, false},
-		// The gates did not run before, so the gates that must pass were
-		// taken as red, with no count: a count now is not more than none.
-		{"first counts after gates that did not run",
-			work([]string{"a", "b"}, hs("a", "h0", "b", "h0"), nil, 0),
-			work([]string{"a"}, hs("a", "h1"), fs("a", 5), 0), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -197,22 +193,13 @@ func TestOscillationStalls(t *testing.T) {
 	t.Fatalf("never stalled: %+v", history)
 }
 
-// The first open work, of a pass whose gates did not run, has no counts. The
-// passes after it count their failures, and must still beat it.
-func TestImprovingAfterGatesThatDidNotRunNeverStalls(t *testing.T) {
-	notRun := job.OpenWork{Red: []string{"a", "b"}, Hashes: map[string]string{"a": "h0", "b": "h0"}}
-	history := []job.OpenWork{notRun}
-	for n := 5; n >= 1; n-- {
-		history = append(history, job.OpenWork{Red: []string{"a"}, Hashes: map[string]string{"a": "h" + string(rune('0'+n))}, Failures: map[string]int{"a": n}})
-		if Stalled(history, 3) {
-			t.Fatalf("stalled while the failures went down: %+v", history)
-		}
-	}
-}
-
 func TestStalled(t *testing.T) {
 	// w(k) is a distinct state per k, so a step is progress only when k falls.
 	w := func(k int) job.OpenWork { return job.OpenWork{Findings: k} }
+	// one(k) has one red gate, which fails k times.
+	one := func(k int) job.OpenWork {
+		return work([]string{"a"}, map[string]string{"a": strconv.Itoa(k)}, map[string]int{"a": k}, 0)
+	}
 	tests := []struct {
 		name    string
 		history []job.OpenWork
@@ -230,6 +217,7 @@ func TestStalled(t *testing.T) {
 		// Judged against the best so far, not the pass before.
 		{"A, B, A, B stalls", []job.OpenWork{w(3), w(1), w(3), w(1), w(3)}, 3, true},
 		{"A, B, A, B, before stall-passes", []job.OpenWork{w(3), w(1), w(3), w(1)}, 3, false},
+		{"steady progress of one gate's count", []job.OpenWork{one(5), one(4), one(3)}, 2, false},
 		{"steady progress never stalls", []job.OpenWork{w(9), w(8), w(7), w(6), w(5), w(4), w(3)}, 1, false},
 		{"a regression, then a pass that beats the best", []job.OpenWork{w(5), w(4), w(6), w(5), w(3)}, 3, false},
 		{"a regression, then a pass that only beats the regression", []job.OpenWork{w(5), w(4), w(6), w(5), w(4)}, 3, true},

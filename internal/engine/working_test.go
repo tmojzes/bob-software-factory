@@ -794,7 +794,7 @@ func TestReplanSurvivesACrash(t *testing.T) {
 func TestGatesThatDidNotRunCarryTheOpenWork(t *testing.T) {
 	f := newFixture(t)
 	red := job.OpenWork{Red: []string{"go test"}, Hashes: map[string]string{"go test": "h"}, Failures: map[string]int{"go test": 3}, Findings: 1}
-	conflict := verified{must: []string{"go test", "go vet"}, findings: "The base branch cannot be merged.", verifyDir: f.path(1, "verify")}
+	conflict := verified{findings: "The base branch cannot be merged.", verifyDir: f.path(1, "verify")}
 	got := f.engine.openWork(1, conflict, map[string]int{}, &red)
 	if !reflect.DeepEqual(got, red) {
 		t.Errorf("open work = %+v, want %+v", got, red)
@@ -802,10 +802,65 @@ func TestGatesThatDidNotRunCarryTheOpenWork(t *testing.T) {
 	if !progress.Stalled([]job.OpenWork{red, got, red, got}, 3) {
 		t.Error("alternating passes progress")
 	}
-	// Without a pass before, the gates that must pass are taken as red.
-	first := f.engine.openWork(1, conflict, map[string]int{}, nil)
-	if !slices.Equal(first.Red, conflict.must) || len(first.Failures) != 0 {
-		t.Errorf("open work = %+v", first)
+}
+
+// A first pass whose gates did not run tells nothing to hold a later pass to:
+// a job whose only gate then fails less and less makes progress.
+func TestImprovingAfterAPassWithoutGatesDoesNotStall(t *testing.T) {
+	f := newFixture(t)
+	gate := "cat count.txt; grep -q ^0 count.txt"
+	f.stallAfter("3", `"`+gate+`"`)
+	f.rules(
+		manager(
+			decision(nil, "Look around"),
+			decision(nil, "Leave 5"),
+			decision(map[string]int{gate: 5}, "Leave 4"),
+			decision(map[string]int{gate: 4}, "Leave 3"),
+			decision(map[string]int{gate: 3}, "Leave 0"),
+		),
+		worker("Look around", answer{Sh: "ls"}),
+		worker("Leave 5", answer{Sh: commits("count.txt", "5")}),
+		worker("Leave 4", answer{Sh: commits("count.txt", "4")}),
+		worker("Leave 3", answer{Sh: commits("count.txt", "3")}),
+		worker("Leave 0", answer{Sh: commits("count.txt", "0")}),
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.approved()
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Ready || j.Pass != 5 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	// The pass without a gate result has no entry.
+	if len(j.Progress) != 3 || j.Progress[0].Failures[gate] != 5 {
+		t.Errorf("progress = %+v", j.Progress)
+	}
+}
+
+// A job whose gates never run, as no pass merges anything, is stuck too.
+func TestPassesThatMergeNothingStall(t *testing.T) {
+	f := newFixture(t)
+	f.stallAfter("2", `"true"`)
+	f.rules(
+		manager(decision(nil, "Look around")),
+		worker("Look around", answer{Sh: "ls"}),
+	)
+	f.approved()
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "no progress in 2 passes in a row") || j.Pass != 4 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	if n := len(callsTo(t, "worker")); n != 3 {
+		t.Errorf("%d workers ran", n)
+	}
+	// A rework starts the count again.
+	if err := f.engine.Rework(t.Context(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	if again := f.job(1); again.Stage != job.Stuck || again.Pass <= j.Pass+1 {
+		t.Errorf("job = %+v", again)
 	}
 }
 

@@ -322,8 +322,10 @@ best so far, and whose findings did not go down, is no progress, whatever the
 manager reports. So open work that goes back and forth does not count as
 progress every other pass. A pass whose gates did not run keeps the open work of
 the pass before it. A hash is of the output without what changes from run to
-run, such as timings, temp paths and ports. The first pass has nothing before it
-to be compared with: it is the first best.
+run, such as timings, temp paths and ports. The first pass whose gates ran has
+nothing before it to be compared with: it is the first best. Passes before it,
+whose gates did not run, are only counted: one more than `limits.stall-passes` of
+them in a row also make the job `stuck`.
 
 After `limits.stall-passes` passes in a row without progress, the job is `stuck`,
 and `stuck.md` says so and has what the last verify found, with the manager's
@@ -365,8 +367,12 @@ that is running, and not to the workers that are working. A note is taken only
 while the `tui`'s own run (`r`) is going: a job that a headless `factory run`
 works on, or one left `working` by a run that was stopped, cannot be steered, and
 the `tui` says so. If the job leaves `working`, or the run ends, before a
-decision takes the note, the note is kept in the job's notes, and the job's next
-decision or rework gets it. The job view and `factory show` list the notes a job
+decision takes the note, the note is kept in the job's notes. Who reads it then
+depends on where the job goes on. If it goes on at the work phase, the workers of
+the pieces that are not done yet read the note, and it is cleared after that
+phase: the manager never sees it. The same holds if a conflict sends a piece back
+to a worker. Otherwise the manager reads it when it decides the next pass, and so
+do the workers of that pass. The job view and `factory show` list the notes a job
 has kept.
 
 The ready gate (`g` on a job at `ready`) shows the diff from the checked base

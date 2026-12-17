@@ -327,8 +327,8 @@ After each pass, code records the pass's **open work**:
 
 A pass **made progress** if it beats the **best open work so far**: some
 part of its open work went down from the best and no other part went up. The
-best so far is the open work after the first pass since the owner last sent
-the task on (`approve` or `rework`), and a pass that made progress becomes the
+first best is the open work after the first pass whose gates ran since the
+owner last sent the task on (`approve` or `rework`), and a pass that made progress becomes the
 new best. The order is: red gates first, then failure counts, then findings.
 Everything else, including a mixed pass (one gate green, another newly red),
 counts as **no progress**. A pass whose red set and output hashes match the
@@ -340,7 +340,9 @@ does not count as progress every other pass. This bounds every loop the old
 `limits.rounds` bounded, the reviewer and integrity loops included: a feature
 whose reviewers keep finding as much as before stalls out just like a red
 gate that doesn't move. A pass whose gates did not run carries the open work
-of the pass before it.
+of the pass before it. If there is none yet, the pass has no open work and is
+only counted, and one more than `limits.stall-passes` of them in a row are a
+stall too.
 - After `limits.stall-passes` passes in a row without progress, the task is
   `stuck` with the last gate output and the manager's account of it.
 - The manager may also declare itself stuck at step 6.
