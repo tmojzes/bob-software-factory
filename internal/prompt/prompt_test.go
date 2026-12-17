@@ -389,7 +389,7 @@ func TestManagerPrompts(t *testing.T) {
 	for _, want := range []string{
 		"pass 3", "at most 4 pieces", "a/", "conflict", "a.go conflicts with b.go",
 		`"failures"`, `"pieces"`, `"instruction"`, `"area"`, `"steps"`, `"replan"`, `"reason"`, `"plan"`, `"stuck"`,
-		"exactly one of pieces, stuck or replan",
+		"exactly one of pieces, stuck, replan or done", `"done"`, "verified, checked and reviewed as it is",
 		"separate files", "failure count", "as the gate's output shows it",
 		".factory.yml", "Taskfile.yml",
 		"FAIL", "not this task", "only keys you may use in failures", "exactly as written",
@@ -502,15 +502,25 @@ func TestNextPromptNamesTheRedGatesOrNone(t *testing.T) {
 	}
 }
 
-func TestNextPromptShowsThreeShapes(t *testing.T) {
+func TestNextPromptShowsFourShapes(t *testing.T) {
 	p := ManagerNext(NextInput{Plan: "plan", Pass: 1, GateReport: "report", Red: []string{"x"}, MaxPieces: 4})
-	for _, fence := range strings.Split(p, "```") {
-		if strings.Contains(fence, `"pieces"`) && strings.Contains(fence, `"stuck"`) {
-			t.Errorf("one example object carries both pieces and stuck:\n%s", fence)
+	shapes := 0
+	for _, fence := range fences(p) {
+		set := 0
+		for _, key := range []string{`"pieces"`, `"stuck"`, `"replan"`, `"done"`} {
+			if strings.Contains(fence, key) {
+				set++
+			}
 		}
-		if strings.Contains(fence, `"replan"`) && (strings.Contains(fence, `"pieces"`) || strings.Contains(fence, `"stuck"`)) {
-			t.Errorf("one example object carries replan with another decision:\n%s", fence)
+		if set > 1 {
+			t.Errorf("one example object carries more than one decision:\n%s", fence)
 		}
+		if set == 1 {
+			shapes++
+		}
+	}
+	if shapes != 4 {
+		t.Errorf("%d example decisions, want 4: pieces, stuck, replan and done", shapes)
 	}
 }
 
@@ -558,8 +568,8 @@ func TestManagerExamplesAreValidDecisions(t *testing.T) {
 				t.Errorf("red %q: the example does not parse: %v\n%s", red, err, block)
 			}
 		}
-		if examples != 3 {
-			t.Errorf("red %q: %d examples, want 3", red, examples)
+		if examples != 4 {
+			t.Errorf("red %q: %d examples, want 4", red, examples)
 		}
 	}
 	for _, block := range fences(ManagerConflict(ConflictInput{Piece: decide.Piece{Instruction: "x"}, Paths: []string{"a"}, Summary: "s"})) {

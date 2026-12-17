@@ -13,10 +13,10 @@ const (
 	integrityShape = `{"findings": [{"file": "<path>", "problem": "<the concrete problem>"}]}`
 )
 
-// nextShapes are three examples of the next decision, each valid JSON: pieces
-// with new steps, stuck, and replan. They count failures for the first red
-// gate, if there is one.
-func nextShapes(red []string) (pieces, stuck, replan string) {
+// nextShapes are four examples of the next decision, each valid JSON: pieces
+// with new steps, stuck, replan and done. They count failures for every red
+// gate.
+func nextShapes(red []string) (pieces, stuck, replan, done string) {
 	// Every red gate has a count, as the manager's decision must.
 	counts := make([]string, len(red))
 	for i, gate := range red {
@@ -40,7 +40,11 @@ func nextShapes(red []string) (pieces, stuck, replan string) {
   "failures": ` + failures + `,
   "replan": {"reason": "<why the plan must change>", "plan": "<the whole new plan>"}
 }`
-	return pieces, stuck, replan
+	done = `{
+  "failures": ` + failures + `,
+  "done": "<why the work already meets the plan>"
+}`
+	return pieces, stuck, replan, done
 }
 
 // Outcome is what one piece of the last pass came to.
@@ -91,12 +95,12 @@ func ManagerNext(in NextInput) string {
 			findings = append(findings, f.Problem)
 		}
 	}
-	shapePieces, shapeStuck, shapeReplan := nextShapes(in.Red)
+	shapePieces, shapeStuck, shapeReplan, shapeDone := nextShapes(in.Red)
 	return render("manager-next", struct {
 		NextInput
-		IntegrityText, RedText, Protected    string
-		ShapePieces, ShapeStuck, ShapeReplan string
-	}{in, strings.Join(findings, "\n"), strings.Join(in.Red, "\n"), protectedLines(in.Protected), shapePieces, shapeStuck, shapeReplan})
+		IntegrityText, RedText, Protected               string
+		ShapePieces, ShapeStuck, ShapeReplan, ShapeDone string
+	}{in, strings.Join(findings, "\n"), strings.Join(in.Red, "\n"), protectedLines(in.Protected), shapePieces, shapeStuck, shapeReplan, shapeDone})
 }
 
 // ConflictInput is what the manager is told about a piece that conflicts.

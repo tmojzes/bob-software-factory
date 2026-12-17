@@ -186,6 +186,8 @@ func (r Record) Summary() string {
 			return "replan: " + oneLine(n.Replan.Reason)
 		case n.Stuck != "":
 			return "stuck: " + oneLine(n.Stuck)
+		case n.Done != "":
+			return "done: " + oneLine(n.Done)
 		}
 		return plural(len(n.Pieces), "piece")
 	case r.Kind == "integrity":

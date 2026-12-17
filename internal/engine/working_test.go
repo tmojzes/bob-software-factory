@@ -1049,3 +1049,61 @@ func TestNewMustPassGateStartsTheCountAfresh(t *testing.T) {
 		}
 	}
 }
+
+// TestManagerCanSayTheWorkIsDone: when nothing is left to change, as after
+// reviewers that could not be used, the manager says so. The work is verified,
+// checked and reviewed as it is, and no worker runs again.
+func TestManagerCanSayTheWorkIsDone(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"test -f done.txt"`, "auto-publish: true", "auto-publish: false")
+	f.rules(
+		manager(decision(nil, "Write done.txt"), answer{Final: `{"failures":{},"done":"done.txt is there, as the plan asks"}`}),
+		worker("Write done.txt", answer{Sh: commits("done.txt", "done")}),
+		rule{Match: "ROLE: reviewer spec", Responses: []answer{{Final: changes}, {Final: pass}}},
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.approved()
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Ready || j.Pass != 2 || j.CheckedHead == "" || j.ReviewedHead != j.CheckedHead {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	nexts := f.nexts(1)
+	if len(nexts) != 2 || nexts[1].Summary() != "done: done.txt is there, as the plan asks" {
+		t.Errorf("next decisions = %+v", nexts)
+	}
+	if n := len(callsTo(t, "worker")); n != 1 {
+		t.Errorf("%d worker calls, want 1: the work was done", n)
+	}
+	// Verified, checked and reviewed again in pass 2.
+	if len(asked(t, askedIntegrity)) != 2 || !exists(filepath.Join(f.store.PassDir(1, 2), "gates", "checks.json")) {
+		t.Errorf("pass 2 was not verified and checked:\n%s", f.out)
+	}
+	if j.TaskHead != j.CheckedHead {
+		t.Errorf("task head %s, checked %s", j.TaskHead, j.CheckedHead)
+	}
+}
+
+// TestDoneThatIsNotDoneStalls: a manager that keeps saying the work is done
+// while a gate that must pass stays red gets the job stuck for no progress.
+// It does not go round for ever.
+func TestDoneThatIsNotDoneStalls(t *testing.T) {
+	f := newFixture(t)
+	gate := "echo it fails the same way; exit 1"
+	f.stallAfter("2", `"`+gate+`"`)
+	done := answer{Final: `{"failures":{"` + gate + `":1},"done":"it is fine"}`}
+	f.rules(
+		manager(decision(nil, "Fix it"), done),
+		worker("Fix it", answer{Sh: work}),
+	)
+	f.approved()
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "no progress in 2 passes in a row") {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	if len(callsTo(t, "worker")) != 1 || len(callsTo(t, "reviewer")) != 0 {
+		t.Errorf("calls = %+v", calls(t))
+	}
+	contains(t, readFile(t, f.path(1, "stuck.md")), "It said the work is done: it is fine")
+}

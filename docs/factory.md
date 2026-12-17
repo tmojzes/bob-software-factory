@@ -252,7 +252,13 @@ and `factory status` shows the one the job is in, as `working (pass 2, verify)`.
    which gates that must pass are red, what the integrity check and the
    reviewers found, what became of each piece of the last pass and why, and your
    notes. It answers with one JSON object, and the factory reads it: one of
-   `pieces`, `replan` or `stuck`. The pieces are the work of this pass, at most
+   `pieces`, `replan`, `stuck` or `done`. With `done`, the manager says why the
+   work already meets the plan. No worker runs: the pass goes on to verify with
+   the work as it is, then to the integrity check and the reviewers, who decide.
+   That is for a pass with nothing left to change, as after a rework whose only
+   problem was a review that could not be read. A manager that says `done` while
+   a gate stays red gets the job stuck for no progress, as any pass would. The
+   pieces are the work of this pass, at most
    `limits.workers` of them, each with an instruction and the files or
    directories it is in. With them, the manager may give new Steps. It also
    reports how often each red gate has failed, as the gate's output shows it: a

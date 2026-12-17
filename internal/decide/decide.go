@@ -35,6 +35,9 @@ type Next struct {
 	// Replan is a change that needs the owner.
 	Replan *Replan `json:"replan,omitempty"`
 	Stuck  string  `json:"stuck,omitempty"`
+	// Done says why the work already meets the plan, so that no piece is
+	// needed: it is verified, checked and reviewed as it is.
+	Done string `json:"done,omitempty"`
 }
 
 // Conflict is the manager's decision about a piece that conflicts with the
@@ -77,19 +80,19 @@ func ParseNext(final string, red []string, maxPieces int) (Next, error) {
 	if err := object(final, &n); err != nil {
 		return Next{}, err
 	}
-	// A blank stuck and an empty replan are not set.
-	n.Stuck = strings.TrimSpace(n.Stuck)
+	// A blank stuck or done, and an empty replan, are not set.
+	n.Stuck, n.Done = strings.TrimSpace(n.Stuck), strings.TrimSpace(n.Done)
 	if n.Replan != nil && strings.TrimSpace(n.Replan.Reason) == "" && strings.TrimSpace(n.Replan.Plan) == "" {
 		n.Replan = nil
 	}
 	set := 0
-	for _, is := range []bool{len(n.Pieces) > 0, n.Stuck != "", n.Replan != nil} {
+	for _, is := range []bool{len(n.Pieces) > 0, n.Stuck != "", n.Replan != nil, n.Done != ""} {
 		if is {
 			set++
 		}
 	}
 	if set != 1 {
-		return Next{}, errors.New("exactly one of pieces, stuck or replan must be set")
+		return Next{}, errors.New("exactly one of pieces, stuck, replan or done must be set")
 	}
 	for gate, count := range n.Failures {
 		if !contains(red, gate) {

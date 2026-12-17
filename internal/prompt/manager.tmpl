@@ -67,7 +67,7 @@ You decided before, but your reply could not be used. Decide again and get the s
 {{fence .ParseError}}
 {{- end}}
 
-What you decide: the work of this pass. Split what is left into pieces, at most {{.MaxPieces}} pieces. Each piece is one worker's job. Your final message is one JSON object, and nothing the program needs is outside it. It has one of these three shapes. Pieces, which may come with new steps:
+What you decide: the work of this pass. Split what is left into pieces, at most {{.MaxPieces}} pieces. Each piece is one worker's job. Your final message is one JSON object, and nothing the program needs is outside it. It has one of these four shapes. Pieces, which may come with new steps:
 {{fence .ShapePieces}}
 
 Stuck:
@@ -76,10 +76,14 @@ Stuck:
 Replan:
 {{fence .ShapeReplan}}
 
-Set exactly one of pieces, stuck or replan, and leave out what you do not use. Failures is always there. What each one means:
+Done:
+{{fence .ShapeDone}}
+
+Set exactly one of pieces, stuck, replan or done, and leave out what you do not use. Failures is always there. What each one means:
 - pieces: the work to do now. Each piece has an instruction, which the worker reads without the rest of this prompt, and an area, which is the files or directories the piece is in.
 - stuck: set it to the reason, in a few sentences, only if no piece can make progress and the owner must look. Then pieces is empty.
 - replan: only if the plan itself is wrong, and a change of it needs the owner. Give the reason and the whole new plan. Then pieces is empty.
+- done: set it to why, in a sentence or two, only if the work already meets the plan and no piece is needed, as when the last pass left nothing open, or only reviews whose verdict was unreadable. The work is then verified, checked and reviewed as it is: the gates and the reviewers decide, not you. Then pieces is empty. Never give done while a must-pass gate is red or a finding is open: give pieces for it.
 
 End your reply with exactly one JSON object, your decision. Do not repeat the examples.
 

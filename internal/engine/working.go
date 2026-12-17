@@ -171,6 +171,17 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 		return e.stick(h, "the manager is stuck: "+cut(next.Stuck, maxStuckReason), at(job.PhaseNext))
 	case next.Replan != nil:
 		return e.replan(ctx, h, planMD, *next.Replan)
+	case next.Done != "":
+		// No worker: the task branch is verified, checked and reviewed as it
+		// is. If it is not done, the next pass says so, and a job that makes
+		// no progress stalls as any other.
+		forgetResults(j)
+		j.Phase = job.PhaseVerify
+		if err := h.Save(); err != nil {
+			return halt(ctx, h, err)
+		}
+		e.say("job %d: pass %d, the manager says the work is done: %s", j.ID, j.Pass, oneLine(cut(next.Done, maxStuckReason)))
+		return nil
 	}
 	md := ""
 	if len(next.Steps) > 0 {
@@ -210,6 +221,8 @@ func account(pass int, next decide.Next) string {
 		fmt.Fprintf(&b, "It said it is stuck: %s\n", oneLine(cut(next.Stuck, maxStuckReason)))
 	case next.Replan != nil:
 		fmt.Fprintf(&b, "It asked to change the plan: %s\n", oneLine(cut(next.Replan.Reason, maxStuckReason)))
+	case next.Done != "":
+		fmt.Fprintf(&b, "It said the work is done: %s\n", oneLine(cut(next.Done, maxStuckReason)))
 	default:
 		b.WriteString("The pieces it gave:\n")
 		for _, p := range next.Pieces {

@@ -38,15 +38,26 @@ func TestParseNext(t *testing.T) {
 					t.Errorf("got %+v", n)
 				}
 			}},
+		{"done", `{"failures":{"task test":1,"task lint":1},"done":"all criteria are met"}`, 4, "",
+			func(t *testing.T, n Next) {
+				if n.Done != "all criteria are met" || len(n.Pieces) != 0 || n.Stuck != "" || n.Replan != nil {
+					t.Errorf("got %+v", n)
+				}
+			}},
+		{"done and pieces", `{"failures":{"task test":1,"task lint":1},"pieces":[{"instruction":"x"}],"done":"why"}`, 4, "exactly one of pieces, stuck, replan or done", nil},
+		{"done and stuck", `{"failures":{"task test":1,"task lint":1},"stuck":"why","done":"why"}`, 4, "exactly one of pieces, stuck, replan or done", nil},
+		{"blank done alone", `{"failures":{"task test":1,"task lint":1},"done":"  "}`, 4, "exactly one of pieces, stuck, replan or done", nil},
+		{"a left out gate on done", `{"failures":{"task test":1},"done":"why"}`, 4, `failures["task lint"]: missing`, nil},
+		{"steps with done", `{"failures":{"task test":1,"task lint":1},"done":"why","steps":["a"]}`, 4, "steps: only with pieces", nil},
 		{"prose around a fenced object", fenced, 4, "",
 			func(t *testing.T, n Next) {
 				if len(n.Pieces) != 1 || n.Failures["task test"] != 2 {
 					t.Errorf("got %+v", n)
 				}
 			}},
-		{"pieces and stuck", `{"pieces":[{"instruction":"x"}],"stuck":"why"}`, 4, "exactly one of pieces, stuck or replan", nil},
-		{"pieces and replan", `{"pieces":[{"instruction":"x"}],"replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck or replan", nil},
-		{"stuck and replan", `{"stuck":"why","replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck or replan", nil},
+		{"pieces and stuck", `{"pieces":[{"instruction":"x"}],"stuck":"why"}`, 4, "exactly one of pieces, stuck, replan or done", nil},
+		{"pieces and replan", `{"pieces":[{"instruction":"x"}],"replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck, replan or done", nil},
+		{"stuck and replan", `{"stuck":"why","replan":{"reason":"r","plan":"p"}}`, 4, "exactly one of pieces, stuck, replan or done", nil},
 		{"blank stuck beside pieces", `{"failures":{"task test":1,"task lint":1},"pieces":[{"instruction":"x"}],"stuck":"   "}`, 4, "",
 			func(t *testing.T, n Next) {
 				if n.Stuck != "" || len(n.Pieces) != 1 || n.Replan != nil {
@@ -59,9 +70,9 @@ func TestParseNext(t *testing.T) {
 					t.Errorf("got %+v", n)
 				}
 			}},
-		{"blank stuck alone", `{"stuck":"  "}`, 4, "exactly one of pieces, stuck or replan", nil},
-		{"empty replan alone", `{"replan":{}}`, 4, "exactly one of pieces, stuck or replan", nil},
-		{"none of them", `{"failures":{}}`, 4, "exactly one of pieces, stuck or replan", nil},
+		{"blank stuck alone", `{"stuck":"  "}`, 4, "exactly one of pieces, stuck, replan or done", nil},
+		{"empty replan alone", `{"replan":{}}`, 4, "exactly one of pieces, stuck, replan or done", nil},
+		{"none of them", `{"failures":{}}`, 4, "exactly one of pieces, stuck, replan or done", nil},
 		{"too many pieces", `{"pieces":[{"instruction":"a"},{"instruction":"b"},{"instruction":"c"}]}`, 2, "pieces: 3 pieces, at most 2", nil},
 		{"failure for a gate that is not red", `{"failures":{"task fmt":1},"pieces":[{"instruction":"a"}]}`, 4, `failures["task fmt"]: not a red gate`, nil},
 		{"negative count", `{"failures":{"task test":-1,"task lint":1},"pieces":[{"instruction":"a"}]}`, 4, `failures["task test"]: -1 is below 1`, nil},
@@ -322,6 +333,7 @@ func TestSummary(t *testing.T) {
 		{rec("next", `{"pieces":[{"instruction":"a"}]}`), "1 piece"},
 		{rec("next", `{"replan":{"reason":"the gate\ncannot pass","plan":"x"}}`), "replan: the gate cannot pass"},
 		{rec("next", `{"stuck":"no way on"}`), "stuck: no way on"},
+		{rec("next", `{"done":"all criteria\nare met"}`), "done: all criteria are met"},
 		{rec("integrity", `{"findings":[]}`), "clean"},
 		{rec("integrity", `{"findings":[{"file":"a","problem":"p"},{"file":"b","problem":"q"}]}`), "2 findings"},
 		{rec("conflict-2", `{"redo":true,"instruction":"again on the merged head"}`), "redo: again on the merged head"},
