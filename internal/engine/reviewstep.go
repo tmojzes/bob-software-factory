@@ -50,8 +50,9 @@ type reviewing struct {
 	fresh bool
 	// err is why there is none, if the reviewer has been asked.
 	err error
-	// reply is the review it wrote last, if that had no usable verdict. It is
-	// asked for the verdict on it, instead of a review again.
+	// reply is the review it wrote last, if that had no usable verdict. If it
+	// is a review of the change, it is asked for the verdict on it, instead
+	// of a review again.
 	reply string
 }
 
@@ -66,6 +67,26 @@ func (r *reviewing) problem() string {
 		return r.err.Error()
 	}
 	return ""
+}
+
+// reviewed tells whether the reviewer's last reply, which has no usable
+// verdict, is a review of the change: it names a path that the change
+// touches. Only then is it asked for the verdict on it alone.
+func (r *reviewing) reviewed(changed []string) bool {
+	if r.reply == "" {
+		return false
+	}
+	return slices.ContainsFunc(changed, func(path string) bool { return strings.Contains(r.reply, path) })
+}
+
+// bareProblem is what was wrong with the reviewer's last verdict, without
+// the reply that it quotes.
+func (r *reviewing) bareProblem() string {
+	var bad *review.VerdictError
+	if errors.As(r.err, &bad) {
+		return bad.Problem
+	}
+	return r.problem()
 }
 
 // answered takes in how Bob ended.
@@ -357,10 +378,15 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*re
 
 // askAll asks the reviewers that have no review yet, and once more those
 // whose verdict cannot be used and those for whom Bob failed. One that wrote
-// a review without a usable verdict is asked for the verdict on it only. How
-// it went is in the reviewers: an error means that it could not be recorded.
+// a review without a usable verdict, which names a path the change touches,
+// is asked for the verdict on it only. How it went is in the reviewers: an
+// error means that it could not be recorded.
 func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, planMD string, approved plan.Plan, reviewers []*reviewing) error {
 	diff, err := repo.Diff(ctx, h.Job.CheckedBase)
+	if err != nil {
+		return err
+	}
+	changed, err := repo.ChangedPaths(ctx, h.Job.CheckedBase)
 	if err != nil {
 		return err
 	}
@@ -374,9 +400,9 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, r
 		var prompts []string
 		for _, r := range reviewers {
 			switch {
-			case attempt > 0 && r.reply != "":
+			case attempt > 0 && r.reviewed(changed):
 				asked = append(asked, r)
-				prompts = append(prompts, prompt.Verdict(r.Reviewer, r.reply, r.problem()))
+				prompts = append(prompts, prompt.Verdict(r.Reviewer, r.reply, r.bareProblem()))
 			case attempt == 0 && r.message == "" || attempt > 0 && r.retriable():
 				asked = append(asked, r)
 				prompts = append(prompts, prompt.Review(r.Reviewer, planMD, diff, report, r.problem()))

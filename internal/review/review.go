@@ -108,6 +108,21 @@ func Load(ctx context.Context, files Files, names []string) ([]Reviewer, error) 
 // quoteLimit is the most of a bad message that an error repeats.
 const quoteLimit = 200
 
+// VerdictError is why a message has no usable verdict.
+type VerdictError struct {
+	// Problem is what is wrong, without the message.
+	Problem string
+	// Message is the message, if it is quoted.
+	Message string
+}
+
+func (e *VerdictError) Error() string {
+	if e.Message == "" {
+		return e.Problem
+	}
+	return e.Problem + ": " + quote(e.Message)
+}
+
 // ParseVerdict reads the verdict from a reviewer's final message. The first
 // or the last line that is not blank must be exactly "VERDICT: PASS" or
 // "VERDICT: CHANGES": the reviewers are asked for the first, and models often
@@ -121,18 +136,18 @@ func ParseVerdict(message string) (Verdict, error) {
 		}
 	}
 	if len(lines) == 0 {
-		return "", fmt.Errorf("the message is empty: it has no VERDICT: PASS or VERDICT: CHANGES")
+		return "", &VerdictError{Problem: "the message is empty: it has no VERDICT: PASS or VERDICT: CHANGES"}
 	}
 	first, last := verdictOf(lines[0]), verdictOf(lines[len(lines)-1])
 	switch {
 	case first != "" && last != "" && first != last:
-		return "", fmt.Errorf("the message begins with VERDICT: %s and ends with VERDICT: %s: %s", first, last, quote(message))
+		return "", &VerdictError{Problem: fmt.Sprintf("the message begins with VERDICT: %s and ends with VERDICT: %s", first, last), Message: message}
 	case first != "":
 		return first, nil
 	case last != "":
 		return last, nil
 	}
-	return "", fmt.Errorf("the message neither begins nor ends with VERDICT: PASS or VERDICT: CHANGES: %s", quote(message))
+	return "", &VerdictError{Problem: "the message neither begins nor ends with VERDICT: PASS or VERDICT: CHANGES", Message: message}
 }
 
 // verdictOf is the verdict that a line is, or "".

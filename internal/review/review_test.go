@@ -393,3 +393,19 @@ func TestFindingsInNameOrder(t *testing.T) {
 		t.Errorf("Findings(nil) = %q, want empty", Findings(nil))
 	}
 }
+
+// What was wrong can be had without the message, for a prompt that shows the
+// message already.
+func TestVerdictErrorHasTheProblemAlone(t *testing.T) {
+	for msg, want := range map[string]string{
+		"short answer":                    "the message neither begins nor ends with VERDICT: PASS or VERDICT: CHANGES",
+		"VERDICT: PASS\nVERDICT: CHANGES": "the message begins with VERDICT: PASS and ends with VERDICT: CHANGES",
+		" \n":                             "the message is empty: it has no VERDICT: PASS or VERDICT: CHANGES",
+	} {
+		_, err := ParseVerdict(msg)
+		var bad *VerdictError
+		if !errors.As(err, &bad) || bad.Problem != want {
+			t.Errorf("ParseVerdict(%q): %v, want the problem %q", msg, err, want)
+		}
+	}
+}

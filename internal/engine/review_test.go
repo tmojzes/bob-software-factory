@@ -86,15 +86,21 @@ func TestBadVerdictRetriedOnce(t *testing.T) {
 	t.Run("then good", func(t *testing.T) {
 		f := newFixture(t)
 		h := f.reviewingJob()
-		f.bobs(works, map[string][]answer{"security": {bad, {Final: pass, Cost: 0.25}}})
+		// A review that names the file the change touches, without a verdict.
+		review := "work.txt:1 has the word the plan asks for. Nothing else changed."
+		f.bobs(works, map[string][]answer{"security": {{Final: review, Cost: 0.25}, {Final: pass, Cost: 0.25}}})
 		j := f.steps(h, job.Publishing)
 		calls := callsTo(t, "reviewer security")
 		if len(calls) != 2 || len(callsTo(t, "reviewer")) != 4 || j.Cost != tokens(1) {
 			t.Fatalf("%d calls, job = %+v", len(calls), j)
 		}
-		contains(t, calls[1].Prompt, "Looks good to me.", "neither begins nor ends with VERDICT", "Do not review again")
+		contains(t, calls[1].Prompt, review, "neither begins nor ends with VERDICT", "Do not review again")
 		if strings.Contains(calls[0].Prompt, "neither begins nor ends with VERDICT") {
 			t.Error("the first call is told of a retry")
+		}
+		// The review is shown once: the problem does not quote it again.
+		if n := strings.Count(calls[1].Prompt, review); n != 1 {
+			t.Errorf("the review is in the prompt %d times:\n%s", n, calls[1].Prompt)
 		}
 		// It is asked for the verdict on its review only, not for the review.
 		for _, gone := range []string{planText("T"), "+work", "- PASS `true`"} {
@@ -127,6 +133,23 @@ func TestBadVerdictRetriedOnce(t *testing.T) {
 			t.Errorf("the second call has the plan:\n%s", calls[1].Prompt)
 		}
 		contains(t, readFile(t, f.path(1, "passes/1/reviews.json")), "VERDICT: CHANGES")
+	})
+	// A reply that names no file the change touches is no review of it: the
+	// reviewer reviews again, whole.
+	t.Run("narration", func(t *testing.T) {
+		f := newFixture(t)
+		h := f.reviewingJob()
+		narration := "Let me look at the diff first."
+		f.bobs(works, map[string][]answer{"security": {{Final: narration}, {Final: pass}}})
+		f.steps(h, job.Publishing)
+		calls := callsTo(t, "reviewer security")
+		if len(calls) != 2 {
+			t.Fatalf("%d calls", len(calls))
+		}
+		contains(t, calls[1].Prompt, planText("T"), "+work", "neither begins nor ends with VERDICT")
+		if strings.Contains(calls[1].Prompt, "Do not review again") {
+			t.Errorf("the second call asks for the verdict only:\n%s", calls[1].Prompt)
+		}
 	})
 	t.Run("empty", func(t *testing.T) {
 		f := newFixture(t)
@@ -176,6 +199,8 @@ func TestFailedReviewerRetriedOnce(t *testing.T) {
 		"twice":      {[]answer{failure, failure, {Final: pass}}, job.Stuck, 1, true},
 		"then bad":   {[]answer{failure, {Final: "hm"}, {Final: pass}}, job.Stuck, 0.75, false},
 		"then limit": {[]answer{failure, {ErrorEvent: "limit", Cost: 0.25}, {Final: pass}}, job.Stuck, 1, false},
+		// A failed step's text is no review, even if it reads like one.
+		"with text": {[]answer{{Status: "failed", Final: "work.txt:1 looks fine.", Cost: 0.25}, {Final: pass}}, job.Publishing, 0.75, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)

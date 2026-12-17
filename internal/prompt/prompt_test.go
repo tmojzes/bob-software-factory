@@ -304,6 +304,8 @@ func TestVerdictAsksForTheVerdictOnly(t *testing.T) {
 	for _, want := range []string{
 		"Do not review again",
 		"must follow from the review",
+		"is not a complete review of the change",
+		"the change was not reviewed",
 		"`VERDICT: PASS` or `VERDICT: CHANGES`",
 		"first line",
 		"`file:line`",

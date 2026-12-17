@@ -320,10 +320,12 @@ and `factory status` shows the one the job is in, as `working (pass 2, verify)`.
    protected paths, and replaces neither. The reviewers are not given a section on
    the gates that the plan sets aside: that rule is the integrity check's.
 6. **review**: the reviewers read the commit that passed, and each gives a
-   verdict. A reviewer whose reply is a review without a usable verdict is not
-   asked to review again: it gets its own review back, with what was wrong,
-   and is asked for the verdict on it only. One whose step failed, or whose
-   reply was empty, is asked for the whole review again. Either way it is asked
+   verdict. A reviewer whose reply is a review without a usable verdict, and
+   names a file that the change touches, is not asked to review again: it gets
+   its own review back, with what was wrong, and is asked for the verdict on it
+   only. If that text was not a complete review, the verdict must be `CHANGES`.
+   One whose step failed, or whose reply was empty or names no changed file, is
+   asked for the whole review again. Either way it is asked
    at most twice.
 
 If a gate that must pass is red, the integrity check found something, or a
