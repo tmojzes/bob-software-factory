@@ -3,8 +3,9 @@
 `factory` takes feature requests for a repo in any language. Its agents
 are models on the Bob gateway: the factory calls the gateway's OpenAI-compatible
 chat completions API itself, over `openai-go`, and does not run `bob`. The planner
-writes a plan for each request, and you approve it. Then the builder
-builds it, the repo's own gates run, other agents review the result, and the
+writes a plan for each request, and you approve it. Then a manager works on it
+in passes: it splits the work into pieces, workers do the pieces in parallel,
+the repo's own gates run, other agents review the result, and the
 job waits at `ready` for you to open the pull request. You review the PR and
 merge it; in between, a job either goes on by itself or gets stuck with a
 written reason.
@@ -21,7 +22,7 @@ It is made for macOS. You need these on your `PATH`:
 - Go 1.26 or later, and `git`. Git must be able to fetch from and push to
   `origin` without asking you anything. If your commits are signed, signing must
   work without asking you anything, too: otherwise the merges that the factory
-  makes and the builder's commits wait for you, and fail after a time limit.
+  makes and the workers' commits wait for you, and fail after a time limit.
 - `gh`, logged in to the host of `origin`: `gh auth login --hostname <host>`.
   GitHub Enterprise works.
 - Whatever your gates use, for example `task` or `golangci-lint`.
@@ -93,7 +94,7 @@ A usual day:
    `auto-publish: true` the run opens it instead. Review the PRs, and merge them
    yourself.
 5. If a PR needs work, comment on it and use `factory rework 1`, then
-   `factory run`. The builder gets the review threads that are not resolved, the
+   `factory run`. The manager gets the review threads that are not resolved, the
    reviews, the conversation, the names of failed CI checks, and your note if you
    give one.
 
@@ -126,7 +127,7 @@ edit the plan. Each heading must be there exactly once.
    can show to be true.
 5. **Proof**: one line for each criterion, in the same order: the test or the
    command that shows it.
-6. **Steps**: the steps the builder takes, in order, as a numbered list. There
+6. **Steps**: the steps of the work, in order, as a numbered list. There
    must be at least one.
 7. **Unproven cloud behaviour**: what the repo's tests cannot prove, for you to
    confirm. `- none` if nothing.
@@ -164,11 +165,13 @@ may change one only if you also name it under Protected paths, with a reason.
 Protected paths are exact paths, or a directory that ends in `/`, one per line as
 `- path: reason`. No wildcards, absolute paths or `..`.
 
-The **Steps** are the order of work that the planner intends. The builder reads
-them as part of the plan. Nothing checks that it follows them.
+The **Steps** are the order of work that the planner intends. The manager and
+the workers read them as part of the plan. Nothing checks that they follow them,
+and the manager may change them without you: see
+[How a job is worked](#how-a-job-is-worked).
 
 `factory show <id>` prints a gate table before the plan: for each gate, its state
-on the base commit, the choice for it, and how it did in the newest round that
+on the base commit, the choice for it, and how it did in the newest pass that
 ran the gates. Before approval, the choices are the planner's proposal, and a
 line under the table says so.
 
@@ -180,7 +183,7 @@ line under the table says so.
 
 The states of the gates belong to one base commit. `factory plan` writes them for
 the commit it planned on. If the base branch has moved when you approve, or
-when the check step looks at the job, the gates run on the new commit, and
+when the verify step looks at the job, the gates run on the new commit, and
 `plan.md` is brought up to them:
 
 - A `not this task` gate that is green on the base now becomes `must pass`,
@@ -194,12 +197,12 @@ The same holds when `gates` in the config changed since the plan was written. A
 choice is kept for a gate that was red and still is. A new gate that is green must
 pass, and a new one that is red has no choice yet.
 
-`approve` and the check step both do this. The check step does it before it runs
-the gates of a round. A gate that needs a choice makes the check step send the job
+`approve` and the verify step both do this. The verify step does it before it runs
+the gates of a pass. A gate that needs a choice makes the verify step send the job
 to `plan-ready`, and makes `approve` refuse, with the job left where it is. If you
 edit `plan.md` while it is being brought up to the base, the factory writes
 nothing and keeps your edit. `approve` then asks you to run it again, and the
-check step sends the job to `plan-ready`.
+verify step sends the job to `plan-ready`.
 
 The gates run on a base commit once, however many jobs are planned on it. The runs
 are kept in `base-gates/`, see [Where files are](#where-files-are). A gate that
@@ -215,9 +218,7 @@ commit, as after `base-gates/` is deleted, and a gate's state is not the plan's,
 | `planning` | the gates run on the base, and the plan is written | |
 | `plan-ready` | the plan is written, or the base moved and a gate needs a choice | check the choices for red gates, approve plan |
 | `approved`, `rework` | waits for `run` | |
-| `building` | the builder works on it | |
-| `checking` | the gates run | |
-| `reviewing` | the reviewers read it | |
+| `working` | the manager works on it, in passes; `status` shows `working (pass N, phase)` | |
 | `ready` | the gates that must pass and every reviewer passed; the PR waits for you | open the PR |
 | `publishing` | it is pushed and the PR is opened | |
 | `pr-open` | the PR is open | review PR |
@@ -229,7 +230,7 @@ If you change the plan after you approved it, what the gates and the reviewers
 saw stops counting. `run` sends the job back to `plan-ready` before its next step.
 `factory publish` does the same if the plan changed while the job was `ready`:
 nothing is pushed. A job whose PR is open stays `pr-open` and says `approve plan
-(PR outdated)`. Approve the changed plan, and the builder continues on the same
+(PR outdated)`. Approve the changed plan, and the manager continues on the same
 branch. A job that is still `approved`, which no run has started, you can
 approve again straight away once its plan has changed.
 
@@ -238,23 +239,104 @@ approve again straight away once its plan has changed.
 PR that is not for the current plan, it leaves one comment that says the PR is
 outdated and should not be merged.
 
-A round is one pass of the builder, then the gates, and if those that must pass
-do, the reviews. A round fails only on a gate that must pass. A gate that the plan
-sets aside with `not this task` runs, and its output is kept, but it fails no
-round. The reviewers get a section, "Gates this job may leave red", with what each
-such gate printed on the base and prints now, and the files the job changed. The
-built-in `spec` reviewer asks for changes when a failure of such a gate is new
-and in a changed file. Old failures, and fixes of them, do not count. That rule
-is in the text of the built-in `spec` reviewer only: if your repo replaces
-`.factory/reviewers/spec.md`, or leaves `spec` out of `reviewers`, put the rule
-in your own reviewer's text, or nothing checks it. A job that
-changes a gate file, or another protected path, that the plan does not name as one
-to change gets stuck. Findings go back to the builder for another round. Nothing
-is published unless every gate that must pass and every reviewer passed the very
-commit that is pushed. When they have, the job moves to `ready`; with
-`auto-publish: true` it goes on to `publishing` instead. If the base branch moves
-before that, the job goes back to its gates, up to three times. After that it is
-published as it is, and the PR says so.
+## How a job is worked
+
+A job at `working` goes through passes. A pass has six phases, in this order,
+and `factory status` shows the one the job is in, as `working (pass 2, verify)`.
+
+1. **next**: the manager decides the pass. It is a model on `models.manager`,
+   in a step that can read the task repository but not edit files or run
+   commands. It is told the plan, what the gates printed in the last verify,
+   which gates that must pass are red, what the integrity check and the
+   reviewers found, what became of each piece of the last pass and why, and your
+   notes. It answers with one JSON object, and the factory reads it: one of
+   `pieces`, `replan` or `stuck`. The pieces are the work of this pass, at most
+   `limits.workers` of them, each with an instruction and the files or
+   directories it is in. With them, the manager may give new Steps. It also
+   reports how often each red gate has failed, as the gate's output shows it.
+   The manager reads the output of a failed gate itself and tells the workers
+   what failed: a worker sees no gate output.
+2. **work**: each piece is done by one worker, a model on `models.worker`, in its
+   own clone of the task repository, `workers/<k>/`. At most `limits.workers`
+   workers run at a time, and each is held to `limits.step-timeout` and
+   `limits.step-turns`. A worker commits its work on its own branch. One that
+   commits nothing, leaves files uncommitted, says it is stuck, or fails has its
+   piece left out of the merge. The job does not stop for it: the manager's next
+   decision is told which piece and why.
+3. **merge**: the factory merges the pieces that are done into the task branch
+   one after the other, in the order of the pieces. It takes a worker's branch
+   with a fetch, and runs no git of its own in a worker's clone. If a piece
+   conflicts with the work merged before it, the manager decides whether a new
+   piece does it again on the merged work, or drops it. A pass that merged nothing
+   is over, and the next one starts.
+4. **verify**: the base branch, and what others pushed to the job's branch, are
+   merged into the task head in a fresh checkout, `verify/`, and every gate runs
+   there. Gates only count from this checkout. The output of each is in
+   `passes/<n>/gates/`. The protected-path, gate-file and symlink rules are
+   enforced here, and a job that changes a protected path that the plan does not
+   name gets stuck. The task branch moves on to what was verified, so that the
+   workers of the next pass start from it.
+5. **integrity**: a second decision of the manager, in the fresh verify checkout,
+   looks at the change for ways around the gates: tests that were skipped,
+   deleted or weakened, added lint suppressions, loosened gate or tool
+   configuration, swallowed errors, and a new failure, in a file the job changed,
+   of a gate that the plan sets aside with `not this task`. Old failures of such
+   a gate, and fixes of them, do not count. What it finds is in
+   `passes/<n>/integrity.md`. It is a second layer on top of the gates and the
+   protected paths, and replaces neither. The reviewers are not given a section on
+   the gates that the plan sets aside: that rule is the integrity check's.
+6. **review**: the reviewers read the commit that passed, and each gives a
+   verdict.
+
+If a gate that must pass is red, the integrity check found something, or a
+reviewer asks for changes, the job goes on to the next pass, and the manager
+decides what is to be done with it. Nothing is published unless every gate that
+must pass and every reviewer passed the very commit that is pushed. When they
+have, the job moves to `ready`; with `auto-publish: true` it goes on to
+`publishing` instead. If the base branch moves before that, the job goes back to
+its gates, up to three times. After that it is published as it is, and the PR
+says so.
+
+A gate that the plan sets aside with `not this task` runs, and its output is
+kept, but it fails no pass.
+
+**Decisions.** Every decision of the manager is a line in `decisions.jsonl`: the
+time, the pass, the kind, and the decision as JSON. It is saved before the factory
+acts on it. A run that was stopped, or killed, in the middle of a pass goes on
+from there: the decisions that are saved are not asked again, the workers that
+finished keep their work, which is merged once, and those that did not finish
+start over. A reply that is not a usable decision is asked again once, with what
+was wrong. A second bad reply gets the job stuck, with the reason, and the run
+goes on with other jobs. `factory show` prints the path of `decisions.jsonl` and
+the last decision.
+
+**Progress.** The factory keeps the open work after each pass. That is four
+things: the set of red must-pass gates, a hash of each one's normalized output,
+the manager's failure count for each one, and the number of open findings
+(integrity plus reviewer findings). A pass made progress if some part went down
+and no other part went up. Anything else is no progress, and so is a mixed pass.
+The code has the last word: a pass whose red set and hashes are the same as the
+last pass's, and whose findings did not go down, is no progress, whatever the
+manager reports. A hash is of the output without what changes from run to run,
+such as timings, temp paths and ports. The first pass has nothing before it to be
+compared with.
+
+After `limits.stall-passes` passes in a row without progress, the job is `stuck`,
+and `stuck.md` says so and has what the last verify found. There is no limit on
+the number of passes: a job that makes progress goes on. `approve` and `rework`
+start the count again.
+
+**Changing the plan.** The manager may change the plan's Steps by itself, with
+the pieces of a pass, or in a replan that changes nothing else. The job goes on
+without you. A change to any other section of the plan goes to you: `plan.md`
+becomes the manager's plan, the one before is kept as `plan.previous.md`, and the
+job waits at `plan-ready`. `factory status` and `factory show` print the manager's
+reason. Look at the difference, then `factory approve` it, or edit it first.
+Until then nothing of the job runs.
+
+Your notes go to the manager's next decision, and to the workers it then starts:
+a note of `factory rework`, what a PR says, and a note from the `tui`'s steer line.
+See [Watching and steering](#watching-and-steering).
 
 ## Watching and steering
 
@@ -273,14 +355,16 @@ instructions, and the reviewers. It replays them from their JSONL transcripts
 running step's model calls, tool calls and tool results as they happen. While
 the job is `working`, the steer line, "note for the manager's next decision", is
 open: type a note and press `enter`, and it is queued for the manager's next
-decision of that job. It is not given to a step that is running, and not to the
-workers. Notes are kept in the `tui` that the job runs in, so a headless
-`factory run` cannot be steered.
+`next` decision of that job, the one that starts a pass. It is not given to a step
+that is running, and not to the workers that are working. If the job leaves
+`working` before a decision takes the note, the note is kept in the job's notes,
+and its next rework gets it. Notes are kept in the `tui` that the job runs in, so
+a headless `factory run` cannot be steered.
 
 The ready gate (`g` on a job at `ready`) shows the diff from the checked base
 commit, the gates of the last pass (`passes/<n>/gates/`) with the end of their
 output, and every review of every pass with its verdict. `p` publishes, as `factory publish` does, `r`
-sends the job back to the builder with a note, and `d` drops it; each asks for a
+sends the job back to the manager with a note, and `d` drops it; each asks for a
 `y` first. The actions call the `tui`'s own engine, so a publish pushes and opens
 the PR while the view keeps going.
 
@@ -356,7 +440,7 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | `gateway.base` | the `bob` profile's own URL (`https://api.us-east.bob.ibm.com`); for `litellm` none, so `BOB_GATEWAY_URL` is used | the gateway's root URL, without a trailing slash |
 | `gateway.user_agent` | the version of the `bob` on your `PATH`, or `bob-shell/2.1.0` | the `User-Agent` header |
 | `models.manager` | none, it is required | the model that writes the plan and reads the gates that failed |
-| `models.worker` | none, it is required | the model the builder runs on |
+| `models.worker` | none, it is required | the model the workers run on |
 | `models.reviewer` | the manager's model | the model every reviewer runs on |
 | `auto-publish` | `false` | whether a run opens the PR as soon as the gates and reviewers pass, without stopping at `ready` |
 | `limits.workers` | `4` | the most pieces of work one pass may split into; at least 1 |
@@ -384,9 +468,7 @@ it can weaken its own gates.
 
 To add a reviewer, write its instructions in `.factory/reviewers/<name>.md`, and
 list the name. A name is lower-case letters, digits and dashes, and starts with a
-letter. A file named like one of the three built-in reviewers replaces it. A
-file that replaces `spec` should keep its rule for gates that the plan sets
-aside: a new failure of one, in a file the job changed, needs changes. These
+letter. A file named like one of the three built-in reviewers replaces it. These
 files, too, count once they are on `origin`'s base branch. Reviewers get tools
 that only read: they can read the repo, but not edit it or run commands.
 
@@ -431,7 +513,7 @@ standard output. A command that reports nothing does not say it.
 
 An edit counts at once, without a commit. A job whose gates passed with another
 version of the file, or of a reviewer file that the file lists, goes back to its gates
-before it is reviewed or published. That uses no round. Adding or deleting the
+before it is reviewed or published. That does not count as a pass. Adding or deleting the
 file counts as an edit too.
 
 To go back to the repo's config, have a `.factory.yml` on `origin`'s base branch
@@ -443,7 +525,7 @@ the local directory like any of your files: the factory does not isolate them,
 see [Limits and risks](#limits-and-risks). A job whose code changes the local
 config while its gates run gets stuck, and says so: look at the files there
 before you use `factory rework`. If it changes them earlier, for example while
-the builder works, the factory does not notice, and the job is checked and
+a worker works, the factory does not notice, and the job is checked and
 reviewed with what it wrote. Any other change, also after the gates or by an
 agent of another job, is taken as yours: the job goes back to its gates, and is
 checked and reviewed with it.
@@ -478,16 +560,18 @@ ask, not on a poll loop.
 ## Stuck and rework
 
 `factory show <id>` prints `stuck.md`: the stage, the reason and what you can do.
-`factory rework <id>` renews the rounds, and queues the job.
-A stuck job goes on from the step that failed. A job at `ready` goes back to the
-builder with your note; one with an open PR also gets what the PR says. Where it
-goes on depends on why:
+`factory rework <id>` starts the count of passes without progress again, and
+queues the job. A stuck job goes on from the phase or step that failed. A job at
+`ready` starts a new pass, and its manager is told your note; one with an open PR
+also gets what the PR says. Where it goes on depends on why:
 
 | Because | Goes on at |
 |---|---|
 | no usable plan was written, or that ran out of time or turns | a new plan, with `factory plan`, which you approve |
-| the rounds are used up, the builder says it is stuck, or it failed or ran out of time or turns | the builder |
-| it changed a protected path | the builder; or name the path in the plan and approve that |
+| no progress in `limits.stall-passes` passes in a row | the manager's next decision |
+| the manager said it is stuck, or its new steps or plan could not be used | the manager's next decision |
+| the manager gave no usable decision twice, or failed or ran out of time or turns | that decision, again: the next one, the integrity check, or the choice about a conflict |
+| it changed a protected path | the manager's next decision; or name the path in the plan and approve that |
 | a reviewer gave no usable verdict, or failed or ran out of time or turns | the reviews of the same commit; those that are done are kept |
 | what the reviewers read was changed meanwhile | the reviews |
 | the checked commit cannot be taken from the verify directory | the gates |
@@ -496,9 +580,15 @@ goes on depends on why:
 | the commit to publish could not be proven, even after its gates ran again | the gates |
 | the push or the PR failed | publishing, if the branch is unchanged, else the gates |
 
-Only the builder reads notes, so with a note a job goes back to the builder. If it
-got stuck at its plan, the note goes to who writes that. You can also edit the
-approved plan of a stuck job and `approve` it again.
+The manager reads notes when it decides a pass, so with a note a job that is stuck
+after the work phase starts a new pass. One that is stuck at the work phase goes
+on with its workers, who read the note; the manager does not, until the next pass.
+If it got stuck at its plan, the note goes to who writes that. You can also edit
+the approved plan of a stuck job and `approve` it again.
+
+A worker that fails does not make the job stuck. Its piece is not merged, and the
+manager is told why. The job is stuck only when the manager cannot go on, or after
+`limits.stall-passes` passes without progress.
 
 ## Limits and cost
 
@@ -507,8 +597,10 @@ every response: prompt and completion tokens, cache hits included. `COST` in the
 status table and `TOKENS` in the `tui` are what the job has used in total: a
 request that failed before it reported usage is not in it. `step-turns` bounds
 how many model responses a step may take, `step-timeout` bounds its wall clock,
-and `rounds` how many times the builder may go round. A builder that was stopped
-starts afresh the next time, and is told that earlier work may exist.
+and `limits.stall-passes` how many passes may go by without progress. The two
+limits on a step hold for the manager's decisions and the workers alike. A worker
+that was stopped starts afresh the next time, with its piece: what it did in its
+clone is not kept.
 
 The gateway's Bobcoin budgets do not see this traffic. Bobcoins were the
 gateway's task-system accounting, which raw chat completions bypass; what the
@@ -540,11 +632,24 @@ directory has:
 
 - `job.json`, `plan.md`, earlier plans that you rejected, `plan-events.jsonl`,
   and `stuck.md`
-- `rounds/<n>/`: what the builder said (`build.md`), findings, the output of the
-  gates, the reviews, and the steps' transcripts (`build.jsonl`,
-  `tester.jsonl`, `review-<name>.jsonl`)
+- `plan.previous.md`: the plan as it was before the manager changed it, when the
+  change was sent to you. `plan.md.next` is there only while a change of the
+  Steps is being put in place.
+- `decisions.jsonl`: every decision of the manager, one line each, saved before
+  it was acted on
+- `task/`: the job's task repository, which holds the task branch. Only the
+  factory writes it.
+- `workers/<k>/`: the clone of the worker of piece `k`, made with
+  `git clone --shared` from `task/`. The factory takes a worker's branch with a
+  fetch and runs no git of its own in the clone.
+- `passes/<n>/`: what pass `n` did. What each worker said (`worker-<k>.md`), the
+  output of the gates (`gates/`), `findings.md` when the verify found something
+  (a red gate, for one), `integrity.md` when the integrity check found something,
+  `reviews.json` when a reviewer wants changes, each reviewer's review, and the
+  steps' transcripts (`manager-next.jsonl`, `manager-integrity.jsonl`,
+  `manager-conflict-<k>.jsonl`, `worker-<k>.jsonl`, `review-<name>.jsonl`)
 - `agents/<name>/`: the agent's `memory.md` and the harness's `log.md`
-- `clone/`, where the builder works, and `verify/`, where the factory checks
+- `verify/`, where the factory checks the work in a fresh checkout
 
 The memory that every job of the repo shares is under the repo's state
 directory, beside the job directories: `memory/repo.md` and
@@ -561,7 +666,7 @@ states are not those of the new run is brought up to it, so a gate that was red
 only because of the environment, and is green now, must pass. Do it when no
 `plan`, `approve` or `run` is working on the repo.
 
-`clone/`, `verify/` and `stuck.md` are removed once the PR is merged or closed, or
+`task/`, `workers/`, `verify/` and `stuck.md` are removed once the PR is merged or closed, or
 the job is dropped, and so is what your repo keeps of the job's branch under
 `refs/factory/`. The rest is kept.
 
@@ -571,13 +676,13 @@ the job is dropped, and so is what your repo keeps of the job's branch under
 your network and your logins. Their file tools stay inside the step's checkout,
 symlinks included: a link that leads outside it is refused. They also refuse a
 protected path unless the approved plan names it. But their `bash` tool runs any
-command with your rights, and is not held to the checkout. A builder that writes
+command with your rights, and is not held to the checkout. A worker that writes
 outside its clone through a command is not stopped. Protected paths, the fresh
 checkout and the reviewers guard what is published. They do not guard your
 machine, or any system that you can reach.
 
 **The `base-gates/` cache is trusted state.** A job's plan and its approval rely
-on what is in it: which gates are red on the base. A gate, or the builder's
+on what is in it: which gates are red on the base. A gate, or a worker's
 `bash`, can write into it like into any of your files, since there is no
 isolation, and then plans would take a wrong state as the base's. The factory
 does not check the files in it. If you think that a gate or an agent has written
@@ -597,10 +702,10 @@ add dependencies, and the reviewers and you see that in the diff.
 **Gates start in a fresh checkout** of the job's commit with the base branch
 merged in, and what others pushed to the job's branch. It has no ignored and no
 generated files, so gates must fetch and generate what they need. They must not
-change tracked files, commit or switch branches: that fails the round.
+change tracked files, commit or switch branches: that fails the verify.
 
 **Symbolic links** that a job adds or changes must be relative, stay inside the
-repo and have no `..` in them. Otherwise the round fails.
+repo and have no `..` in them. Otherwise the verify fails.
 
 **Submodules:** work that is only inside a submodule is not part of the job. Only
 the commit that the repo records counts, so a submodule whose recorded commit was

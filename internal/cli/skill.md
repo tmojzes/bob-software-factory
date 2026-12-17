@@ -30,8 +30,14 @@ Run these with the command tool, in the repo the user is in:
     factory drop <id>            give up on a job
 
 To watch the jobs live, replay an agent's steps, or steer a working job by a
-note for the manager's next decision, tell the user to run `factory tui` in a terminal. It is interactive,
-so it is not for the command tool.
+note for the manager's next decision, tell the user to run `factory tui` in a
+terminal. It is interactive, so it is not for the command tool.
+
+A manager runs each approved job in passes: it decides the pieces of a pass,
+workers do them in parallel, then the gates, an integrity check and the reviewers
+look at the result. `factory status` shows `working (pass N, phase)` and, after a
+pass, the gates that must pass and are still red. `factory show` prints the path
+of `decisions.jsonl` and the manager's last decision.
 
 ## Rules
 
@@ -73,8 +79,14 @@ so it is not for the command tool.
   choice: show that to the user.
 - When `run` has ended but `status` still shows `approved` or `rework`,
   start another run the same way.
-- `building` for a long stretch is normal: a step can run to its 45-minute
-  limit.
+- `working` for a long stretch is normal: a job goes through many passes, and a
+  step can run to its 45-minute limit. A job that makes no progress for
+  `limits.stall-passes` passes in a row (3 by default) gets stuck, with "no
+  progress" as its reason.
+- If the manager changed the plan, other than its steps, the job waits at
+  `plan-ready`, and `status` and `show` print the manager's reason. Show the user
+  what changed — the plan, and `plan.previous.md` beside it — and approve only
+  when they say so.
 - Retry `approve` and `rework` that answer "try again later": the run holds
   that job for at most one step.
 - If `init`, `plan`, `run` or `tui` says the key is missing, say that
