@@ -92,8 +92,8 @@ func TestBadVerdictRetriedOnce(t *testing.T) {
 		if len(calls) != 2 || len(callsTo(t, "reviewer")) != 4 || j.Cost != tokens(1) {
 			t.Fatalf("%d calls, job = %+v", len(calls), j)
 		}
-		contains(t, calls[1].Prompt, "Looks good to me.", "does not begin with VERDICT")
-		if strings.Contains(calls[0].Prompt, "does not begin with VERDICT") {
+		contains(t, calls[1].Prompt, "Looks good to me.", "neither begins nor ends with VERDICT")
+		if strings.Contains(calls[0].Prompt, "neither begins nor ends with VERDICT") {
 			t.Error("the first call is told of a retry")
 		}
 	})

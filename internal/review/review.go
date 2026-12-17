@@ -109,23 +109,41 @@ func Load(ctx context.Context, files Files, names []string) ([]Reviewer, error) 
 const quoteLimit = 200
 
 // ParseVerdict reads the verdict from a reviewer's final message. The first
-// line that is not blank must be exactly "VERDICT: PASS" or "VERDICT: CHANGES".
-// Trailing spaces and a carriage return are tolerated. Nothing else is.
+// or the last line that is not blank must be exactly "VERDICT: PASS" or
+// "VERDICT: CHANGES": the reviewers are asked for the first, and models often
+// put it last. If both are verdicts, they must agree. Trailing spaces and a
+// carriage return are tolerated. Nothing else is.
 func ParseVerdict(message string) (Verdict, error) {
-	first := ""
-	for _, line := range strings.Split(message, "\n") {
+	var lines []string
+	for line := range strings.SplitSeq(message, "\n") {
 		if strings.TrimSpace(line) != "" {
-			first = strings.TrimRight(line, " \t\r")
-			break
+			lines = append(lines, strings.TrimRight(line, " \t\r"))
 		}
 	}
-	switch first {
-	case "VERDICT: PASS":
-		return Pass, nil
-	case "VERDICT: CHANGES":
-		return Changes, nil
+	if len(lines) == 0 {
+		return "", fmt.Errorf("the message is empty: it has no VERDICT: PASS or VERDICT: CHANGES")
 	}
-	return "", fmt.Errorf("the message does not begin with VERDICT: PASS or VERDICT: CHANGES: %s", quote(message))
+	first, last := verdictOf(lines[0]), verdictOf(lines[len(lines)-1])
+	switch {
+	case first != "" && last != "" && first != last:
+		return "", fmt.Errorf("the message begins with VERDICT: %s and ends with VERDICT: %s: %s", first, last, quote(message))
+	case first != "":
+		return first, nil
+	case last != "":
+		return last, nil
+	}
+	return "", fmt.Errorf("the message neither begins nor ends with VERDICT: PASS or VERDICT: CHANGES: %s", quote(message))
+}
+
+// verdictOf is the verdict that a line is, or "".
+func verdictOf(line string) Verdict {
+	switch line {
+	case "VERDICT: PASS":
+		return Pass
+	case "VERDICT: CHANGES":
+		return Changes
+	}
+	return ""
 }
 
 // quote shows at most quoteLimit characters of message.

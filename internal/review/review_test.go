@@ -322,7 +322,12 @@ func TestParseVerdict(t *testing.T) {
 		"VERDICT: PASS  \r\nAll fine.":       Pass,
 		"VERDICT: CHANGES\n- a.go:3 breaks":  Changes,
 		"\n \n\t\nVERDICT: CHANGES\nbecause": Changes,
-		"VERDICT: PASS\nVERDICT: CHANGES":    Pass,
+		// At the end, as models often put it.
+		"Thinking...\nVERDICT: PASS":                          Pass,
+		"All criteria hold.\n\nVERDICT: PASS\n\n":             Pass,
+		"- a.go:3 breaks\nVERDICT: CHANGES  \r\n":             Changes,
+		"VERDICT: PASS\nAll fine.\nVERDICT: PASS":             Pass,
+		"VERDICT: CHANGES\n- a.go:3 breaks\nVERDICT: CHANGES": Changes,
 	}
 	for msg, want := range good {
 		got, err := ParseVerdict(msg)
@@ -337,8 +342,12 @@ func TestParseVerdict(t *testing.T) {
 		"verdict: pass",
 		"VERDICT:PASS",
 		" VERDICT: PASS",
-		"Thinking...\nVERDICT: PASS",
 		"- VERDICT: PASS",
+		// The first and the last line disagree: no verdict is taken.
+		"VERDICT: PASS\nVERDICT: CHANGES",
+		"VERDICT: CHANGES\n- a.go:3 breaks\nVERDICT: PASS",
+		// A verdict in the middle is not one.
+		"Thinking...\nVERDICT: PASS\nbut wait",
 		"**VERDICT: PASS**",
 		"",
 		"  \n\n",
