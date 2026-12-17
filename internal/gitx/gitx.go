@@ -491,8 +491,9 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 	if err != nil {
 		return local(err)
 	}
-	// The owner's repo is written only while the lock is held, and not by
-	// git push itself: the owner's hooks may take minutes.
+	// The lock is not held for git push itself: the owner's hooks may take
+	// minutes. It writes one thing in the owner's repo, the tracking ref of
+	// the branch. That does no harm, as each job has a branch of its own.
 	release, err := o.lock(ctx)
 	if err != nil {
 		if ctx.Err() != nil {

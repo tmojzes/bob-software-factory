@@ -1799,8 +1799,10 @@ func TestOwnerRepoIsWrittenByOneAtATime(t *testing.T) {
 			if lock.held != 0 {
 				t.Errorf("%d holders left", lock.held)
 			}
-			if lock.took < workers*5 {
-				t.Errorf("the lock was taken %d times, which is too few for the calls made", lock.took)
+			// Each Fetch, FetchBase, FetchBranch and Forget takes it once, and
+			// a Push twice: to make its worktree and to remove it.
+			if want := workers * (3*2 + 2 + 1 + 1); lock.took != want {
+				t.Errorf("the lock was taken %d times, want %d", lock.took, want)
 			}
 			for _, w := range jobs {
 				if got := git(t, f.origin, "rev-parse", "refs/heads/"+w.branch); got != w.commit {
