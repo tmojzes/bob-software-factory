@@ -132,18 +132,22 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	}
 	e.say("job %d: pass %d, the manager decides", j.ID, j.Pass)
 	red := last.red()
-	text := prompt.ManagerNext(prompt.NextInput{
-		Plan:       planMD,
-		Pass:       j.Pass,
-		GateReport: last.report(),
-		Red:        red,
-		Integrity:  last.integrity,
-		Reviews:    last.reviews,
-		Outcomes:   outcomes(j.Pieces),
-		Notes:      j.Notes,
-		Protected:  protectedOf(cfg, approved),
-		MaxPieces:  cfg.Limits.Workers,
-	})
+	// Built when the decision is asked for: the owner's notes are in the job
+	// by then.
+	text := func() string {
+		return prompt.ManagerNext(prompt.NextInput{
+			Plan:       planMD,
+			Pass:       j.Pass,
+			GateReport: last.report(),
+			Red:        red,
+			Integrity:  last.integrity,
+			Reviews:    last.reviews,
+			Outcomes:   outcomes(j.Pieces),
+			Notes:      j.Notes,
+			Protected:  protectedOf(cfg, approved),
+			MaxPieces:  cfg.Limits.Workers,
+		})
+	}
 	raw, err := e.decide(ctx, h, cfg, kindNext, task.Dir, text, func(final string) (any, error) {
 		return parseNext(final, red, cfg.Limits.Workers)
 	})
@@ -229,7 +233,7 @@ func (e *Engine) replan(ctx context.Context, h *job.Handle, planMD string, r dec
 		if err := writeAtomic(e.path(j.ID, planFile), r.Plan); err != nil {
 			return halt(ctx, h, err)
 		}
-		return e.toPlanReady(h, managerChanged(reason))
+		return e.toPlanReady(h, ManagerChanged(reason))
 	}
 	parsed, err := plan.Parse(r.Plan)
 	if err != nil {
@@ -252,9 +256,9 @@ func (e *Engine) replan(ctx context.Context, h *job.Handle, planMD string, r dec
 	return nil
 }
 
-// managerChanged is why a job whose plan the manager changed goes to the
+// ManagerChanged is why a job whose plan the manager changed goes to the
 // owner.
-func managerChanged(reason string) string {
+func ManagerChanged(reason string) string {
 	return "the manager changed the plan: " + reason
 }
 
@@ -318,7 +322,7 @@ func (e *Engine) planChangedWhy(j job.Job) string {
 	if json.Unmarshal(raw, &next) != nil || next.Replan == nil || next.Replan.Plan != string(data) {
 		return errPlanChanged.Error()
 	}
-	return managerChanged(cut(strings.TrimSpace(next.Replan.Reason), maxStuckReason))
+	return ManagerChanged(cut(strings.TrimSpace(next.Replan.Reason), maxStuckReason))
 }
 
 // outcomes tells the manager what the pieces of the last pass came to.
@@ -401,7 +405,7 @@ func (e *Engine) integrityPhase(ctx context.Context, h *job.Handle, cfg config.C
 		if err != nil {
 			return e.giveUpAt(ctx, h, err, at(job.PhaseIntegrity))
 		}
-		raw, err = e.decide(ctx, h, cfg, kindIntegrity, dir, text, func(final string) (any, error) {
+		raw, err = e.decide(ctx, h, cfg, kindIntegrity, dir, func() string { return text }, func(final string) (any, error) {
 			return decide.ParseIntegrity(final)
 		})
 		if err != nil {

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/fakebin"
 	"github.com/tmojzes/bob-software-factory/internal/job"
+	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
 
 func TestCommands(t *testing.T) {
@@ -394,11 +397,11 @@ func TestStatusTable(t *testing.T) {
 	f.add("cluster name validation", job.Working, at(1, 1.9), func(j *job.Job) { j.Phase = job.PhaseReview })
 	f.add("parallel VSI delete", job.Stuck, at(2, 6.2))
 	r := f.want(0, "status")
-	const want = `ID  FEATURE                       STAGE            PASS  COST  NEEDS YOU
-7   retry attach script download  pr-open          2     4100  review PR
-8   pagination for hosts          plan-ready       -     300   approve plan
-9   cluster name validation       working, review  1     1900
-10  parallel VSI delete           stuck            2     6200  read stuck.md
+	const want = `ID  FEATURE                       STAGE                     PASS  COST  NEEDS YOU
+7   retry attach script download  pr-open                   2     4100  review PR
+8   pagination for hosts          plan-ready                -     300   approve plan
+9   cluster name validation       working (pass 1, review)  1     1900
+10  parallel VSI delete           stuck                     2     6200  read stuck.md
 `
 	if r.stdout != want || r.stderr != "" {
 		t.Errorf("want\n%s\ngot %v", want, r)
@@ -801,4 +804,73 @@ func TestCancelled(t *testing.T) {
 	if f.job(1).Stage != job.Queued || f.job(2).Stage != job.Approved || f.job(3).Stage != job.PlanReady {
 		t.Error("a job was changed")
 	}
+}
+
+// writeDecisions writes records into a job's decision log, one line each.
+func (f *fixture) writeDecisions(id int, records ...decide.Record) {
+	f.t.Helper()
+	for _, r := range records {
+		r.Time = time.Now().UTC()
+		if err := decide.Append(f.path(id, "decisions.jsonl"), r); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// The status table says where a working job is, with its pass and phase, and
+// names the gates that must pass and are red.
+func TestStatusShowsPassAndRedGates(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.Working, func(j *job.Job) { j.Pass, j.Phase = 2, job.PhaseVerify })
+	gates := "## Gates\n- `true`: green at base, must pass\n- `make lint`: green at base, must pass\n"
+	planMD := strings.Replace(planText("retry downloads"), "## Gates\n- `true`: green at base, must pass\n", gates, 1)
+	writeFile(t, f.path(1, "plan.md"), planMD)
+	h, err := f.store().Acquire(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Job.PlanHash = plan.Hash([]byte(planMD))
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	h.Release()
+	writeFile(t, f.path(1, "passes/2/gates/checks.json"), `[{"command":"true","exitCode":0},{"command":"make lint","exitCode":2}]`)
+	got := f.want(0, "status").stdout
+	contains(t, got, "working (pass 2, verify)", "job 1: red after the last verify: `make lint`")
+	if strings.Contains(got, "`true`") {
+		t.Errorf("a green gate is named:\n%s", got)
+	}
+}
+
+// show names the decision log and the manager's last decision.
+func TestShowPrintsTheLastDecision(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.Working, func(j *job.Job) { j.Pass, j.Phase = 2, job.PhaseWork })
+	f.writeDecisions(1,
+		decide.Record{Pass: 1, Kind: "next", Decision: json.RawMessage(`{"pieces":[{"instruction":"a"}]}`)},
+		decide.Record{Pass: 1, Kind: "integrity", Decision: json.RawMessage(`{"findings":[]}`)},
+		decide.Record{Pass: 2, Kind: "next", Decision: json.RawMessage(`{"pieces":[{"instruction":"a"},{"instruction":"b"}]}`)},
+	)
+	got := f.want(0, "show", "1").stdout
+	contains(t, got, "decisions: "+f.path(1, "decisions.jsonl"), "last decision: next of pass 2: 2 pieces")
+	if strings.Contains(got, "changed the plan") {
+		t.Errorf("show says the manager changed the plan:\n%s", got)
+	}
+	// A job with no decision has no such lines.
+	f.add("other", job.Approved)
+	if got := f.want(0, "show", "2").stdout; strings.Contains(got, "decisions:") || strings.Contains(got, "last decision") {
+		t.Errorf("a job without decisions:\n%s", got)
+	}
+}
+
+// A job is in plan-ready after the manager changed the plan: show and status
+// say why, in the manager's words.
+func TestShowAndStatusSayWhyTheManagerChangedThePlan(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.PlanReady, func(j *job.Job) { j.Pass = 2 })
+	f.writeDecisions(1, decide.Record{Pass: 2, Kind: "next",
+		Decision: json.RawMessage(`{"replan":{"reason":"the lint gate cannot pass without a new tool","plan":"# x"}}`)})
+	want := "the manager changed the plan: the lint gate cannot pass without a new tool"
+	contains(t, f.want(0, "show", "1").stdout, "last decision: next of pass 2: replan: the lint gate cannot pass without a new tool", want)
+	contains(t, f.want(0, "status").stdout, "job 1: "+want)
 }

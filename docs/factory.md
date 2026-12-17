@@ -65,7 +65,7 @@ will do.
     factory approve <id>...      approve plans
     factory reject <id> "<why>"  have the plan written again, with your reason
     factory run                  work through all approved jobs, oldest first
-    factory tui                  watch the jobs live, and steer a running step
+    factory tui                  watch the jobs live, and steer the manager
     factory publish <id>...      open the PRs of ready jobs
     factory status               list the jobs, and see which ones need you
     factory rework <id> ["note"] send a ready, open-PR or stuck job for another pass
@@ -265,19 +265,21 @@ It embeds the engine, so the run it starts is its own.
 In the jobs view, `r` starts a run and `s` stops it, the arrow keys choose a
 job, `enter` opens it, `g` opens the ready gate, `m` the memory, and `q` quits.
 
-The job view replays earlier steps from their JSONL transcripts
-(`rounds/<n>/build.jsonl`, `tester.jsonl` and `review-<name>.jsonl`, and
-`plan-events.jsonl` at the job's top), and shows a running step's model calls,
-tool calls and tool results as they happen. While a step of that job runs, the
-steer line is open: type a note and press `enter`, and it is queued for the
-agent's next turn. A step takes one note at a time, and a note that arrives
-after its last turn is not delivered: the view shows a line that says so.
-Steering works only for a step that runs in that `tui`; a headless
+The job view lists each pass: the manager's decisions, each with its kind and a
+one-line summary from `decisions.jsonl`, the workers with their pieces'
+instructions, and the reviewers. It replays them from their JSONL transcripts
+(`passes/<n>/manager-<kind>.jsonl`, `worker-<k>.jsonl` and
+`review-<name>.jsonl`, and `plan-events.jsonl` at the job's top), and shows a
+running step's model calls, tool calls and tool results as they happen. While
+the job is `working`, the steer line, "note for the manager's next decision", is
+open: type a note and press `enter`, and it is queued for the manager's next
+decision of that job. It is not given to a step that is running, and not to the
+workers. Notes are kept in the `tui` that the job runs in, so a headless
 `factory run` cannot be steered.
 
 The ready gate (`g` on a job at `ready`) shows the diff from the checked base
-commit, the gates of the round with the end of their output, and every review
-of every round with its verdict. `p` publishes, as `factory publish` does, `r`
+commit, the gates of the last pass (`passes/<n>/gates/`) with the end of their
+output, and every review of every pass with its verdict. `p` publishes, as `factory publish` does, `r`
 sends the job back to the builder with a note, and `d` drops it; each asks for a
 `y` first. The actions call the `tui`'s own engine, so a publish pushes and opens
 the PR while the view keeps going.

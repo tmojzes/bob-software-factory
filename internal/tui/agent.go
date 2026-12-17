@@ -1,15 +1,18 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/tmojzes/bob-software-factory/internal/clean"
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
@@ -27,6 +30,9 @@ const (
 // planstep.go names it. The others are in the directories of the passes.
 const planTranscript = "plan-events.jsonl"
 
+// decisionsFile is the manager's decision log, in the job's directory.
+const decisionsFile = "decisions.jsonl"
+
 // maxEventText is how much of one event's text the view keeps. A tool result
 // can be a whole test log; the transcript keeps all of it.
 const maxEventText = 2000
@@ -38,9 +44,12 @@ const maxEventText = 2000
 type agentModel struct {
 	// job is the open job, or 0 when none is.
 	job int
-	// running means a step of the job is running now, so the steer line shows.
+	// running means a step of the job is running now, so its turns come live.
 	running bool
-	lines   []agentLine
+	// steering means the job is working, so the steer line shows: a note
+	// goes to the manager's next decision.
+	steering bool
+	lines    []agentLine
 	// input is the steer line's text, typed a key at a time, and result says
 	// what became of the last note.
 	input  []rune
@@ -59,9 +68,9 @@ const (
 	lineCall
 	lineResult
 	lineFinal
-	// lineNotice is the engine's own word about the step, such as a steer
-	// note that arrived after its last turn.
-	lineNotice
+	// lineDetail is what a step's header is followed by: a decision's
+	// summary, or a piece's instruction.
+	lineDetail
 )
 
 // agentLine is one line of the view, in the order it happened.
@@ -77,76 +86,134 @@ func newAgent() agentModel { return agentModel{} }
 // says whether a step of the job is going now.
 func (m *agentModel) attach(store *job.Store, j job.Job, running bool) {
 	m.reset()
-	m.job, m.running = j.ID, running
+	m.job, m.running, m.steering = j.ID, running, j.Stage == job.Working
 	m.loadSteps(stepTranscripts(store, j, running))
 }
 
 // reset clears the view for another job.
 func (m *agentModel) reset() {
-	m.job, m.running = 0, false
+	m.job, m.running, m.steering = 0, false, false
 	m.lines = nil
 	m.input = nil
 	m.result = ""
 }
 
-// stepTranscript is one finished step's transcript file, and a name for it.
+// stepTranscript is one step of the job, and its transcript file if it has
+// one to replay. Detail says what the step was for: the summary of a
+// manager's decision, or a worker's piece.
 type stepTranscript struct {
-	Name string
-	Path string
+	Name   string
+	Path   string
+	Detail string
 }
 
-// stepTranscripts lists the transcripts of the job's steps that have
-// finished, oldest first, for replay. A running step's transcript is left
-// out: the runtime is appending to it now, and its turns come from the
-// engine's bus instead. Reading it here could cut a line the runtime is
-// writing. So the pass that a run is working on is left out whole.
+// stepTranscripts lists the steps of the job's passes, oldest first, for
+// replay: in each pass the manager's decisions with a summary of each, the
+// workers with their pieces' instructions, then the reviewers. A running
+// step's transcript is left out: the runtime is appending to it now, and its
+// turns come from the engine's bus instead. Reading it here could cut a line
+// the runtime is writing. So the pass that a run is working on is listed, but
+// not replayed.
 func stepTranscripts(store *job.Store, j job.Job, running bool) []stepTranscript {
 	var steps []stepTranscript
 	if !running || j.Stage != job.Planning {
-		steps = append(steps, stepTranscript{"plan", filepath.Join(store.Dir(j.ID), planTranscript)})
+		steps = append(steps, stepTranscript{"plan", filepath.Join(store.Dir(j.ID), planTranscript), ""})
 	}
+	records, _ := decide.Read(filepath.Join(store.Dir(j.ID), decisionsFile))
 	for pass := 1; pass <= j.Pass; pass++ {
-		if running && j.Stage == job.Working && pass == j.Pass {
+		live := running && j.Stage == job.Working && pass == j.Pass
+		steps = append(steps, passSteps(store.PassDir(j.ID, pass), pass, live, records)...)
+	}
+	return steps
+}
+
+// passSteps lists the steps of one pass. A live pass has no paths.
+func passSteps(dir string, pass int, live bool, records []decide.Record) []stepTranscript {
+	entries, _ := os.ReadDir(dir) // no pass directory: no transcripts yet
+	var files []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasSuffix(name, ".jsonl") {
+			files = append(files, strings.TrimSuffix(name, ".jsonl"))
+		}
+	}
+	// path is the transcript of a step, if it is to be replayed.
+	path := func(name string) string {
+		if live || !slices.Contains(files, name) {
+			return ""
+		}
+		return filepath.Join(dir, name+".jsonl")
+	}
+	var steps []stepTranscript
+
+	// The manager's decisions, in the order they were made, then any other
+	// transcript of the manager, such as one whose reply was refused.
+	var kinds []string
+	var pieces []decide.Piece
+	for _, r := range records {
+		if r.Pass != pass {
 			continue
 		}
-		dir := store.PassDir(j.ID, pass)
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue // no pass directory, so nothing to replay
-		}
-		// The manager decides first, then the workers work, then the
-		// reviewers review.
-		for _, prefix := range []string{"manager-", "worker-", "review-"} {
-			for _, entry := range entries {
-				name := entry.Name()
-				if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".jsonl") {
-					continue
-				}
-				who := strings.Replace(strings.TrimSuffix(name, ".jsonl"), "-", " ", 1)
-				if prefix == "review-" {
-					who = "reviewer " + strings.TrimPrefix(strings.TrimSuffix(name, ".jsonl"), prefix)
-				}
-				steps = append(steps, stepTranscript{fmt.Sprintf("%s, pass %d", who, pass), filepath.Join(dir, name)})
+		kinds = append(kinds, r.Kind)
+		steps = append(steps, stepTranscript{
+			Name:   fmt.Sprintf("manager %s, pass %d", r.Kind, pass),
+			Path:   path("manager-" + r.Kind),
+			Detail: "decided: " + r.Summary(),
+		})
+		if r.Kind == "next" {
+			var n decide.Next
+			if json.Unmarshal(r.Decision, &n) == nil {
+				pieces = n.Pieces
 			}
+		}
+	}
+	for _, name := range files {
+		if kind, ok := strings.CutPrefix(name, "manager-"); ok && !slices.Contains(kinds, kind) {
+			steps = append(steps, stepTranscript{fmt.Sprintf("manager %s, pass %d", kind, pass), path(name), ""})
+		}
+	}
+
+	// The workers, one for each piece of the pass's next decision.
+	for k := 1; k <= len(pieces) || slices.Contains(files, fmt.Sprintf("worker-%d", k)); k++ {
+		name := fmt.Sprintf("worker-%d", k)
+		step := stepTranscript{Name: fmt.Sprintf("worker %d, pass %d", k, pass), Path: path(name)}
+		if k <= len(pieces) {
+			step.Detail = "piece: " + pieces[k-1].Instruction
+		}
+		if step.Path != "" || step.Detail != "" {
+			steps = append(steps, step)
+		}
+	}
+
+	// The reviewers.
+	for _, name := range files {
+		if who, ok := strings.CutPrefix(name, "review-"); ok {
+			steps = append(steps, stepTranscript{fmt.Sprintf("reviewer %s, pass %d", who, pass), path(name), ""})
 		}
 	}
 	return steps
 }
 
-// loadSteps replays finished steps from their transcripts, in order. A
-// transcript that cannot be read is named in the view, not fatal to it.
+// loadSteps replays steps from their transcripts, in order. A step with
+// nothing to show is left out. A transcript that cannot be read is named in
+// the view, not fatal to it.
 func (m *agentModel) loadSteps(steps []stepTranscript) {
 	for _, step := range steps {
-		tr, err := runtime.OpenTranscript(step.Path)
-		if err != nil {
-			m.lines = append(m.lines, agentLine{lineText, "cannot read " + step.Name + ": " + err.Error()})
-			continue
+		var events []runtime.Event
+		if step.Path != "" {
+			tr, err := runtime.OpenTranscript(step.Path)
+			if err != nil {
+				m.lines = append(m.lines, agentLine{lineText, "cannot read " + step.Name + ": " + err.Error()})
+				continue
+			}
+			events = tr.Events()
 		}
-		events := tr.Events()
-		if len(events) == 0 {
+		if len(events) == 0 && step.Detail == "" {
 			continue
 		}
 		m.lines = append(m.lines, agentLine{lineHeader, step.Name})
+		if step.Detail != "" {
+			m.lines = append(m.lines, agentLine{lineDetail, clip(step.Detail)})
+		}
 		for _, ev := range events {
 			m.appendEvent("", ev)
 		}
@@ -158,11 +225,6 @@ func (m *agentModel) loadSteps(steps []stepTranscript) {
 // events interleave.
 func (m *agentModel) feed(se engine.StepEvent) {
 	if m.job == 0 || se.Job != m.job {
-		return
-	}
-	if se.Notice != "" {
-		// The engine's own word about the step, not a turn of the agent.
-		m.lines = append(m.lines, agentLine{lineNotice, clip(se.Notice)})
 		return
 	}
 	prefix := ""
@@ -220,7 +282,7 @@ func clip(text string) string {
 // (escape and Ctrl-C), and when no step runs, so the view's own keys still
 // work then.
 func (m agentModel) key(msg tea.KeyMsg) (agentModel, bool) {
-	if !m.running {
+	if !m.steering {
 		return m, false
 	}
 	switch msg.Type {
@@ -236,9 +298,9 @@ func (m agentModel) key(msg tea.KeyMsg) (agentModel, bool) {
 		case m.steer == nil:
 			m.result = "the note was dropped: there is no engine to steer"
 		case m.steer(m.job, note):
-			m.result = "the note was queued for the next turn"
+			m.result = "the note was queued for the manager's next decision"
 		default:
-			m.result = "the note was dropped: no step of this job is running"
+			m.result = "the note was dropped: the job is not working"
 		}
 		return m, true
 	case tea.KeyBackspace, tea.KeyCtrlH:
@@ -276,8 +338,8 @@ func (m agentModel) View() string {
 			fmt.Fprintf(&b, "\n== %s ==\n", text)
 		case lineCall, lineResult, lineFinal:
 			fmt.Fprintf(&b, "  %s\n", text)
-		case lineNotice:
-			fmt.Fprintf(&b, "  note: %s\n", text)
+		case lineDetail:
+			fmt.Fprintf(&b, "  %s\n", text)
 		default:
 			fmt.Fprintf(&b, "%s\n", text)
 		}
@@ -285,10 +347,10 @@ func (m agentModel) View() string {
 	if m.result != "" {
 		fmt.Fprintf(&b, "\n%s\n", m.result)
 	}
-	if m.running {
-		fmt.Fprintf(&b, "\nsteer> %s\n", string(m.input))
+	if m.steering {
+		fmt.Fprintf(&b, "\nnote for the manager's next decision> %s\n", string(m.input))
 	} else {
-		b.WriteString("\nno step is running, so there is nothing to steer\n")
+		b.WriteString("\nthe job is not working, so there is nothing to steer\n")
 	}
 	return b.String()
 }

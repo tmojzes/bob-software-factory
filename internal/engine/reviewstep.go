@@ -519,11 +519,8 @@ func names(reviewers []*reviewing) string {
 // others, unless that is because Bob is unavailable.
 func (e *Engine) ask(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, asked []*reviewing, prompts []string) error {
 	common := withinLimits(runtime.Request{Dir: repo.Dir, ReadOnly: true}, cfg.Limits)
-	// The reviewers run at once, so they share the job's one channel: a note
-	// steered to the job reaches one of them at its next turn.
-	steer, done := e.steering(h.Job.ID)
+	done := e.inStep(h.Job.ID)
 	defer done()
-	common.Steer = steer
 	requests := make([]runtime.Request, len(asked))
 	for i, r := range asked {
 		if r.err == nil {

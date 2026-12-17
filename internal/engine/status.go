@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
@@ -208,6 +209,18 @@ type Row struct {
 	Cost  int64
 	// NeedsYou is what the owner has to do for it, or "".
 	NeedsYou string
+	// Replan is why the manager changed the plan, for a job that waits in
+	// plan-ready because of it, or "".
+	Replan string
+}
+
+// StageText is the row's stage, with the pass and phase of a job that is
+// working: "working (pass 2, verify)".
+func (r Row) StageText() string {
+	if r.Phase == "" {
+		return r.Stage
+	}
+	return fmt.Sprintf("%s (pass %d, %s)", r.Stage, r.Pass, r.Phase)
 }
 
 // Rows returns all jobs by ID, those in use as they were saved last. If what
@@ -232,8 +245,12 @@ func (e *Engine) Rows(ctx context.Context) ([]Row, error) {
 			}))
 		}
 		row := Row{ID: j.ID, Feature: job.Title(j.Feature), Stage: string(j.Stage), Pass: j.Pass, Cost: j.Cost, NeedsYou: needsYou(j)}
-		if j.Stage == job.Working {
+		switch j.Stage {
+		case job.Working:
 			row.Phase, row.Red = string(j.Phase), e.red(j)
+		case job.PlanReady:
+			records, _ := decide.Read(e.path(j.ID, decisionsFile))
+			row.Replan = decide.LastReplan(records)
 		}
 		rows = append(rows, row)
 	}

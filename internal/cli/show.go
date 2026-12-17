@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
@@ -55,6 +56,7 @@ func (a *app) show(ctx context.Context, args []string) error {
 		if j.PRURL != "" {
 			a.stdout.printf("PR: %s\n", j.PRURL)
 		}
+		a.printDecisions(dir, j)
 		a.stdout.printf("all files: %s\n", dir)
 		// The job was shown, so not being able to name the config is no failure.
 		if name, err := e.ConfigName(ctx); err != nil {
@@ -64,6 +66,28 @@ func (a *app) show(ctx context.Context, args []string) error {
 		}
 		return nil
 	})
+}
+
+// printDecisions tells where the manager's decisions are, and what the last
+// one was. For a job that waits in plan-ready because the manager changed the
+// plan, it says why. A job with no decisions has nothing to tell.
+func (a *app) printDecisions(dir string, j job.Job) {
+	path := filepath.Join(dir, "decisions.jsonl")
+	records, err := decide.Read(path)
+	if err != nil {
+		// The job is shown all the same: this is when the owner looks.
+		a.stdout.printf("decisions: %s (cannot be read: %s)\n", path, clip(oneLine(err.Error()), maxCause))
+		return
+	}
+	if len(records) == 0 {
+		return
+	}
+	last := records[len(records)-1]
+	a.stdout.printf("decisions: %s\n", path)
+	a.stdout.printf("last decision: %s of pass %d: %s\n", last.Kind, last.Pass, plainLine(last.Summary()))
+	if reason := decide.LastReplan(records); reason != "" && j.Stage == job.PlanReady {
+		a.stdout.printf("%s\n", engine.ManagerChanged(plainLine(reason)))
+	}
 }
 
 // gatesTable tells, for each gate of the job's plan in dir, how it is on the

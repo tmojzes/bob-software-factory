@@ -44,6 +44,7 @@ func (m *jobsModel) reload() {
 			Feature:  job.Title(j.Feature),
 			Stage:    string(j.Stage),
 			Pass:     j.Pass,
+			Phase:    phaseOf(j),
 			Cost:     j.Cost,
 			NeedsYou: needsYou(j),
 		})
@@ -59,6 +60,14 @@ func (m *jobsModel) clamp() {
 		return
 	}
 	m.selected = min(max(m.selected, 0), len(m.rows)-1)
+}
+
+// phaseOf is the phase of a job that is working, and "" for any other.
+func phaseOf(j job.Job) string {
+	if j.Stage == job.Working {
+		return string(j.Phase)
+	}
+	return ""
 }
 
 // needsYou is what the owner has to do for the job. The wording is that of
@@ -97,7 +106,7 @@ func (m jobsModel) View() string {
 			mark,
 			strconv.Itoa(r.ID),
 			clean.String(r.Feature),
-			r.Stage,
+			r.StageText(),
 			strconv.FormatInt(r.Cost, 10),
 			r.NeedsYou,
 		})

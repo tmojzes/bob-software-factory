@@ -29,8 +29,8 @@ Run these with the command tool, in the repo the user is in:
     factory rework <id> ["note"] send a ready, open-PR or stuck job for another pass
     factory drop <id>            give up on a job
 
-To watch the jobs live, replay an agent's steps, or steer a running step at its
-next turn, tell the user to run `factory tui` in a terminal. It is interactive,
+To watch the jobs live, replay an agent's steps, or steer a working job by a
+note for the manager's next decision, tell the user to run `factory tui` in a terminal. It is interactive,
 so it is not for the command tool.
 
 ## Rules

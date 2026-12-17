@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -135,4 +137,80 @@ func Last(path string, pass int, kind string) (json.RawMessage, bool, error) {
 		}
 	}
 	return nil, false, nil
+}
+
+// Summary is the decision of a record in one short line, for the owner to
+// read: the viewers of a job show it next to the decision's kind. A decision
+// that cannot be read is said so.
+func (r Record) Summary() string {
+	switch {
+	case r.Kind == "next":
+		var n Next
+		if json.Unmarshal(r.Decision, &n) != nil {
+			break
+		}
+		switch {
+		case n.Replan != nil:
+			return "replan: " + oneLine(n.Replan.Reason)
+		case n.Stuck != "":
+			return "stuck: " + oneLine(n.Stuck)
+		}
+		return plural(len(n.Pieces), "piece")
+	case r.Kind == "integrity":
+		var v Integrity
+		if json.Unmarshal(r.Decision, &v) != nil {
+			break
+		}
+		if len(v.Findings) == 0 {
+			return "clean"
+		}
+		return plural(len(v.Findings), "finding")
+	case strings.HasPrefix(r.Kind, "conflict-"):
+		var c Conflict
+		if json.Unmarshal(r.Decision, &c) != nil {
+			break
+		}
+		if c.Redo {
+			return "redo: " + oneLine(c.Instruction)
+		}
+		return "drop"
+	}
+	return "a decision that cannot be read"
+}
+
+// LastReplan is the reason of the manager's last next decision, if that
+// decision changed the plan for the owner to approve, and "" if not.
+func LastReplan(records []Record) string {
+	for _, r := range slices.Backward(records) {
+		if r.Kind != "next" {
+			continue
+		}
+		var n Next
+		if json.Unmarshal(r.Decision, &n) != nil || n.Replan == nil {
+			return ""
+		}
+		return oneLine(n.Replan.Reason)
+	}
+	return ""
+}
+
+// plural is n and the word, in the plural if n is not 1.
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// maxSummary is how many characters of a reason or instruction a summary
+// keeps.
+const maxSummary = 100
+
+// oneLine is s on one line, cut short.
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > maxSummary {
+		return string(r[:maxSummary]) + "..."
+	}
+	return s
 }

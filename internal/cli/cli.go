@@ -558,22 +558,22 @@ func firstOf(errs ...error) error {
 // table is the table of jobs.
 func table(rows []engine.Row) string {
 	cells := [][]string{{"ID", "FEATURE", "STAGE", "PASS", "COST", "NEEDS YOU"}}
-	var red []string
+	var notes []string
 	for _, r := range rows {
-		pass, stage := "-", r.Stage
+		pass := "-"
 		if r.Pass > 0 {
 			pass = strconv.Itoa(r.Pass)
 		}
-		if r.Phase != "" {
-			stage += ", " + r.Phase
-		}
-		cells = append(cells, []string{strconv.Itoa(r.ID), plainLine(r.Feature), stage, pass, strconv.FormatInt(r.Cost, 10), r.NeedsYou})
+		cells = append(cells, []string{strconv.Itoa(r.ID), plainLine(r.Feature), r.StageText(), pass, strconv.FormatInt(r.Cost, 10), r.NeedsYou})
 		if len(r.Red) > 0 {
 			gates := make([]string, len(r.Red))
 			for i, g := range r.Red {
 				gates[i] = "`" + plainLine(g) + "`"
 			}
-			red = append(red, fmt.Sprintf("job %d: red after the last verify: %s", r.ID, strings.Join(gates, ", ")))
+			notes = append(notes, fmt.Sprintf("job %d: red after the last verify: %s", r.ID, strings.Join(gates, ", ")))
+		}
+		if r.Replan != "" {
+			notes = append(notes, fmt.Sprintf("job %d: %s", r.ID, engine.ManagerChanged(plainLine(r.Replan))))
 		}
 	}
 	var b strings.Builder
@@ -588,7 +588,7 @@ func table(rows []engine.Row) string {
 		}
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
 	}
-	for _, line := range red {
+	for _, line := range notes {
 		b.WriteString(line + "\n")
 	}
 	return b.String()

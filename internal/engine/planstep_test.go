@@ -598,6 +598,8 @@ func TestStickWritesWhatTheOwnerCanDo(t *testing.T) {
 			[]string{"factory approve", "factory run"}},
 		at(job.PhaseNext): {"abc", []string{"`factory rework 1`", "from phase next", "tell the manager", "`factory rework 1 \"<note>\"`", "`factory approve 1`", "`factory run`", "plan.md", "`factory drop 1`"},
 			[]string{"`factory plan`"}},
+		at(job.PhaseWork): {"abc", []string{"`factory rework 1`", "from phase work", "tell the workers what to do", "The workers read the note", "`factory rework 1 \"<note>\"`", "`factory run`"},
+			[]string{"`factory plan`", "tell the manager what to do"}},
 		at(job.PhaseReview): {"abc", []string{"`factory rework 1`", "from phase review", "`factory rework 1 \"<note>\"`", "starts a new pass", "`factory approve 1`", "`factory run`"},
 			[]string{"`factory plan`"}},
 	} {

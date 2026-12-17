@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,7 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/tmojzes/bob-software-factory/internal/engine"
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
@@ -16,7 +17,7 @@ import (
 // TestAgentView replays a past step's recorded events from its transcript
 // JSONL into the agent view, without an engine: the view shows the tool call,
 // its result and the final text, in the order they happened, and while the
-// step runs it shows the steer input line.
+// job works it shows the steer input line.
 func TestAgentView(t *testing.T) {
 	store, err := job.Open(t.TempDir(), "repo")
 	if err != nil {
@@ -30,7 +31,7 @@ func TestAgentView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Job.Stage, h.Job.Pass = job.Done, 1
+	h.Job.Stage, h.Job.Pass = job.Working, 1
 	if err := h.Save(); err != nil {
 		h.Release()
 		t.Fatal(err)
@@ -65,7 +66,7 @@ func TestAgentView(t *testing.T) {
 	}
 
 	var m agentModel
-	m.attach(store, j, true)
+	m.attach(store, j, false)
 
 	view := m.View()
 	for _, want := range []string{"go test ./...", "ok  example.com/pkg", "Done: the tests pass."} {
@@ -82,8 +83,8 @@ func TestAgentView(t *testing.T) {
 	if n := strings.Count(view, "Done: the tests pass."); n != 1 {
 		t.Errorf("the final text appears %d times, want once:\n%s", n, view)
 	}
-	if !strings.Contains(view, "steer>") {
-		t.Errorf("the view has no steer input line while the step runs:\n%s", view)
+	if !strings.Contains(view, "note for the manager's next decision>") {
+		t.Errorf("the view has no steer input line while the job works:\n%s", view)
 	}
 }
 
@@ -95,7 +96,7 @@ func TestAgentSteer(t *testing.T) {
 	var gotNote string
 	accepted := true
 	m := newAgent()
-	m.job, m.running = 7, true
+	m.job, m.steering = 7, true
 	m.steer = func(id int, note string) bool {
 		gotJob, gotNote = id, note
 		return accepted
@@ -109,7 +110,7 @@ func TestAgentSteer(t *testing.T) {
 	if gotJob != 7 || gotNote != "try the other way" {
 		t.Errorf("Steer called with (%d, %q), want (7, %q)", gotJob, gotNote, "try the other way")
 	}
-	if !strings.Contains(m.View(), "queued for the next turn") {
+	if !strings.Contains(m.View(), "queued for the manager's next decision") {
 		t.Errorf("the view does not say the note was queued:\n%s", m.View())
 	}
 	if string(m.input) != "" {
@@ -124,18 +125,76 @@ func TestAgentSteer(t *testing.T) {
 	}
 }
 
-// A steer note the engine could not deliver before the last turn reaches the
-// view as an engine notice, because the TUI discards the engine's Out.
-func TestAgentNotice(t *testing.T) {
-	m := newAgent()
-	m.job, m.running = 3, true
-	m.feed(engine.StepEvent{Job: 3, Notice: `the note "too late" arrived after the step's last turn, so it was not delivered`})
-	if view := m.View(); !strings.Contains(view, "not delivered") || !strings.Contains(view, "too late") {
-		t.Errorf("the view does not show the engine's notice:\n%s", view)
+// The job view lists a pass's manager decision with a summary, each worker
+// with its piece, and each reviewer, from the decision log and the
+// transcripts, whether or not the pass is being run.
+func TestAgentViewListsDecisionsAndWorkers(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A notice for another job does not leak into this view.
-	m.feed(engine.StepEvent{Job: 4, Notice: "another job's note"})
-	if view := m.View(); strings.Contains(view, "another job's note") {
-		t.Errorf("another job's notice reached the view:\n%s", view)
+	j, err := store.Add("retry downloads")
+	if err != nil {
+		t.Fatal(err)
 	}
+	j.Stage, j.Pass = job.Working, 1
+	dir := store.PassDir(j.ID, 1)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	next := decide.Record{Pass: 1, Kind: "next", Decision: json.RawMessage(
+		`{"pieces":[{"instruction":"Write a.txt","area":"."},{"instruction":"Write b.txt","area":"."}]}`)}
+	integrity := decide.Record{Pass: 1, Kind: "integrity", Decision: json.RawMessage(`{"findings":[{"file":"a.txt","problem":"p"}]}`)}
+	for _, r := range []decide.Record{next, integrity} {
+		if err := decide.Append(filepath.Join(store.Dir(j.ID), "decisions.jsonl"), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say := func(name, text string) {
+		tr, err := runtime.OpenTranscript(filepath.Join(dir, name+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tr.AppendEvent(runtime.Event{Kind: "final", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say("manager-next", "I chose two pieces.")
+	say("worker-1", "a.txt is written.")
+	say("worker-2", "b.txt is written.")
+	say("review-spec", "Nothing to change.")
+
+	// Replayed, with the transcripts.
+	var m agentModel
+	m.attach(store, j, false)
+	view := m.View()
+	in := func(view string, want ...string) {
+		t.Helper()
+		at := 0
+		for _, w := range want {
+			i := strings.Index(view[at:], w)
+			if i < 0 {
+				t.Fatalf("no %q after the first %d bytes of:\n%s", w, at, view)
+			}
+			at += i + len(w)
+		}
+	}
+	in(view, "manager next, pass 1", "decided: 2 pieces", "I chose two pieces.",
+		"manager integrity, pass 1", "decided: 1 finding",
+		"worker 1, pass 1", "piece: Write a.txt", "a.txt is written.",
+		"worker 2, pass 1", "piece: Write b.txt", "b.txt is written.",
+		"reviewer spec, pass 1", "Nothing to change.")
+
+	// While the pass runs, it is listed, and its turns come live: the
+	// transcripts are not read.
+	m = agentModel{}
+	m.attach(store, j, true)
+	view = m.View()
+	in(view, "manager next, pass 1", "decided: 2 pieces", "worker 1, pass 1", "piece: Write a.txt", "worker 2, pass 1", "piece: Write b.txt")
+	for _, not := range []string{"I chose two pieces.", "a.txt is written."} {
+		if strings.Contains(view, not) {
+			t.Errorf("the running pass's transcript was replayed: %q in\n%s", not, view)
+		}
+	}
+	in(view, "note for the manager's next decision>")
 }

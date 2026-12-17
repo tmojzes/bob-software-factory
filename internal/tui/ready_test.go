@@ -206,7 +206,7 @@ func TestReadyViewMarksGatesSetAside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Job.Stage, h.Job.Pass, h.Job.PlanHash = job.Ready, 1, plan.Hash([]byte(planMD))
+	h.Job.Stage, h.Job.Pass, h.Job.PlanHash = job.Ready, 3, plan.Hash([]byte(planMD))
 	if err := h.Save(); err != nil {
 		h.Release()
 		t.Fatal(err)
@@ -215,7 +215,15 @@ func TestReadyViewMarksGatesSetAside(t *testing.T) {
 	if j, err = store.Get(j.ID); err != nil {
 		t.Fatal(err)
 	}
-	checks := filepath.Join(store.PassDir(j.ID, 1), "gates")
+	// An older pass's gates are not the gate's.
+	stale := filepath.Join(store.PassDir(j.ID, 2), "gates")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "checks.json"), []byte(`[{"command":"stale gate","exitCode":1}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks := filepath.Join(store.PassDir(j.ID, 3), "gates")
 	if err := os.MkdirAll(checks, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +246,9 @@ func TestReadyViewMarksGatesSetAside(t *testing.T) {
 		if !strings.Contains(gates, want) {
 			t.Errorf("the gates have no %q:\n%s", want, gates)
 		}
+	}
+	if strings.Contains(gates, "stale gate") {
+		t.Errorf("the gates are of an older pass:\n%s", gates)
 	}
 	if strings.Count(gates, "not this task") != 1 {
 		t.Errorf("only lint is set aside:\n%s", gates)

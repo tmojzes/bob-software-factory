@@ -267,3 +267,41 @@ func TestTheAnswerIsTheLastObject(t *testing.T) {
 		t.Errorf("ParseIntegrity with a brace in prose: %v", err)
 	}
 }
+
+func TestSummary(t *testing.T) {
+	rec := func(kind, decision string) Record { return Record{Kind: kind, Decision: json.RawMessage(decision)} }
+	for _, c := range []struct {
+		r    Record
+		want string
+	}{
+		{rec("next", `{"pieces":[{"instruction":"a"},{"instruction":"b"}]}`), "2 pieces"},
+		{rec("next", `{"pieces":[{"instruction":"a"}]}`), "1 piece"},
+		{rec("next", `{"replan":{"reason":"the gate\ncannot pass","plan":"x"}}`), "replan: the gate cannot pass"},
+		{rec("next", `{"stuck":"no way on"}`), "stuck: no way on"},
+		{rec("integrity", `{"findings":[]}`), "clean"},
+		{rec("integrity", `{"findings":[{"file":"a","problem":"p"},{"file":"b","problem":"q"}]}`), "2 findings"},
+		{rec("conflict-2", `{"redo":true,"instruction":"again on the merged head"}`), "redo: again on the merged head"},
+		{rec("conflict-2", `{"redo":false}`), "drop"},
+		{rec("next", `not json`), "a decision that cannot be read"},
+	} {
+		if got := c.r.Summary(); got != c.want {
+			t.Errorf("%s %s: summary = %q, want %q", c.r.Kind, c.r.Decision, got, c.want)
+		}
+	}
+}
+
+func TestLastReplan(t *testing.T) {
+	next := func(d string) Record { return Record{Kind: "next", Decision: json.RawMessage(d)} }
+	replan := next(`{"replan":{"reason":"the gate is wrong","plan":"x"}}`)
+	pieces := next(`{"pieces":[{"instruction":"a"}]}`)
+	integrity := Record{Kind: "integrity", Decision: json.RawMessage(`{"findings":[]}`)}
+	if got := LastReplan([]Record{pieces, replan, integrity}); got != "the gate is wrong" {
+		t.Errorf("a replan then an integrity check: %q", got)
+	}
+	if got := LastReplan([]Record{replan, pieces}); got != "" {
+		t.Errorf("a replan that was followed by pieces: %q", got)
+	}
+	if got := LastReplan(nil); got != "" {
+		t.Errorf("no records: %q", got)
+	}
+}

@@ -48,6 +48,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -94,12 +95,13 @@ type Engine struct {
 	// has been told so.
 	usedLocal, toldLocal bool
 
-	// steerMu guards steerers, and the sends and closes of the channels in
-	// it, so that none is closed under a sender.
+	// steerMu guards stepping and steered.
 	steerMu sync.Mutex
-	// steerers holds the live steering channel of each job whose step is
-	// running, so that Steer can give the step the owner's note.
-	steerers map[int]chan string
+	// stepping counts the steps that are running for each job, so that the
+	// viewer knows a job is busy.
+	stepping map[int]int
+	// steered holds the owner's notes for each job's next decision.
+	steered map[int]*steerNotes
 
 	// busMu guards bus, which reviewers call at once: a step's events reach
 	// the viewer from the step's own goroutine, and a reviewer group has
@@ -118,10 +120,6 @@ type StepEvent struct {
 	Job   int
 	Agent runtime.Agent
 	Event runtime.Event
-	// Notice is the engine's own word about the step, not an event of the
-	// runtime: for example a steer note that arrived after the step's last
-	// turn. Event is zero when Notice is set.
-	Notice string
 }
 
 // SetBus sets the sink of the events of every step the engine runs. Wiring it
@@ -134,19 +132,6 @@ func (e *Engine) SetBus(sink func(StepEvent)) {
 	e.busMu.Lock()
 	e.bus = sink
 	e.busMu.Unlock()
-}
-
-// notice tells the bus the engine's own word about a step, such as a steer
-// note that could not be delivered. It is observation only, like an event:
-// with no sink it is discarded, and Out still gets the same words. It is safe
-// to call from any goroutine.
-func (e *Engine) notice(id int, text string) {
-	e.busMu.Lock()
-	sink := e.bus
-	e.busMu.Unlock()
-	if sink != nil {
-		sink(StepEvent{Job: id, Notice: text})
-	}
 }
 
 // stepBus is the runtime bus of one step of job id, or nil when no sink is
@@ -548,27 +533,75 @@ func (e *Engine) learn(id int, source, text string) error {
 	return memory.Learn(memory.LearnedPath(e.factoryRoot(id)), source, text)
 }
 
-// Steer queues the owner's note for the step of job id that is running, to
-// be delivered at that step's next turn. It reports whether the note was
-// queued: false if no step of the job is running, the note is empty, or one
-// note is already waiting, since a step holds one note at a time. It is safe
-// to call from any goroutine.
+// steerNotes are the owner's notes for a job's next decision. They wait in
+// pending; takeSteer moves them into the job, and dropSteer removes them once
+// the decision is saved.
+type steerNotes struct {
+	pending, taken []string
+}
+
+// Steer queues the owner's note for the manager's next decision of job id. It
+// reports whether the note was queued: false if the job is not working, or
+// the note is empty. Running steps are not steered: not the workers, and not
+// a decision that is being made. The note goes to the decision after it. It
+// is safe to call from any goroutine.
 func (e *Engine) Steer(id int, note string) bool {
-	if note == "" {
+	if strings.TrimSpace(note) == "" {
+		return false
+	}
+	j, err := e.Store.Get(id)
+	if err != nil || j.Stage != job.Working {
 		return false
 	}
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
-	steer, ok := e.steerers[id]
-	if !ok {
-		return false
+	if e.steered == nil {
+		e.steered = map[int]*steerNotes{}
 	}
-	select {
-	case steer <- note:
-		return true
-	default:
-		return false
+	n := e.steered[id]
+	if n == nil {
+		n = &steerNotes{}
+		e.steered[id] = n
 	}
+	n.pending = append(n.pending, note)
+	return true
+}
+
+// takeSteer saves the notes that Steer queued into the job's notes, for the
+// decision that is about to be asked.
+func (e *Engine) takeSteer(h *job.Handle) error {
+	e.steerMu.Lock()
+	n := e.steered[h.Job.ID]
+	if n == nil || len(n.pending) == 0 {
+		e.steerMu.Unlock()
+		return nil
+	}
+	notes := n.pending
+	n.taken, n.pending = append(n.taken, notes...), nil
+	e.steerMu.Unlock()
+	h.Job.Notes = append(h.Job.Notes, notes...)
+	return h.Save()
+}
+
+// dropSteer removes the notes that takeSteer took from the job's notes, now
+// that the decision they were for is saved. Notes of the job's own, such as a
+// rework's, stay for the workers.
+func (e *Engine) dropSteer(h *job.Handle) error {
+	e.steerMu.Lock()
+	var taken []string
+	if n := e.steered[h.Job.ID]; n != nil {
+		taken, n.taken = n.taken, nil
+	}
+	e.steerMu.Unlock()
+	if len(taken) == 0 {
+		return nil
+	}
+	for _, note := range taken {
+		if i := slices.Index(h.Job.Notes, note); i >= 0 {
+			h.Job.Notes = slices.Delete(h.Job.Notes, i, i+1)
+		}
+	}
+	return h.Save()
 }
 
 // Stepping reports whether a step of job id is running: the planner, the
@@ -576,34 +609,25 @@ func (e *Engine) Steer(id int, note string) bool {
 func (e *Engine) Stepping(id int) bool {
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
-	_, ok := e.steerers[id]
-	return ok
+	return e.stepping[id] > 0
 }
 
-// steering registers the channel of a job's running step and returns it,
-// with the function that ends it. The step hands the channel to every request
-// it runs, and calls done once they are all finished: it closes the channel,
-// forgets it, and reports a note that was still waiting, which arrived after
-// the step's last turn. Concurrent steps of one job share the one channel.
-func (e *Engine) steering(id int) (steer chan string, done func()) {
-	steer = make(chan string, 1)
+// inStep records that a step of job id is running, and returns the function
+// that records its end. Steps of one job may run at once.
+func (e *Engine) inStep(id int) (done func()) {
 	e.steerMu.Lock()
-	if e.steerers == nil {
-		e.steerers = map[int]chan string{}
+	if e.stepping == nil {
+		e.stepping = map[int]int{}
 	}
-	e.steerers[id] = steer
+	e.stepping[id]++
 	e.steerMu.Unlock()
-	return steer, func() {
+	return func() {
 		e.steerMu.Lock()
-		delete(e.steerers, id)
-		close(steer)
-		e.steerMu.Unlock()
-		for note := range steer {
-			e.say("job %d: the note %q arrived after the step's last turn, so it was not delivered", id, note)
-			// Out is discarded under a viewer such as the TUI; the bus is how
-			// the same word reaches it.
-			e.notice(id, fmt.Sprintf("the note %q arrived after the step's last turn, so it was not delivered", note))
+		e.stepping[id]--
+		if e.stepping[id] == 0 {
+			delete(e.stepping, id)
 		}
+		e.steerMu.Unlock()
 	}
 }
 
@@ -615,8 +639,8 @@ func (e *Engine) steering(id int) (steer chan string, done func()) {
 // the one goroutine that owns the handle as the results arrive.
 func (e *Engine) runStep(ctx context.Context, h *job.Handle, r runtime.Request, cfg config.Config) (runtime.Result, error) {
 	r = withinLimits(r, cfg.Limits)
-	steer, done := e.steering(h.Job.ID)
-	r.Steer, r.Bus = steer, e.stepBus(h.Job.ID, r.Agent)
+	done := e.inStep(h.Job.ID)
+	r.Bus = e.stepBus(h.Job.ID, r.Agent)
 	res, err := e.callStep(ctx, r)
 	done()
 	saveErr := errors.Join(addCost(h, res.Usage.Total()), e.logStep(h.Job, r.Agent, res, err))
@@ -725,8 +749,10 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 	fmt.Fprintf(&b, "- Try again from %s: `factory rework %d`, then `%s`\n", where(next), j.ID, proceed)
 	note := fmt.Sprintf("`factory rework %d \"<note>\"`, then `%s`", j.ID, proceed)
 	switch next {
-	case at(job.PhaseNext), at(job.PhaseWork):
-		fmt.Fprintf(&b, "- Try again and tell the manager what to do: %s\n", note)
+	case at(job.PhaseNext):
+		fmt.Fprintf(&b, "- Try again and tell the manager what to do: %s. The manager reads the note when it decides the pass\n", note)
+	case at(job.PhaseWork):
+		fmt.Fprintf(&b, "- Try again and tell the workers what to do: %s. The workers read the note, as the job goes on with their pieces; the manager does not, until the next pass\n", note)
 	case job.Queued:
 		fmt.Fprintf(&b, "- Try again and say what the plan is to be like: %s\n", note)
 	default:

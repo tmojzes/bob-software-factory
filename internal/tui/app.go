@@ -304,14 +304,16 @@ func (m *model) openMemory() tea.Cmd {
 	return memoryCmd(m.memory.root)
 }
 
-// refreshAgent keeps the steer line honest: it shows exactly while a step of
-// the open job runs.
+// refreshAgent keeps the view honest: its turns come live while a step of the
+// open job runs, and the steer line shows exactly while the job is working.
 func (m *model) refreshAgent() {
 	if m.screen != jobScreen || m.agent.job == 0 {
-		m.agent.running = false
+		m.agent.running, m.agent.steering = false, false
 		return
 	}
 	m.agent.running = m.engine.Stepping(m.agent.job)
+	j, err := m.engine.Store.Get(m.agent.job)
+	m.agent.steering = err == nil && j.Stage == job.Working
 }
 
 // start begins a run of the embedded engine. The run's own context is a child
@@ -409,7 +411,7 @@ func (m model) View() string {
 	}
 	switch m.screen {
 	case jobScreen:
-		b.WriteString("\nenter: steer  g: ready gate  esc: back  ctrl+c: quit\n")
+		b.WriteString("\nenter: send note  g: ready gate  esc: back  ctrl+c: quit\n")
 	case readyScreen:
 		if m.ready.loading || m.ready.pending {
 			// The gate ignores every key but these two while it works.

@@ -319,7 +319,7 @@ func (e *Engine) conflicted(ctx context.Context, h *job.Handle, cfg config.Confi
 		Summary: summary,
 	})
 	// A pass may have several conflicts, one for each piece.
-	raw, err := e.decide(ctx, h, cfg, fmt.Sprintf("conflict-%d", p.K), task.Dir, text, func(final string) (any, error) {
+	raw, err := e.decide(ctx, h, cfg, fmt.Sprintf("conflict-%d", p.K), task.Dir, func() string { return text }, func(final string) (any, error) {
 		return decide.ParseConflict(final)
 	})
 	if err != nil {
