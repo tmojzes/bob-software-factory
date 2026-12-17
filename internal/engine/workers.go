@@ -143,13 +143,16 @@ func workerFile(k int, ext string) string {
 	return fmt.Sprintf("worker-%d%s", k, ext)
 }
 
-// workDone records what the worker of a piece did: its cost, and whether its
-// piece is done or failed. A piece whose worker was stopped stays pending, and
+// workDone records what the worker of a piece did: its cost, which is the
+// piece's tokens too, and whether its piece is done or failed. A piece whose worker was stopped stays pending, and
 // so does one for which there is an error, which stops the phase.
 func (e *Engine) workDone(ctx context.Context, h *job.Handle, task *gitx.Checkout, clone *gitx.Clone, p *job.Piece, res runtime.Result, stepErr error, stopped bool) error {
 	j := &h.Job
 	agent := runtime.Worker(p.K)
-	unsaved := errors.Join(addCost(h, res.Usage.Total()), e.logStep(*j, agent, res, stepErr))
+	// The piece and the job count it in one save.
+	used := res.Usage.Total()
+	p.Tokens += used
+	unsaved := errors.Join(addCost(h, used), e.logStep(*j, agent, res, stepErr))
 	if stepErr == nil || res.Final != "" {
 		unsaved = errors.Join(unsaved, writeAtomic(filepath.Join(e.Store.PassDir(j.ID, j.Pass), workerFile(p.K, ".md")), res.Final))
 	}

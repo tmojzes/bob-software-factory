@@ -53,6 +53,13 @@ func (a *app) show(ctx context.Context, args []string) error {
 			stage += ", " + string(j.Phase)
 		}
 		a.stdout.printf("job %d (%s): %s, pass %d, cost %d tokens\n", id, job.Title(j.Feature), stage, j.Pass, j.Cost)
+		if len(j.Pieces) > 0 {
+			a.stdout.printf("workers of pass %d:\n", j.Pass)
+			for _, p := range j.Pieces {
+				first, _, _ := strings.Cut(strings.TrimSpace(p.Instruction), "\n")
+				a.stdout.printf("- worker %d (%s): %d tokens, %s\n", p.K, plainLine(p.State), p.Tokens, plainLine(first))
+			}
+		}
 		if j.PRURL != "" {
 			a.stdout.printf("PR: %s\n", j.PRURL)
 		}

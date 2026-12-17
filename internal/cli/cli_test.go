@@ -873,6 +873,31 @@ func TestShowPrintsTheLastDecision(t *testing.T) {
 	}
 }
 
+// show tells what each worker of the current pass has used, with its piece's
+// first line, cleaned.
+func TestShowPrintsTheWorkers(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.Working, func(j *job.Job) {
+		j.Pass, j.Phase, j.Cost = 2, job.PhaseMerge, 13145
+		j.Pieces = []job.Piece{
+			{K: 1, Instruction: "fix the parser\nand keep its tests", State: "merged", Tokens: 12345},
+			{K: 2, Instruction: "fix the\x1b[31m linter", State: "failed", Tokens: 800},
+		}
+	})
+	got := f.want(0, "show", "1").stdout
+	contains(t, got, "cost 13145 tokens\nworkers of pass 2:\n"+
+		"- worker 1 (merged): 12345 tokens, fix the parser\n"+
+		"- worker 2 (failed): 800 tokens, fix the[31m linter\n")
+	if strings.Contains(got, "\x1b") || strings.Contains(got, "keep its tests") {
+		t.Errorf("the text is not cleaned or cut at its first line:\n%s", got)
+	}
+	// A job without pieces has no such lines.
+	f.add("other", job.Approved)
+	if got := f.want(0, "show", "2").stdout; strings.Contains(got, "workers of pass") {
+		t.Errorf("a job without pieces:\n%s", got)
+	}
+}
+
 // A job is in plan-ready after the manager changed the plan: show and status
 // say why, in the manager's words.
 func TestShowAndStatusSayWhyTheManagerChangedThePlan(t *testing.T) {

@@ -323,3 +323,52 @@ func TestAgentViewShowsEachIntegrityCheckWithItsOwnConversation(t *testing.T) {
 		t.Errorf("the second check is shown %d times:\n%s", n, view)
 	}
 }
+
+// The workers of the current pass come from the job's pieces, with what each
+// has used. A piece that the manager had done again after a conflict is
+// listed with its own instruction. An earlier pass is listed from its
+// decision, without figures: the job keeps only the pieces of its pass.
+func TestAgentViewShowsAPieceDoneAgain(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.Add("retry downloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Stage, j.Pass = job.Working, 2
+	j.Pieces = []job.Piece{
+		{K: 1, Instruction: "Write one", State: "merged", Tokens: 12345},
+		{K: 2, Instruction: "Write two", State: "conflict", Tokens: 700},
+		{K: 3, Instruction: "Append two to one", State: "done", Tokens: 1000},
+	}
+	if err := os.MkdirAll(store.PassDir(j.ID, 2), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for pass, pieces := range map[int]string{
+		1: `[{"instruction":"Old a"}]`,
+		2: `[{"instruction":"Write one"},{"instruction":"Write two"}]`,
+	} {
+		r := decide.Record{Pass: pass, Kind: "next", Decision: json.RawMessage(`{"pieces":` + pieces + `}`)}
+		if err := decide.Append(filepath.Join(store.Dir(j.ID), "decisions.jsonl"), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var m agentModel
+	m.attach(store, j, false)
+	view := m.View()
+	at := 0
+	for _, want := range []string{
+		"worker 1, pass 1", "piece: Old a\n",
+		"worker 1, pass 2", "piece: Write one (12345 tokens)",
+		"worker 2, pass 2", "piece: Write two (700 tokens)",
+		"worker 3, pass 2", "piece: Append two to one (1000 tokens)",
+	} {
+		i := strings.Index(view[at:], want)
+		if i < 0 {
+			t.Fatalf("no %q after the first %d bytes of:\n%s", want, at, view)
+		}
+		at += i + len(want)
+	}
+}

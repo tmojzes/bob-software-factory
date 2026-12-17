@@ -131,6 +131,31 @@ func TestWorkersRunAtOnce(t *testing.T) {
 	}
 }
 
+// Each piece counts what its own worker used, also when the worker failed.
+func TestPieceCountsItsTokens(t *testing.T) {
+	f := newFixture(t)
+	h, approved, planMD := f.working("Write a.txt", "Give up")
+	f.rules(
+		worker("Write a.txt", answer{Sh: commits("a.txt", "a"), Final: "done", Cost: 0.5}),
+		worker("Give up", answer{Final: "STUCK: the piece makes no sense", Cost: 0.25}),
+	)
+	j := f.work(h, approved, planMD)
+	if want := []string{pieceDone, pieceFailed}; !slices.Equal(states(j), want) {
+		t.Fatalf("states = %q, job = %+v", states(j), j)
+	}
+	if j.Pieces[0].Tokens != 500 || j.Pieces[1].Tokens != 250 || j.Cost != 750 {
+		t.Errorf("tokens %d and %d, cost %d", j.Pieces[0].Tokens, j.Pieces[1].Tokens, j.Cost)
+	}
+	// What is saved is what the job has.
+	saved, err := f.store.Get(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Pieces[0].Tokens != 500 || saved.Pieces[1].Tokens != 250 || saved.Cost != 750 {
+		t.Errorf("saved: tokens %d and %d, cost %d", saved.Pieces[0].Tokens, saved.Pieces[1].Tokens, saved.Cost)
+	}
+}
+
 func TestWorkerThatCommitsNothing(t *testing.T) {
 	f := newFixture(t)
 	h, approved, planMD := f.working("Write a.txt", "Look around", "Leave it uncommitted", "Give up")

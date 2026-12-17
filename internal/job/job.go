@@ -53,6 +53,9 @@ type Piece struct {
 	// Why is what happened to a failed, conflicting or dropped piece, for the
 	// manager.
 	Why string
+	// Tokens is what the workers of the piece have used, also those that
+	// failed or were stopped. A piece that is run again adds to it.
+	Tokens int64
 }
 
 // OpenWork is what is left to do after a pass. A pass made progress if some

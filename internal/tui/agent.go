@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -126,13 +127,14 @@ func stepTranscripts(store *job.Store, j job.Job, running bool) []stepTranscript
 	records, _ := decide.Read(filepath.Join(store.Dir(j.ID), decisionsFile))
 	for pass := 1; pass <= j.Pass; pass++ {
 		live := running && j.Stage == job.Working && pass == j.Pass
-		steps = append(steps, passSteps(store.PassDir(j.ID, pass), pass, live, records)...)
+		steps = append(steps, passSteps(store.PassDir(j.ID, pass), j, pass, live, records)...)
 	}
 	return steps
 }
 
-// passSteps lists the steps of one pass. A live pass has no paths.
-func passSteps(dir string, pass int, live bool, records []decide.Record) []stepTranscript {
+// passSteps lists the steps of one pass of job j. A live pass has no paths. The
+// workers of the job's current pass are its pieces, with their tokens.
+func passSteps(dir string, j job.Job, pass int, live bool, records []decide.Record) []stepTranscript {
 	entries, _ := os.ReadDir(dir) // no pass directory: no transcripts yet
 	var files []string
 	for _, entry := range entries {
@@ -176,12 +178,31 @@ func passSteps(dir string, pass int, live bool, records []decide.Record) []stepT
 		}
 	}
 
-	// The workers, one for each piece of the pass's next decision.
-	for k := 1; k <= len(pieces) || slices.Contains(files, fmt.Sprintf("worker-%d", k)); k++ {
-		name := fmt.Sprintf("worker-%d", k)
-		step := stepTranscript{Name: fmt.Sprintf("worker %d, pass %d", k, pass), Path: path(name)}
-		if k <= len(pieces) {
-			step.Detail = "piece: " + pieces[k-1].Instruction
+	// The workers. The job's own pieces are those of its current pass, with
+	// what each worker used, and a piece that was done again has its own
+	// instruction there. An earlier pass is known only by its decision.
+	counted := pass == j.Pass && len(j.Pieces) > 0
+	workers := slices.Clone(j.Pieces)
+	if !counted {
+		workers = nil
+		for k, p := range pieces {
+			workers = append(workers, job.Piece{K: k + 1, Instruction: p.Instruction})
+		}
+	}
+	for _, name := range files {
+		n, ok := strings.CutPrefix(name, "worker-")
+		if k, err := strconv.Atoi(n); ok && err == nil && !slices.ContainsFunc(workers, func(p job.Piece) bool { return p.K == k }) {
+			workers = append(workers, job.Piece{K: k})
+		}
+	}
+	slices.SortStableFunc(workers, func(a, b job.Piece) int { return a.K - b.K })
+	for _, p := range workers {
+		step := stepTranscript{Name: fmt.Sprintf("worker %d, pass %d", p.K, pass), Path: path(fmt.Sprintf("worker-%d", p.K))}
+		if p.Instruction != "" {
+			step.Detail = "piece: " + p.Instruction
+			if counted {
+				step.Detail += fmt.Sprintf(" (%d tokens)", p.Tokens)
+			}
 		}
 		if step.Path != "" || step.Detail != "" {
 			steps = append(steps, step)
