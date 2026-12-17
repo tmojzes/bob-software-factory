@@ -153,6 +153,25 @@ func TestAddStoresFeatureUnchangedAndPrivate(t *testing.T) {
 	}
 }
 
+// The job that must be merged first is written with the job, in one write.
+func TestAddAfter(t *testing.T) {
+	s := newStore(t)
+	first := mustAdd(t, s, "first")
+	j, err := s.AddAfter("second", first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.ID != 2 || j.After != first.ID || j.Stage != Queued {
+		t.Errorf("job = %+v", j)
+	}
+	if got, err := s.Get(j.ID); err != nil || got.After != first.ID {
+		t.Errorf("saved = %+v, %v", got, err)
+	}
+	if got, err := s.Get(first.ID); err != nil || got.After != 0 {
+		t.Errorf("first = %+v, %v", got, err)
+	}
+}
+
 func TestDir(t *testing.T) {
 	s := newStore(t)
 	if filepath.Base(s.Dir(7)) != "7" {

@@ -63,12 +63,14 @@ type command struct {
 	local bool
 	// takesModel means that it takes --model.
 	takesModel bool
+	// takesAfter means that it takes --after.
+	takesAfter bool
 }
 
 var commands = []command{
 	{name: "init", args: "[--local] [--model ID] [--profile P]", help: "write a starter .factory.yml (or with --local one outside the repo); a model reads the repo and proposes the gates; ID is the model of every agent role; P is bob or litellm", run: (*app).init, stopped: "stopped: no .factory.yml was written", local: true, takesModel: true},
 	{name: "skill", help: "install the Bob skill that drives the factory", run: (*app).skill, stopped: "stopped: no SKILL.md was written"},
-	{name: "add", args: `"<feature>"`, help: "queue a feature", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added"},
+	{name: "add", args: `[--after <id>] "<feature>"`, help: "queue a feature; with --after, it is planned once job <id> is merged", takes: [2]int{1, 1}, run: (*app).add, stopped: "stopped: nothing was added", takesAfter: true},
 	{name: "plan", help: "write plans for every queued job", run: (*app).plan},
 	{name: "show", args: "<id>", help: "print the job's files, plan first", takes: [2]int{1, 1}, run: (*app).show},
 	{name: "approve", args: "<id>...", help: "approve plans", takes: [2]int{1, -1}, run: (*app).approve},
@@ -103,10 +105,12 @@ func usage() string {
 // app is one run of the program.
 type app struct {
 	stdout, stderr *cleaner
-	// local is --local, profile --profile, and model --model.
+	// local is --local, profile --profile, model --model, and after --after,
+	// or 0.
 	local   bool
 	profile string
 	model   string
+	after   int
 	// stopped is what to say if the command was cancelled, if it knows better
 	// than its entry in commands.
 	stopped string
@@ -152,12 +156,27 @@ func (c command) parse(args []string, a *app) ([]string, error) {
 	if c.takesModel {
 		flags.StringVar(&a.model, "model", "", "")
 	}
+	after := ""
+	if c.takesAfter {
+		flags.StringVar(&after, "after", "", "")
+	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil, err
 	} else if err != nil {
 		return nil, usageError(err.Error() + "; put -- before text that starts with -")
 	}
 	args = flags.Args()
+	var err error
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "after" {
+			if a.after, err = parseID(after); err != nil {
+				err = usageError("--after: " + err.Error())
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
 	if _, known := gateway.ProfileByName(a.profile); c.local && !known {
 		return nil, usageError(fmt.Sprintf("--profile %q is not one the factory knows: use bob or litellm", a.profile))
 	}
@@ -349,9 +368,27 @@ func (a *app) add(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	j, err := e.Store.Add(feature)
+	waits := false
+	if a.after != 0 {
+		other, err := e.Store.Get(a.after)
+		if errors.Is(err, job.ErrNotFound) {
+			return fmt.Errorf("there is no job %d, so nothing was queued: `factory status` lists the jobs", a.after)
+		}
+		if err != nil {
+			return err
+		}
+		if other.Stage == job.Dropped || other.Stage == job.Closed {
+			return fmt.Errorf("job %d was %s, so it will never be merged, and nothing was queued", a.after, other.Stage)
+		}
+		waits = other.Stage != job.Done
+	}
+	j, err := e.Store.AddAfter(feature, a.after)
 	if err != nil {
 		return err
+	}
+	if waits {
+		a.stdout.printf("job %d: queued: %s. `factory plan` writes its plan once job %d is merged\n", j.ID, job.Title(feature), a.after)
+		return nil
 	}
 	a.stdout.printf("job %d: queued: %s. `factory plan` writes its plan\n", j.ID, job.Title(feature))
 	return nil

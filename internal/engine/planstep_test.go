@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -678,5 +679,98 @@ func TestPlanCurrent(t *testing.T) {
 	}
 	if _, err := f.engine.planCurrent(t.Context(), h); err == nil || errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a file that cannot be read: err = %v", err)
+	}
+}
+
+// addAfter queues a job that waits until job after is merged.
+func (f *fixture) addAfter(feature string, after int) job.Job {
+	f.t.Helper()
+	j, err := f.store.AddAfter(feature, after)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return j
+}
+
+// A job that waits for another to be merged is not planned until it is.
+func TestWaitingJobIsNotPlanned(t *testing.T) {
+	f := newFixture(t)
+	p := f.pulls()
+	f.script(answer{Final: planText("T")})
+	f.openJob()
+	f.addAfter("second", 1)
+	if err := f.engine.WritePlans(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if j := f.job(2); j.Stage != job.Queued {
+		t.Errorf("job = %+v", j)
+	}
+	if n := len(calls(t)); n != 0 {
+		t.Errorf("%d calls", n)
+	}
+	if n := strings.Count(f.out.String(), "job 2: waits for job 1 to be merged"); n != 1 {
+		t.Errorf("said %d times:\n%s", n, f.out)
+	}
+	// It asked the forge about job 1's PR.
+	if !slices.Contains(p.calls, "State "+prURL(1)) {
+		t.Errorf("calls = %v", p.calls)
+	}
+}
+
+func TestWaitingJobIsPlannedOnceTheOtherIsMerged(t *testing.T) {
+	for name, merge := range map[string]func(f *fixture, p *pulls){
+		"done":         func(f *fixture, _ *pulls) { f.change(1, func(j *job.Job) { j.Stage = job.Done }) },
+		"on the forge": func(_ *fixture, p *pulls) { p.states[prURL(1)] = "MERGED" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			p := f.pulls()
+			f.script(answer{Final: planText("T")})
+			f.openJob()
+			f.addAfter("second", 1)
+			merge(f, p)
+			if err := f.engine.WritePlans(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if j := f.job(1); j.Stage != job.Done {
+				t.Errorf("job 1 = %+v", j)
+			}
+			if j := f.job(2); j.Stage != job.PlanReady {
+				t.Errorf("job 2 = %+v\n%s", j, f.out)
+			}
+			if strings.Contains(f.out.String(), "waits for") {
+				t.Errorf("out:\n%s", f.out)
+			}
+		})
+	}
+}
+
+// A job after one that will never be merged can never go on: the owner is
+// told what to do.
+func TestJobAfterAnEndedJobIsReported(t *testing.T) {
+	for _, stage := range []job.Stage{job.Dropped, job.Closed} {
+		t.Run(string(stage), func(t *testing.T) {
+			f := newFixture(t)
+			f.script(answer{Final: planText("T")})
+			f.add("first")
+			f.change(1, func(j *job.Job) { j.Stage = stage })
+			f.addAfter("second", 1)
+			if err := f.engine.WritePlans(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if j := f.job(2); j.Stage != job.Queued {
+				t.Errorf("job = %+v", j)
+			}
+			if n := len(calls(t)); n != 0 {
+				t.Errorf("%d calls", n)
+			}
+			oneLine := ""
+			for line := range strings.Lines(f.out.String()) {
+				if strings.HasPrefix(line, "job 2: ") {
+					oneLine += line
+				}
+			}
+			contains(t, oneLine, "job 1 was "+string(stage), "factory drop 2", "without `--after`")
+		})
 	}
 }

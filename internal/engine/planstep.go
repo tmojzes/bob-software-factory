@@ -19,8 +19,9 @@ const planAttempts = 2
 
 // WritePlans has Bob write the plan of every job that waits for one, oldest
 // first. A job whose plan cannot be written gets stuck and the next one is
-// tried. An error that is not the job's fault stops it, and leaves that job
-// in the stage it had.
+// tried. A job that waits for another to be merged is left queued. An error
+// that is not the job's fault stops it, and leaves that job in the stage it
+// had.
 func (e *Engine) WritePlans(ctx context.Context) error {
 	jobs, err := e.Store.List()
 	if err != nil {
@@ -33,6 +34,11 @@ func (e *Engine) WritePlans(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if wait, err := e.waitsToPlan(ctx, j); err != nil {
+			return err
+		} else if wait {
+			continue
+		}
 		if err := e.planStep(ctx, j.ID); err != nil {
 			return err
 		}
@@ -42,6 +48,75 @@ func (e *Engine) WritePlans(ctx context.Context) error {
 
 // needsPlan is also true for a job whose plan step was interrupted.
 func needsPlan(j job.Job) bool { return j.Stage == job.Queued || j.Stage == job.Planning }
+
+// waitsToPlan tells whether a queued job still waits for its After job to be
+// merged, and says so. That job is brought up to date with its PR first, as
+// Settle does, so that a PR merged on the forge counts at once.
+func (e *Engine) waitsToPlan(ctx context.Context, j job.Job) (bool, error) {
+	if j.Stage != job.Queued || j.After == 0 {
+		return false, nil
+	}
+	other, err := e.Store.Get(j.After)
+	if err == nil && other.PRURL != "" && !ended(other) {
+		if err := e.settle(ctx, other.ID); err != nil {
+			return false, err
+		}
+		other, err = e.Store.Get(j.After)
+	}
+	var after *job.Job
+	switch {
+	case err == nil:
+		after = &other
+	case !errors.Is(err, job.ErrNotFound):
+		return false, err
+	}
+	wait, never := waits(j, after)
+	switch {
+	case never != "":
+		e.say("job %d: waits for job %d, but %s, so it can never be planned: drop it with `factory drop %d`, or add it again without `--after`", j.ID, j.After, never, j.ID)
+	case wait:
+		e.say("job %d: waits for job %d to be merged", j.ID, j.After)
+	}
+	return wait, nil
+}
+
+// waits tells whether job j is queued and waits for its After job, which is
+// after, or nil if there is none. Only planning waits. never is why j can
+// never go on, or "".
+func waits(j job.Job, after *job.Job) (wait bool, never string) {
+	if j.Stage != job.Queued || j.After == 0 {
+		return false, ""
+	}
+	switch {
+	case after == nil:
+		return true, fmt.Sprintf("job %d is gone", j.After)
+	case after.Stage == job.Done:
+		return false, ""
+	case after.Stage == job.Dropped || after.Stage == job.Closed:
+		return true, fmt.Sprintf("job %d was %s", j.After, after.Stage)
+	}
+	return true, ""
+}
+
+// Waits is the job that j waits for to be merged before it is planned, or 0,
+// as jobs say. needs is what the owner has to do, if that job can never be
+// merged, or "".
+func Waits(j job.Job, jobs []job.Job) (after int, needs string) {
+	var other *job.Job
+	for i := range jobs {
+		if jobs[i].ID == j.After {
+			other = &jobs[i]
+		}
+	}
+	wait, never := waits(j, other)
+	if !wait {
+		return 0, ""
+	}
+	if never != "" {
+		needs = never + ": drop this one, or add it again"
+	}
+	return j.After, needs
+}
 
 func (e *Engine) planStep(ctx context.Context, id int) error {
 	h, err := e.acquire(id)

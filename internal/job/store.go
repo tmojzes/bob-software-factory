@@ -66,7 +66,11 @@ func (s *Store) PassDir(id, pass int) string {
 }
 
 // Add creates a queued job with the next free ID. IDs are never reused.
-func (s *Store) Add(feature string) (Job, error) {
+func (s *Store) Add(feature string) (Job, error) { return s.AddAfter(feature, 0) }
+
+// AddAfter is Add for a job that waits until job after is merged, if after is
+// not 0. It is written with the job.
+func (s *Store) AddAfter(feature string, after int) (Job, error) {
 	if !utf8.ValidString(feature) {
 		return Job{}, errors.New("feature text is not valid UTF-8")
 	}
@@ -90,6 +94,7 @@ func (s *Store) Add(feature string) (Job, error) {
 		Slug:    slug,
 		Feature: feature,
 		Stage:   Queued,
+		After:   after,
 		Branch:  fmt.Sprintf("factory/%d-%s", id, slug),
 		Created: time.Now().UTC(),
 	}

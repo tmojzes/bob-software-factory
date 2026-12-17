@@ -98,3 +98,40 @@ func mustRow(t *testing.T, view, feature string) string {
 	}
 	return line
 }
+
+// A queued job that waits for another to be merged says so, as `factory
+// status` does, and one that can never go on needs the owner.
+func TestJobsViewShowsTheWait(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, feature := range []string{"first", "gone"} {
+		if _, err := store.Add(feature); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := store.Acquire(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Job.Stage = job.Dropped
+	if err := h.Save(); err != nil {
+		t.Fatal(err)
+	}
+	h.Release()
+	for feature, after := range map[string]int{"waits": 1, "never": 2} {
+		if _, err := store.AddAfter(feature, after); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := newJobs(store).View()
+	for feature, want := range map[string]string{
+		"waits": "queued (after job 1)",
+		"never": "job 2 was dropped: drop this one, or add it again",
+	} {
+		if line := mustRow(t, view, feature); !strings.Contains(line, want) {
+			t.Errorf("the row of %q has no %q: %q", feature, want, line)
+		}
+	}
+}

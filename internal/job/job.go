@@ -77,6 +77,8 @@ type Job struct {
 	Slug    string
 	Feature string
 	Stage   Stage
+	// After is the job that must be merged before this one is planned, or 0.
+	After int
 	// Next is where a stuck or rework job re-enters: a stage, or the name of
 	// a phase of the working stage.
 	Next Stage

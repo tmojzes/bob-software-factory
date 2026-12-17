@@ -660,3 +660,32 @@ func TestDropCleansUpLikeSettle(t *testing.T) {
 	}
 	f.cleaned(1, true)
 }
+
+// A queued job that waits for another says so; one that can never go on needs
+// the owner. A job that is planned already waits for nothing.
+func TestRowsShowTheWait(t *testing.T) {
+	f := newFixture(t)
+	f.add("first")
+	f.add("second")
+	f.addAfter("waits", 1)
+	f.addAfter("never", 2)
+	f.addAfter("planned", 1)
+	f.change(2, func(j *job.Job) { j.Stage = job.Dropped })
+	f.change(5, func(j *job.Job) { j.Stage = job.PlanReady })
+	rows := f.rows()
+	for i, want := range []struct{ stage, needs string }{
+		{"queued", ""},
+		{"dropped", ""},
+		{"queued (after job 1)", ""},
+		{"queued (after job 2)", "job 2 was dropped: drop this one, or add it again"},
+		{"plan-ready", "approve plan"},
+	} {
+		if got := rows[i]; got.StageText() != want.stage || got.NeedsYou != want.needs {
+			t.Errorf("row %d = %q, %q; want %q, %q", i+1, got.StageText(), got.NeedsYou, want.stage, want.needs)
+		}
+	}
+	f.change(1, func(j *job.Job) { j.Stage = job.Done })
+	if got := f.rows()[2].StageText(); got != "queued" {
+		t.Errorf("after job 1 is merged: %q", got)
+	}
+}

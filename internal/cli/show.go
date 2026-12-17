@@ -52,7 +52,24 @@ func (a *app) show(ctx context.Context, args []string) error {
 		if j.Stage == job.Working {
 			stage += ", " + string(j.Phase)
 		}
+		var others []job.Job
+		if j.After != 0 {
+			other, err := e.Store.Get(j.After)
+			switch {
+			case err == nil:
+				others = append(others, other)
+			case !errors.Is(err, job.ErrNotFound):
+				return fmt.Errorf("job %d: %w", j.After, err)
+			}
+		}
+		after, needs := engine.Waits(j, others)
+		if after != 0 {
+			stage += fmt.Sprintf(" (after job %d)", after)
+		}
 		a.stdout.printf("job %d (%s): %s, pass %d, cost %d tokens\n", id, job.Title(j.Feature), stage, j.Pass, j.Cost)
+		if needs != "" {
+			a.stdout.printf("needs you: %s without `--after`\n", needs)
+		}
 		if len(j.Pieces) > 0 {
 			a.stdout.printf("workers of pass %d:\n", j.PiecesPass)
 			for _, p := range j.Pieces {

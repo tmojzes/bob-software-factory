@@ -39,7 +39,7 @@ func (m *jobsModel) reload() {
 	m.err = nil
 	rows := make([]engine.Row, 0, len(jobs))
 	for _, j := range jobs {
-		rows = append(rows, engine.Row{
+		row := engine.Row{
 			ID:       j.ID,
 			Feature:  job.Title(j.Feature),
 			Stage:    string(j.Stage),
@@ -47,7 +47,12 @@ func (m *jobsModel) reload() {
 			Phase:    phaseOf(j),
 			Cost:     j.Cost,
 			NeedsYou: needsYou(j),
-		})
+		}
+		var needs string
+		if row.After, needs = engine.Waits(j, jobs); needs != "" {
+			row.NeedsYou = needs
+		}
+		rows = append(rows, row)
 	}
 	m.rows = rows
 	m.clamp()

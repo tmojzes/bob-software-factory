@@ -212,11 +212,17 @@ type Row struct {
 	// Replan is why the manager changed the plan, for a job that waits in
 	// plan-ready because of it, or "".
 	Replan string
+	// After is the job that a queued job waits for to be merged, or 0.
+	After int
 }
 
 // StageText is the row's stage, with the pass and phase of a job that is
-// working: "working (pass 2, verify)".
+// working: "working (pass 2, verify)", and the job that a queued job waits
+// for: "queued (after job 3)".
 func (r Row) StageText() string {
+	if r.After != 0 {
+		return fmt.Sprintf("%s (after job %d)", r.Stage, r.After)
+	}
 	if r.Phase == "" {
 		return r.Stage
 	}
@@ -245,6 +251,10 @@ func (e *Engine) Rows(ctx context.Context) ([]Row, error) {
 			}))
 		}
 		row := Row{ID: j.ID, Feature: job.Title(j.Feature), Stage: string(j.Stage), Pass: j.Pass, Cost: j.Cost, NeedsYou: needsYou(j)}
+		var needs string
+		if row.After, needs = Waits(j, jobs); needs != "" {
+			row.NeedsYou = needs
+		}
 		switch j.Stage {
 		case job.Working:
 			row.Phase, row.Red = string(j.Phase), e.red(j)

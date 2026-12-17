@@ -195,6 +195,7 @@ func TestWrongArguments(t *testing.T) {
 		{"init", "--language", "go"}, {"init", "--profile", "x"}, {"init", "--profile", ""},
 		{"skill", "x"},
 		{"add"}, {"add", ""}, {"add", " \n"}, {"add", "two", "words"}, {"add", "-x"},
+		{"add", "--after", "x", "y"}, {"add", "--after", "0", "y"}, {"add", "--after", "1"}, {"plan", "--after", "1"},
 		{"plan", "1"}, {"run", "1"}, {"status", "1"}, {"run", "-v"},
 		{"show"}, {"show", "0"}, {"show", "-1"}, {"show", "x"}, {"show", "01"}, {"show", "+1"}, {"show", "1", "2"},
 		{"show", "99999999999999999999"}, {"show", "1.0"}, {"show", ""},
@@ -224,7 +225,7 @@ func TestHelp(t *testing.T) {
 		if r.code != 0 || r.stderr != "" {
 			t.Errorf("factory %q: %v", args, r)
 		}
-		for _, command := range []string{"init", "skill", `add "<feature>"`, "plan", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", "publish <id>...", `rework <id> ["note"]`, "status", "drop <id>"} {
+		for _, command := range []string{"init", "skill", `add [--after <id>] "<feature>"`, "plan", "show <id>", "approve <id>...", `reject <id> "<why>"`, "run", "publish <id>...", `rework <id> ["note"]`, "status", "drop <id>"} {
 			contains(t, r.stdout, "factory "+command)
 		}
 	}
@@ -406,6 +407,48 @@ func TestStatusTable(t *testing.T) {
 	if r.stdout != want || r.stderr != "" {
 		t.Errorf("want\n%s\ngot %v", want, r)
 	}
+}
+
+// A job can wait until another is merged, if that one can still be.
+func TestAddAfter(t *testing.T) {
+	f := newFixture(t)
+	f.add("first", job.PROpen)
+	f.add("merged", job.Done)
+	f.add("dropped", job.Dropped)
+	f.add("closed", job.Closed)
+	r := f.want(0, "add", "--after", "1", "second")
+	contains(t, r.stdout, "job 5", "second", "job 1 is merged")
+	if j := f.job(5); j.After != 1 || j.Stage != job.Queued || j.Feature != "second" {
+		t.Errorf("job = %+v", j)
+	}
+	f.want(0, "add", "--after", "2", "--", "-race after a merged one")
+	if j := f.job(6); j.After != 2 || j.Feature != "-race after a merged one" {
+		t.Errorf("job = %+v", j)
+	}
+	for id, want := range map[string]string{"9": "no job 9", "3": "job 3 was dropped", "4": "job 4 was closed"} {
+		oneLineWith(t, f.want(1, "add", "--after", id, "third").stderr, want)
+	}
+	if exists(f.path(7, "")) {
+		t.Error("a job was queued")
+	}
+}
+
+// status and show say what a queued job waits for.
+func TestStatusShowsTheWait(t *testing.T) {
+	f := newFixture(t)
+	f.add("first", job.Approved)
+	f.add("gone", job.Dropped)
+	f.want(0, "add", "--after", "1", "second")
+	f.add("never", job.Queued, func(j *job.Job) { j.After = 2 })
+	r := f.want(0, "status")
+	lines := strings.Split(r.stdout, "\n")
+	if len(lines) < 5 {
+		t.Fatalf("status:\n%s", r.stdout)
+	}
+	contains(t, lines[3], "second", "queued (after job 1)")
+	contains(t, lines[4], "never", "queued (after job 2)", "job 2 was dropped: drop this one, or add it again")
+	contains(t, f.want(0, "show", "3").stdout, "queued (after job 1)")
+	contains(t, f.want(0, "show", "4").stdout, "job 2 was dropped")
 }
 
 func TestStatusWithoutJobs(t *testing.T) {
