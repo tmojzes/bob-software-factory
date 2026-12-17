@@ -2,6 +2,7 @@ package job
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -519,20 +520,20 @@ func TestLockRun(t *testing.T) {
 	release2()
 }
 
-// Lock waits for whoever holds a lock of the same name, beside the job
+// LockContext waits for whoever holds a lock of the same name, beside the job
 // directories, and leaves the jobs, the run and other names alone.
 func TestLock(t *testing.T) {
 	root := t.TempDir()
 	s1, _ := Open(root, "repo")
 	s2, _ := Open(root, "repo")
-	release, err := s1.Lock("base-gates-0123")
+	release, err := s1.LockContext(t.Context(), "base-gates-0123")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "repo", "base-gates-0123.lock")); err != nil {
 		t.Error("no lock file beside the job directories")
 	}
-	other, err := s2.Lock("base-gates-4567")
+	other, err := s2.LockContext(t.Context(), "base-gates-4567")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +546,7 @@ func TestLock(t *testing.T) {
 
 	got := make(chan func())
 	go func() {
-		second, err := s2.Lock("base-gates-0123")
+		second, err := s2.LockContext(t.Context(), "base-gates-0123")
 		if err != nil {
 			t.Error(err)
 		}
@@ -553,7 +554,7 @@ func TestLock(t *testing.T) {
 	}()
 	select {
 	case <-got:
-		t.Fatal("the second Lock did not wait")
+		t.Fatal("the second LockContext did not wait")
 	case <-time.After(100 * time.Millisecond):
 	}
 	release()
@@ -562,14 +563,53 @@ func TestLock(t *testing.T) {
 	case second := <-got:
 		second()
 	case <-time.After(5 * time.Second):
-		t.Fatal("the second Lock still waits after the release")
+		t.Fatal("the second LockContext still waits after the release")
 	}
 
 	for _, name := range []string{"", "run", "ids", "a/b", "..", "1", "A"} {
-		if _, err := s1.Lock(name); err == nil {
-			t.Errorf("Lock(%q) is allowed", name)
+		if _, err := s1.LockContext(t.Context(), name); err == nil {
+			t.Errorf("LockContext(%q) is allowed", name)
 		}
 	}
+}
+
+// A wait for a lock ends with its context, and the lock can be had once it is
+// released.
+func TestLockContextEndsWithItsContext(t *testing.T) {
+	root := t.TempDir()
+	s1, _ := Open(root, "repo")
+	s2, _ := Open(root, "repo")
+	release, err := s1.LockContext(t.Context(), "owner-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = s2.LockContext(ctx, "owner-repo")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the context's", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the wait took %v", took)
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start = time.Now()
+	if _, err = s2.LockContext(ctx, "owner-repo"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the wait took %v", took)
+	}
+
+	release()
+	again, err := s2.LockContext(t.Context(), "owner-repo")
+	if err != nil {
+		t.Fatalf("after the release: %v", err)
+	}
+	again()
 }
 
 func TestSaveIsAtomic(t *testing.T) {

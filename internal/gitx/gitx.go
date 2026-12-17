@@ -60,7 +60,15 @@ const (
 )
 
 // Owner is the owner's checkout.
-type Owner struct{ Dir string }
+type Owner struct {
+	Dir string
+	// Lock takes the lock that keeps two writes in the owner's repository
+	// apart: between jobs of one run and between factory processes. Git
+	// refuses the second writer of a ref. Nil means no locking, as in init
+	// and in tests. A lock is not reentrant: no code that holds it may call
+	// code that takes it.
+	Lock func(ctx context.Context) (release func(), err error)
+}
 
 // Clone is a job's own repository, which the builder works in. It has no
 // remote. The builder controls all of it, so what it says about itself is
@@ -226,11 +234,31 @@ func (o Owner) Fetch(ctx context.Context, base string) error {
 	if err := checkBranch(ctx, base); err != nil {
 		return err
 	}
-	repo, err := o.network(ctx)
+	return o.locked(ctx, func() error {
+		repo, err := o.network(ctx)
+		if err != nil {
+			return err
+		}
+		return repo.fetch(ctx, "origin", "refs/heads/"+base, remoteRef(base))
+	})
+}
+
+// lock takes the owner's lock, if there is one.
+func (o Owner) lock(ctx context.Context) (release func(), err error) {
+	if o.Lock == nil {
+		return func() {}, nil
+	}
+	return o.Lock(ctx)
+}
+
+// locked runs do while it holds the owner's lock. do must not take it.
+func (o Owner) locked(ctx context.Context, do func() error) error {
+	release, err := o.lock(ctx)
 	if err != nil {
 		return err
 	}
-	return repo.fetch(ctx, "origin", "refs/heads/"+base, remoteRef(base))
+	defer release()
+	return do()
 }
 
 // BaseCommit is the commit at origin/<base> as it was last fetched.
@@ -249,15 +277,20 @@ func (o Owner) FetchBranch(ctx context.Context, branch string) (string, error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return "", err
 	}
-	repo, err := o.network(ctx)
-	if err != nil {
-		return "", err
-	}
-	if err := repo.fetch(ctx, "origin", "refs/heads/"+branch, originRefs+branch); err != nil {
-		return "", err
-	}
-	out, err := o.repo().output(ctx, "rev-parse", "--verify", originRefs+branch+"^{commit}")
-	return strings.TrimSpace(out), err
+	var commit string
+	err := o.locked(ctx, func() error {
+		repo, err := o.network(ctx)
+		if err != nil {
+			return err
+		}
+		if err := repo.fetch(ctx, "origin", "refs/heads/"+branch, originRefs+branch); err != nil {
+			return err
+		}
+		out, err := o.repo().output(ctx, "rev-parse", "--verify", originRefs+branch+"^{commit}")
+		commit = strings.TrimSpace(out)
+		return err
+	})
+	return commit, err
 }
 
 // Forget removes what the owner's repo keeps of a job's branch, and the
@@ -267,16 +300,18 @@ func (o Owner) Forget(ctx context.Context, branch, from string) error {
 	if err := checkBranch(ctx, branch); err != nil {
 		return err
 	}
-	for _, ref := range []string{jobRefs + branch, originRefs + branch} {
-		if _, err := o.repo().output(ctx, "update-ref", "-d", ref); err != nil {
-			return err
-		}
-	}
 	from, err := filepath.Abs(from)
 	if err != nil {
 		return err
 	}
-	return o.removeWorktree(ctx, from+pushSuffix)
+	return o.locked(ctx, func() error {
+		for _, ref := range []string{jobRefs + branch, originRefs + branch} {
+			if _, err := o.repo().output(ctx, "update-ref", "-d", ref); err != nil {
+				return err
+			}
+		}
+		return o.removeWorktree(ctx, from+pushSuffix)
+	})
 }
 
 // network is the owner's repo for commands that contact origin: their
@@ -406,7 +441,10 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 	if _, err := fresh.output(ctx, "init", "--quiet", "--template="); err != nil {
 		return nil, err
 	}
-	if _, err := fresh.fetchBase(ctx, o, base); err != nil {
+	if err := o.locked(ctx, func() error {
+		_, err := fresh.fetchBase(ctx, o, base)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	if err := fresh.copyIdentity(ctx, o); err != nil {
@@ -440,7 +478,8 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 // worktree: they see the job's files, and cannot see or change what the owner
 // is working on. The PID file records git push, with the hooks, while it runs.
 // After an error, RemoteHead tells whether the commit has arrived all the same.
-// What fails before git push, or in cleaning up after it, is ErrLocal.
+// The owner's lock is held to make the worktree and to remove it, not while
+// git push runs. What fails before git push, or in cleaning up after it, is ErrLocal.
 func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (err error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return err
@@ -452,6 +491,17 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 	if err != nil {
 		return local(err)
 	}
+	// The owner's repo is written only while the lock is held, and not by
+	// git push itself: the owner's hooks may take minutes.
+	release, err := o.lock(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return local(err)
+	}
+	unlock := sync.OnceFunc(release)
+	defer unlock()
 	fetch := o.repo()
 	fetch.settings = anyCommit
 	if err := fetch.fetch(ctx, from, commit, jobRefs+branch); err != nil {
@@ -474,7 +524,12 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 		return local(err)
 	}
 	defer func() {
-		err = errors.Join(err, local(o.removeWorktree(context.WithoutCancel(ctx), push.dir)))
+		// The removal happens after a cancel too, so it waits for the lock
+		// as long as it takes: every holder is bounded by the git timeouts.
+		unlock()
+		err = errors.Join(err, local(o.locked(context.WithoutCancel(ctx), func() error {
+			return o.removeWorktree(context.WithoutCancel(ctx), push.dir)
+		})))
 	}()
 	add := o.repo()
 	// A hook for checkouts may take longer than adding a worktree may.
@@ -482,6 +537,7 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 	if _, err := add.output(ctx, "worktree", "add", "--quiet", "--detach", push.dir, commit); err != nil {
 		return local(err)
 	}
+	unlock()
 	_, err = push.output(ctx, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no",
 		"origin", commit+":refs/heads/"+branch)
 	return err

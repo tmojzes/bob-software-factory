@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
@@ -140,6 +143,34 @@ func TestBaseGatesWaitForEachOther(t *testing.T) {
 	}
 	if !slices.Equal(runs[0].States(), runs[1].States()) || len(runs[0].States()) != 1 || !runs[0].States()[0].Green {
 		t.Errorf("states = %v and %v", runs[0].States(), runs[1].States())
+	}
+}
+
+// A run that waits for another's gates stops when the run is cancelled, and
+// does not take the lock afterwards.
+func TestBaseGatesWaitEndsWithTheRun(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config()
+	base := git(t, f.origin, "rev-parse", "main")
+	release, err := f.store.LockContext(t.Context(), "base-gates-"+baseKey(base, cfg.Gates))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.engine.baseGates(ctx, cfg, base)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("baseGates still waits for the lock")
 	}
 }
 

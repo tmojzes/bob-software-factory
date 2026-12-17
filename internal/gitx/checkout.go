@@ -97,7 +97,13 @@ func (v *Checkout) FetchBase(ctx context.Context, o Owner, base string) (string,
 	}
 	r := v.repo()
 	r.settings = trusted
-	return r.fetchBase(ctx, o, base)
+	// It reads origin/<base> twice, and fails if that moved in between.
+	var commit string
+	err := o.locked(ctx, func() (err error) {
+		commit, err = r.fetchBase(ctx, o, base)
+		return err
+	})
+	return commit, err
 }
 
 // fromClone is the environment of git when it reads a clone. What the clone

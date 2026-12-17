@@ -303,9 +303,16 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.store = store
 	f.out = &bytes.Buffer{}
-	f.engine = &Engine{Store: store, Owner: gitx.Owner{Dir: f.owner}, Runner: f.runner, Forge: forge.GH{}, Out: f.out}
+	f.engine = &Engine{Store: store, Owner: ownerOf(f.owner, store), Runner: f.runner, Forge: forge.GH{}, Out: f.out}
 	current = f
 	return f
+}
+
+// ownerOf is the owner's checkout at dir, locked as the program locks it.
+func ownerOf(dir string, store *job.Store) gitx.Owner {
+	return gitx.Owner{Dir: dir, Lock: func(ctx context.Context) (func(), error) {
+		return store.LockContext(ctx, "owner-repo")
+	}}
 }
 
 func fixtureAt(t *testing.T, root string) *fixture {

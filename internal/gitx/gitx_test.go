@@ -1692,3 +1692,163 @@ func TestBaseCommit(t *testing.T) {
 		}
 	}
 }
+
+// countingLock is an owner lock that counts. A holder that is not alone is
+// counted as an overlap.
+type countingLock struct {
+	sem  chan struct{}
+	mu   sync.Mutex
+	held int
+	most int
+	took int
+}
+
+func newCountingLock() *countingLock { return &countingLock{sem: make(chan struct{}, 1)} }
+
+func (l *countingLock) lock(ctx context.Context) (func(), error) {
+	select {
+	case l.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	l.mu.Lock()
+	l.held++
+	l.took++
+	l.most = max(l.most, l.held)
+	l.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			l.held--
+			l.mu.Unlock()
+			<-l.sem
+		})
+	}, nil
+}
+
+// Git refuses the second writer of a ref in the owner's repo, so the calls
+// that write there take its lock, and wait for each other.
+func TestOwnerRepoIsWrittenByOneAtATime(t *testing.T) {
+	const workers = 8
+	f := newFixture(t)
+	lock := newCountingLock()
+	f.owner.Lock = lock.lock
+	type work struct {
+		from, commit, branch string
+	}
+	var jobs []work
+	for i := range workers {
+		c, err := f.owner.Clone(t.Context(), filepath.Join(f.root, fmt.Sprintf("clone-%d", i)), "main", job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit(t, c.Dir, fmt.Sprintf("file-%d", i), "x\n")
+		jobs = append(jobs, work{c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), fmt.Sprintf("factory/%d-thing", i)})
+	}
+	lock.took = 0
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*4)
+	for i, w := range jobs {
+		wg.Go(func() {
+			ctx := t.Context()
+			for range 3 {
+				if err := f.owner.Fetch(ctx, "main"); err != nil {
+					errs <- fmt.Errorf("worker %d: Fetch: %w", i, err)
+					return
+				}
+				v, err := f.owner.NewCheckout(ctx, filepath.Join(f.root, fmt.Sprintf("checkout-%d-%s", i, strconv.FormatInt(time.Now().UnixNano(), 36))))
+				if err != nil {
+					errs <- fmt.Errorf("worker %d: NewCheckout: %w", i, err)
+					return
+				}
+				if _, err := v.FetchBase(ctx, f.owner, "main"); err != nil {
+					errs <- fmt.Errorf("worker %d: FetchBase: %w", i, err)
+					return
+				}
+			}
+			if err := f.owner.Push(ctx, w.from, w.commit, w.branch, ""); err != nil {
+				errs <- fmt.Errorf("worker %d: Push: %w", i, err)
+				return
+			}
+			if _, err := f.owner.FetchBranch(ctx, w.branch); err != nil {
+				errs <- fmt.Errorf("worker %d: FetchBranch: %w", i, err)
+				return
+			}
+			if err := f.owner.Forget(ctx, w.branch, w.from); err != nil {
+				errs <- fmt.Errorf("worker %d: Forget: %w", i, err)
+			}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(stop)
+	}()
+	for n := 0; ; n++ {
+		select {
+		case <-stop:
+			close(errs)
+			for err := range errs {
+				t.Error(err)
+			}
+			if lock.most != 1 {
+				t.Errorf("%d holders at once, want 1", lock.most)
+			}
+			if lock.held != 0 {
+				t.Errorf("%d holders left", lock.held)
+			}
+			if lock.took < workers*5 {
+				t.Errorf("the lock was taken %d times, which is too few for the calls made", lock.took)
+			}
+			for _, w := range jobs {
+				if got := git(t, f.origin, "rev-parse", "refs/heads/"+w.branch); got != w.commit {
+					t.Errorf("origin has %s at %s, want %s", w.branch, got, w.commit)
+				}
+			}
+			return
+		default:
+			f.upstream(fmt.Sprintf("upstream-%d", n), "y\n")
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+// The owner's hooks may take minutes, so the lock is not held for git push.
+func TestPushDoesNotHoldTheLockForTheHooks(t *testing.T) {
+	f := newFixture(t)
+	lock := newCountingLock()
+	f.owner.Lock = lock.lock
+	started, proceed := filepath.Join(f.root, "hook-started"), filepath.Join(f.root, "hook-proceed")
+	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "pre-push"),
+		"touch '"+started+"'\nwhile [ ! -e '"+proceed+"' ]; do sleep 0.05; done\n")
+	c := f.clone()
+	pushed := make(chan error, 1)
+	go func() { pushed <- f.push(c) }()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for _, err := os.Stat(started); err != nil; _, err = os.Stat(started) {
+		if time.Now().After(deadline) {
+			t.Fatal("the hook did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	fetched := make(chan error, 1)
+	go func() { fetched <- f.owner.Fetch(t.Context(), "main") }()
+	select {
+	case err := <-fetched:
+		if err != nil {
+			t.Errorf("Fetch while the hook waits: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("Fetch waits for the hook of a push")
+	}
+	writeFile(t, proceed, "")
+	if err := <-pushed; err != nil {
+		t.Errorf("push: %v", err)
+	}
+	if lock.held != 0 {
+		t.Errorf("%d holders left", lock.held)
+	}
+}

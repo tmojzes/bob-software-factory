@@ -16,7 +16,6 @@ import (
 
 	"github.com/tmojzes/bob-software-factory/internal/forge"
 	"github.com/tmojzes/bob-software-factory/internal/gateway"
-	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
@@ -48,7 +47,7 @@ func runUntilCrash() int {
 		return 1
 	}
 	profile.Base = os.Getenv("BOB_GATEWAY_URL")
-	e := &Engine{Store: store, Owner: gitx.Owner{Dir: filepath.Join(root, "owner")},
+	e := &Engine{Store: store, Owner: ownerOf(filepath.Join(root, "owner"), store),
 		Runner: crashing{Runner: runtime.NewRunner(profile, "test-key")}, Forge: crashing{GH: forge.GH{}}, Out: os.Stdout}
 	fmt.Println("not killed:", e.Run(context.Background()))
 	return 0

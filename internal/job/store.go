@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,23 +205,39 @@ func (s *Store) LockRun() (release func(), err error) {
 	return func() { once.Do(func() { unlock(lock) }) }, nil
 }
 
-// lockName is the name of a lock that Lock takes.
+// lockName is the name of a lock that LockContext takes.
 var lockName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-// Lock takes the lock of the given name, waiting while another holds it. Its
-// file is <name>.lock beside the job directories. A name is lower-case
-// letters, digits and dashes, and not one of the store's own locks. The
-// returned release func is safe to call more than once.
-func (s *Store) Lock(name string) (release func(), err error) {
+// lockPoll is how often LockContext tries again for a lock that is held.
+const lockPoll = 50 * time.Millisecond
+
+// LockContext takes the lock of the given name, waiting while another holds
+// it, until ctx is done: then it returns ctx.Err(). Its file is <name>.lock
+// beside the job directories. A name is lower-case letters, digits and dashes,
+// and not one of the store's own locks. The returned release func is safe to
+// call more than once. The lock is not reentrant, also not in one process.
+func (s *Store) LockContext(ctx context.Context, name string) (release func(), err error) {
 	if !lockName.MatchString(name) || name+".lock" == idsLock || name+".lock" == runLock {
 		return nil, fmt.Errorf("invalid lock name %q", name)
 	}
-	lock, err := lockFile(filepath.Join(s.dir, name+".lock"), true)
-	if err != nil {
-		return nil, err
+	path := filepath.Join(s.dir, name+".lock")
+	for {
+		lock, err := lockFile(path, false)
+		if err == nil {
+			var once sync.Once
+			return func() { once.Do(func() { unlock(lock) }) }, nil
+		}
+		if !errors.Is(err, errLocked) {
+			return nil, err
+		}
+		wait := time.NewTimer(lockPoll)
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return nil, ctx.Err()
+		case <-wait.C:
+		}
 	}
-	var once sync.Once
-	return func() { once.Do(func() { unlock(lock) }) }, nil
 }
 
 // lockFile opens (creating) the lock file and flocks it exclusively,

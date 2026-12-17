@@ -235,6 +235,8 @@ func (a *app) open(ctx context.Context, out io.Writer) (*engine.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The owner's repo has one writer at a time, also across processes.
+	owner.Lock = func(ctx context.Context) (func(), error) { return store.LockContext(ctx, "owner-repo") }
 	return &engine.Engine{Store: store, Owner: owner, Forge: forge.GH{}, LocalConfig: local, Out: out}, nil
 }
 

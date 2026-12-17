@@ -76,7 +76,7 @@ func baseKey(commit string, gates []string) string {
 // start is red. Only the outputs are kept.
 func (e *Engine) baseGates(ctx context.Context, cfg config.Config, commit string) (run baseRun, err error) {
 	key := baseKey(commit, cfg.Gates)
-	release, err := e.Store.Lock("base-gates-" + key)
+	release, err := e.Store.LockContext(ctx, "base-gates-"+key)
 	if err != nil {
 		return baseRun{}, err
 	}
@@ -123,9 +123,9 @@ func (e *Engine) baseGates(ctx context.Context, cfg config.Config, commit string
 
 // cachedBaseGates is the run of the gates of cfg on commit, if there is one
 // already. It runs nothing.
-func (e *Engine) cachedBaseGates(cfg config.Config, commit string) (run baseRun, ok bool, err error) {
+func (e *Engine) cachedBaseGates(ctx context.Context, cfg config.Config, commit string) (run baseRun, ok bool, err error) {
 	key := baseKey(commit, cfg.Gates)
-	release, err := e.Store.Lock("base-gates-" + key)
+	release, err := e.Store.LockContext(ctx, "base-gates-"+key)
 	if err != nil {
 		return baseRun{}, false, err
 	}
@@ -194,7 +194,7 @@ func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Co
 	}
 	var run baseRun
 	if h.Job.GatesBase == base && slices.Equal(planGates(p), cfg.Gates) {
-		cached, ok, err := e.cachedBaseGates(cfg, base)
+		cached, ok, err := e.cachedBaseGates(ctx, cfg, base)
 		if err != nil {
 			return "", false, nil, err
 		}
