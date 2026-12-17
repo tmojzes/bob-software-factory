@@ -8,7 +8,7 @@ in passes: it splits the work into pieces, workers do the pieces in parallel,
 the repo's own gates run, other agents review the result, and the
 job waits at `ready` for you to open the pull request. You review the PR and
 merge it; in between, a job either goes on by itself or gets stuck with a
-written reason.
+written reason. One `run` works on several jobs at once.
 
 [What the Bob gateway API does](./api-probe.md) has the probes behind the
 gateway and its profiles.
@@ -65,7 +65,7 @@ will do.
     factory show <id>            read the job's files, plan and gate table first
     factory approve <id>...      approve plans
     factory reject <id> "<why>"  have the plan written again, with your reason
-    factory run                  work through all approved jobs, oldest first
+    factory run                  work through all approved jobs, several at once
     factory tui                  watch the jobs live, and steer the manager
     factory publish <id>...      open the PRs of ready jobs
     factory status               list the jobs, and see which ones need you
@@ -98,10 +98,12 @@ A usual day:
    reviews, the conversation, the names of failed CI checks, and your note if you
    give one.
 
-`run` ends when there is nothing left that it can work on. A job at `ready` is
-like one with an open PR: a stage for you, not work for `run`. While `run` runs,
-the other commands can be used on other jobs, and `run` picks up what you
-approve or rework. Only one `run` at a time works on a repo.
+`run` ends when there is nothing left that it can work on. It starts with the
+oldest job, and works on up to `limits.tasks` jobs at once: see
+[Jobs at once](#jobs-at-once). A job at `ready` is like one with an open PR: a
+stage for you, not work for `run`. While `run` runs, the other commands can be
+used on other jobs, and `run` picks up what you approve or rework. Only one
+`run` at a time works on a repo.
 
 `approve`, `rework`, `plan` and `run` fetch the base branch from `origin`.
 `plan`, `approve` and `run` run the gates on a base commit only if no job has
@@ -259,7 +261,7 @@ and `factory status` shows the one the job is in, as `working (pass 2, verify)`.
    what failed: a worker sees no gate output.
 2. **work**: each piece is done by one worker, a model on `models.worker`, in its
    own clone of the task repository, `workers/<k>/`. At most `limits.workers`
-   workers run at a time, and each is held to `limits.step-timeout` and
+   workers of a job run at a time, and each is held to `limits.step-timeout` and
    `limits.step-turns`. A worker commits its work on its own branch. One that
    commits nothing, leaves files uncommitted, says it is stuck, or fails has its
    piece left out of the merge. The job does not stop for it: the manager's next
@@ -283,7 +285,10 @@ and `factory status` shows the one the job is in, as `working (pass 2, verify)`.
    configuration, swallowed errors, and a new failure, in a file the job changed,
    of a gate that the plan sets aside with `not this task`. Old failures of such
    a gate, and fixes of them, do not count. What it finds is in
-   `passes/<n>/integrity.md`. It is a second layer on top of the gates and the
+   `passes/<n>/integrity.md`. A verdict is of one commit. The manager is asked
+   again if the verify of the same pass ends with another commit, and not
+   asked again for a commit that it judged already, also after a run was
+   stopped. It is a second layer on top of the gates and the
    protected paths, and replaces neither. The reviewers are not given a section on
    the gates that the plan sets aside: that rule is the integrity check's.
 6. **review**: the reviewers read the commit that passed, and each gives a
@@ -300,6 +305,13 @@ says so.
 
 A gate that the plan sets aside with `not this task` runs, and its output is
 kept, but it fails no pass.
+
+A gate that was red and turns green on the base while the job is worked on
+becomes one that must pass. So does a gate that you add to `gates` in the
+config. Either way the job gets its full `limits.stall-passes` for it: the count
+of passes without progress starts afresh, since what was left to do before the
+gate counted is no best to hold the job to. No other change of the base does
+that.
 
 **Decisions.** Every decision of the manager is a line in `decisions.jsonl`: the
 time, the pass, the kind, and the decision as JSON. It is saved before the factory
@@ -343,22 +355,69 @@ Until then nothing of the job runs.
 
 Your notes go to the manager's next decision, and to the workers it then starts:
 a note of `factory rework`, what a PR says, and a note from the `tui`'s steer line.
+A note is cleared only once a worker or the manager has read it: a run that was
+stopped before a worker started leaves it for the next one.
 See [Watching and steering](#watching-and-steering).
+
+## Jobs at once
+
+`run` works on up to `limits.tasks` jobs at once (3 by default). It reads the
+limit when it starts: to change it, stop the run and start another. A slot is
+for one step of one job. When a step ends, the oldest job that has something to
+do gets the slot. A job that you approve while the run is going starts in a free
+slot, and does not wait for the steps that are running. A job that gets stuck
+frees its slot.
+
+Each job may have up to `limits.workers` workers at once. With the defaults that
+is 3 jobs of 4 workers, so up to 12 agents at the same time, and as many
+requests to the gateway. That is a load for your machine, for your network and
+for the gateway's rate limit. A step that the gateway rate-limits waits and
+tries again, within its time limit. If the machine is too small, or the gateway
+too slow, lower `limits.tasks` or `limits.workers`.
+
+**The gates of different jobs run at the same time, on one machine.** Each runs
+in its own checkout, but nothing else is kept apart. A gate that uses a fixed port, a
+database that all jobs share, or a cache or temporary directory with a fixed
+name can fail because another job's gate uses it. The factory cannot tell that
+from a real failure. For such a repo, set `limits.tasks: 1`, or make the gate
+pick its own port or directory, for example from a variable of its own checkout.
+
+Two jobs that change the same files do not see each other. The second one meets
+the first when its PR is merged: then the base has moved, the job is merged with
+it in its next verify, and its manager is told of the conflict.
+
+The factory writes to your repository only to fetch the base branch and to push
+a job's branch. Two such writes at the same moment would make git refuse the
+second one, so a lock keeps them apart, between the jobs of a run and between
+factory processes: the second waits for the first. The lock is the file
+`owner-repo.lock`, see [Where files are](#where-files-are).
+
+What is not a job's fault halts the whole run, see
+[Limits and cost](#limits-and-cost). It stops every job where it is. None of
+them is stuck by it, and the next `run` goes on with them. If several steps fail
+for such reasons together, the run says the first as its reason, and the others
+on its output as "this went wrong, too". Ctrl-C stops all of them in the same
+way.
 
 ## Watching and steering
 
 `factory tui` is the same binary, run in a terminal. It needs `BOB_API_KEY` and
 shows the jobs live: their stages and tokens, then the open job's agent turns.
-It embeds the engine, so the run it starts is its own.
+It embeds the engine, so the run it starts is its own. That run works on several
+jobs at once, so several jobs can be live in the jobs view. You see the agent
+turns of the one job you have open, and a note goes to that job.
 
 In the jobs view, `r` starts a run and `s` stops it, the arrow keys choose a
 job, `enter` opens it, `g` opens the ready gate, `m` the memory, and `q` quits.
 
 The job view lists each pass: the manager's decisions, each with its kind and a
 one-line summary from `decisions.jsonl`, the workers with their pieces'
-instructions, and the reviewers. It replays them from their JSONL transcripts
-(`passes/<n>/manager-<kind>.jsonl`, `worker-<k>.jsonl` and
-`review-<name>.jsonl`, and `plan-events.jsonl` at the job's top), and shows a
+instructions and, for the pass that the workers are of, the tokens of each
+(`piece: <instruction> (<n> tokens)`), and the reviewers. It replays them from
+their JSONL transcripts (`passes/<n>/manager-<kind>.jsonl`, `worker-<k>.jsonl`
+and `review-<name>.jsonl`, and `plan-events.jsonl` at the job's top; an
+integrity check has one for each commit it judged,
+`manager-integrity-<12 characters of the commit>.jsonl`), and shows a
 running step's model calls, tool calls and tool results as they happen. While
 the job is `working`, the steer line, "note for the manager's next decision", is
 open: type a note and press `enter`, and it is queued for the manager's next
@@ -422,7 +481,7 @@ commits nothing.
       - task lint
     reviewers: [spec, concurrency, security]
     models: { manager: premium-shell, worker: premium-shell }
-    limits: { workers: 4, stall-passes: 3, step-timeout: 45m, step-turns: 200 }
+    limits: { tasks: 3, workers: 4, stall-passes: 3, step-timeout: 45m, step-turns: 200 }
     # A job changes these only if its plan allows it. .factory.yml, .factory/ and .github/workflows/ are always protected.
     # Taskfile.yml: the gates run its tasks
     protected: [Taskfile.yml]
@@ -457,7 +516,8 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | `models.worker` | none, it is required | the model the workers run on |
 | `models.reviewer` | the manager's model | the model every reviewer runs on |
 | `auto-publish` | `false` | whether a run opens the PR as soon as the gates and reviewers pass, without stopping at `ready` |
-| `limits.workers` | `4` | the most pieces of work one pass may split into; at least 1 |
+| `limits.tasks` | `3` | how many jobs one `run` works on at once; at least 1; read when the run starts, so a change counts from the next `run` |
+| `limits.workers` | `4` | the most pieces of work one pass may split into, and so the most workers a job has at once; at least 1 |
 | `limits.stall-passes` | `3` | how many passes in a row without progress make a job stuck; at least 1 |
 | `limits.step-timeout` | `45m` | how long each agent step, and each gate, may take |
 | `limits.step-turns` | `200` | how many model responses one agent step may take |
@@ -609,8 +669,11 @@ manager is told why. The job is stuck only when the manager cannot go on, or aft
 Nothing stops on tokens. The factory counts them, as the gateway reports them on
 every response: prompt and completion tokens, cache hits included. `COST` in the
 status table and `TOKENS` in the `tui` are what the job has used in total: a
-request that failed before it reported usage is not in it. `step-turns` bounds
-how many model responses a step may take, `step-timeout` bounds its wall clock,
+request that failed before it reported usage is not in it. The tokens of each
+worker are counted on their own: `factory show` prints, under `workers of pass
+<n>:`, each piece's state, tokens and instruction, and the `tui` shows the
+tokens beside the piece in the job view. `step-turns` bounds how many model
+responses a step may take, `step-timeout` bounds its wall clock,
 and `limits.stall-passes` how many passes may go by without progress. The two
 limits on a step hold for the manager's decisions and the workers alike. A worker
 that was stopped starts afresh the next time, with its piece: what it did in its
@@ -628,7 +691,8 @@ fails. A step is tried once more. What is not a job's fault halts the whole run
 and leaves every job as it was: no key or credit, no network, a `gh` login that
 has expired, a push or PR that fails on this machine and not at `origin` or
 GitHub, as on a full disk. The run also halts when two jobs in a row got stuck
-because the gateway failed, since that may not be because of them.
+because the gateway failed, since that may not be because of them. In a row is
+the order in which their steps end, and jobs that run at once end in any order.
 
 | Exit code | Meaning |
 |---|---|
@@ -656,19 +720,24 @@ directory has:
 - `workers/<k>/`: the clone of the worker of piece `k`, made with
   `git clone --shared` from `task/`. The factory takes a worker's branch with a
   fetch and runs no git of its own in the clone. The clone is removed once its
-  piece is merged, failed, dropped or done again by another piece.
+  piece is merged, failed, dropped or done again by another piece. If it cannot be
+  removed, the run warns and goes on.
 - `passes/<n>/`: what pass `n` did. What each worker said (`worker-<k>.md`), the
   output of the gates (`gates/`), `findings.md` when the verify found something
   (a red gate, for one), `integrity.md` when the integrity check found something,
   `reviews.json` when a reviewer wants changes, each reviewer's review, and the
-  steps' transcripts (`manager-next.jsonl`, `manager-integrity.jsonl`,
-  `manager-conflict-<k>.jsonl`, `worker-<k>.jsonl`, `review-<name>.jsonl`)
+  steps' transcripts (`manager-next.jsonl`,
+  `manager-conflict-<k>.jsonl`, `worker-<k>.jsonl`, `review-<name>.jsonl`), and
+  `manager-integrity-<first 12 characters of the commit>.jsonl` for each commit
+  that the integrity check judged
 - `agents/<name>/`: the agent's `memory.md` and the harness's `log.md`
 - `verify/`, where the factory checks the work in a fresh checkout
 
 The memory that every job of the repo shares is under the repo's state
 directory, beside the job directories: `memory/repo.md` and
-`memory/learned.jsonl`.
+`memory/learned.jsonl`. So is `owner-repo.lock`, the lock that keeps two writes
+to your repository apart, see [Jobs at once](#jobs-at-once). It is an empty
+file that stays; do not delete it while a factory command works.
 
 The runs of the gates on the base are there too, in `base-gates/`: one directory
 for each base commit and gate list, with each gate's output and result. Jobs

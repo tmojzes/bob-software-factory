@@ -1,6 +1,6 @@
 # Managed tasks for any repo: design
 
-Date: 2026-12-15. Status: draft, for the owner's approval.
+Date: 2026-12-15. Status: implemented, plans 1 to 4.
 
 ## Intent
 
@@ -436,9 +436,11 @@ is updated to match.
 
 - An old config is refused with one message listing what to change. No
   automatic migration.
-- Jobs in the state folder from the previous version are listed by `status`
-  as `legacy`. `show` and `drop` work on them, and every other command
-  refuses them. *(My call: the job model changes too much to continue them.)*
+- Jobs in the state folder from the previous version were to be listed by
+  `status` as `legacy`, with `show` and `drop` working on them and every other
+  command refusing them. *(My call: the job model changes too much to continue
+  them.)* The listing was not built, because nobody had jobs of the old
+  version.
 - `docs/factory.md`, the README's factory section, and the skill are
   rewritten for the new model.
 

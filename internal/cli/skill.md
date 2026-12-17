@@ -23,7 +23,7 @@ Run these with the command tool, in the repo the user is in:
     factory show <id>            read the job's files, plan and gate table first
     factory approve <id>...      approve plans
     factory reject <id> "<why>"  have the plan written again, with your reason
-    factory run                  work through all approved jobs, oldest first
+    factory run                  work through all approved jobs, several at once
     factory status               list the jobs, and see which ones need you
     factory publish <id>...      open the PRs of ready jobs
     factory rework <id> ["note"] send a ready, open-PR or stuck job for another pass
@@ -38,6 +38,12 @@ workers do them in parallel, then the gates, an integrity check and the reviewer
 look at the result. `factory status` shows `working (pass N, phase)` and, after a
 pass, the gates that must pass and are still red. `factory show` prints the path
 of `decisions.jsonl` and the manager's last decision.
+
+`factory run` works on up to `limits.tasks` jobs at once (3 by default), the
+oldest first, so `factory status` can show several jobs as `working`. That is
+normal. If the gates of a repo cannot run side by side, because they share a port
+or a database, `limits.tasks: 1` in the config makes the run work on a single
+job. Suggest it to the user; do not edit the config yourself.
 
 ## Rules
 

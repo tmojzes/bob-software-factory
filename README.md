@@ -121,7 +121,7 @@ factory/
 
 ## The `factory` Program
 
-A separate command-line program for any git repo. Ordinary code, not an agent, decides what happens next: Bob writes the plan, you approve it, a manager runs the job in passes (workers do its pieces in parallel, until the repo's own gates, an integrity check and the reviewers pass, or it stalls), and a pull request is opened. For a repo that will not take its config file, you can keep the config outside the repo with `factory init --local`. The factory can also be driven from inside a Bob session: `factory skill` installs the skill for it. See the [Inside Bob](./docs/factory.md#inside-bob) section of [`docs/factory.md`](./docs/factory.md).
+A separate command-line program for any git repo. Ordinary code, not an agent, decides what happens next: Bob writes the plan, you approve it, a manager runs the job in passes (workers do its pieces in parallel, until the repo's own gates, an integrity check and the reviewers pass, or it stalls), and a pull request is opened. One `factory run` works on several jobs at once (`limits.tasks`, 3 by default). For a repo that will not take its config file, you can keep the config outside the repo with `factory init --local`. The factory can also be driven from inside a Bob session: `factory skill` installs the skill for it. See the [Inside Bob](./docs/factory.md#inside-bob) section of [`docs/factory.md`](./docs/factory.md).
 
 ---
 
