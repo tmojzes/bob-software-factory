@@ -211,25 +211,38 @@ func (e *Engine) takeWork(ctx context.Context, task *gitx.Checkout, clone *gitx.
 	return head, "", nil
 }
 
-// pieceOutcome saves what became of a piece.
+// pieceOutcome saves what became of a piece. Once that is final, the
+// worker's clone is no longer needed, and it is removed after the save: a
+// piece that is done is fetched from it again when it is merged, and one that
+// is done again gets a new piece with a clone of its own. The engine runs no
+// git in the clone; it only removes it.
 func (e *Engine) pieceOutcome(h *job.Handle, p *job.Piece, state, head, why string) error {
 	p.State, p.Head, p.Why = state, head, why
-	return h.Save()
+	if err := h.Save(); err != nil {
+		return err
+	}
+	if state == pieceTodo || state == pieceDone {
+		return nil
+	}
+	return gitx.RemoveTree(e.workerPath(h.Job.ID, p.K))
 }
 
 // mergePhase merges the work of each piece that is done into the task
 // branch, in the order of the pieces, and saves the task head after each.
 // A piece whose work conflicts with what was merged before it is not merged:
 // the manager decides whether a new piece does it again on the merged head,
-// or it is dropped. It may be repeated at any point: what is merged already
-// is not merged again, and a decision that is saved is not asked again.
+// or it is dropped. It may be repeated at any point: what is saved as merged
+// is not merged again, a merge that was not saved is made again, and a
+// decision that is saved is not asked again.
 func (e *Engine) mergePhase(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	task, err := e.openTask(ctx, h, cfg)
 	if err != nil {
 		return err
 	}
-	// What an interrupted merge left.
-	if err := task.Renew(ctx); err != nil {
+	// What an interrupted merge left: a merge that was not finished, or one
+	// that was made and not saved. The task branch goes back to the task
+	// head, so a piece that does not merge on this run leaves nothing.
+	if err := task.Undo(ctx, h.Job.TaskHead); err != nil {
 		return err
 	}
 	// A conflict may add a piece, which waits for the next work phase.
@@ -260,11 +273,9 @@ func (e *Engine) mergePiece(ctx context.Context, h *job.Handle, cfg config.Confi
 		return e.pieceOutcome(h, p, pieceFailed, "", fmt.Sprintf("its branch moved from %s to %s after the worker finished", p.Head, got))
 	}
 
-	// Where the task branch was before this merge, as saved: a run that was
-	// stopped after it had merged may have left a merge that must not count.
+	// Where the task branch was before this merge, as saved: mergePhase has
+	// undone any merge that a stopped run made and did not save.
 	before := j.TaskHead
-	// Merged already, if a run that was stopped got that far: then this
-	// changes nothing.
 	conflict, err := task.MergeWork(ctx, p.Head, fmt.Sprintf("Merge piece %d of pass %d", p.K, j.Pass))
 	if err != nil {
 		if ctx.Err() != nil || !errors.Is(err, gitx.ErrClone) {

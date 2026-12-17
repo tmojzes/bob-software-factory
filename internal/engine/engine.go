@@ -839,7 +839,7 @@ func (e *Engine) stuckText(j job.Job, reason string, next job.Stage) string {
 	case at(job.PhaseNext):
 		fmt.Fprintf(&b, "- Try again and tell the manager what to do: %s. The manager reads the note when it decides the pass\n", note)
 	case at(job.PhaseWork):
-		fmt.Fprintf(&b, "- Try again and tell the workers what to do: %s. The workers read the note, as the job goes on with their pieces; the manager does not, until the next pass\n", note)
+		fmt.Fprintf(&b, "- Try again and tell the workers what to do: %s. The workers read the note, as the job goes on with their pieces\n", note)
 	case job.Queued:
 		fmt.Fprintf(&b, "- Try again and say what the plan is to be like: %s\n", note)
 	default:

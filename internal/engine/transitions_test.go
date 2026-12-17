@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/tmojzes/bob-software-factory/internal/decide"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
 )
@@ -166,6 +168,11 @@ func TestApproveEditedPlanOfApprovedJob(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 
+	// A run that halted may have saved a next decision of the pass, for the
+	// plan before.
+	if err := decide.Append(f.path(j.ID, "decisions.jsonl"), decide.Record{Time: time.Now(), Pass: 1, Kind: kindNext, Decision: []byte(`{"failures":{},"pieces":[{"instruction":"old"}]}`)}); err != nil {
+		t.Fatal(err)
+	}
 	changed := planText("Changed")
 	writeFile(t, f.path(j.ID, "plan.md"), changed)
 	if err := f.engine.Approve(t.Context(), j.ID); err != nil {
@@ -175,9 +182,12 @@ func TestApproveEditedPlanOfApprovedJob(t *testing.T) {
 	if got.Stage != job.Approved || got.PlanHash != hashOf(changed) {
 		t.Errorf("job = %+v", got)
 	}
-	// No run has started it, so it is still in its first pass.
-	if got.Progress != nil || got.Pass != 1 || got.Cost != tokens(1.5) {
+	// A new pass, so that no decision for the plan before is used for it.
+	if got.Progress != nil || got.Pass != 2 || got.Cost != tokens(1.5) {
 		t.Errorf("job = %+v", got)
+	}
+	if _, ok, err := decide.Last(f.path(j.ID, "decisions.jsonl"), got.Pass, kindNext); ok || err != nil {
+		t.Errorf("the new pass has a decision already: %v, %v", ok, err)
 	}
 	contains(t, f.out.String(), "job 1: approved")
 }

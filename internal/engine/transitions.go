@@ -15,8 +15,8 @@ import (
 
 // Approve approves the plan as it is on disk, and renews the job's limits. A
 // stuck job, or one with an open PR, needs a plan that has changed since it was
-// approved. What such a job has done so far is kept, and it goes on with a new
-// pass. So does an approved job that no run has started yet.
+// approved. What such a job has done so far is kept. Every approval starts a
+// new pass, so that no decision made for the plan before is used.
 func (e *Engine) Approve(ctx context.Context, id int) error {
 	h, err := e.acquire(id)
 	if err != nil {
@@ -72,10 +72,9 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	}
 	hash = plan.Hash([]byte(md))
 
-	if !waits {
-		// A pass whose decision was made for another plan is over.
-		h.Job.Pass++
-	}
+	// A pass whose decision may have been made for another plan is over. That
+	// holds for an approved job too: a run that halted may have saved one.
+	h.Job.Pass++
 	h.Job.Stage, h.Job.Phase, h.Job.PlanHash = job.Approved, job.PhaseNext, hash
 	h.Job.StuckReason, h.Job.Next = "", ""
 	forgetResults(&h.Job)

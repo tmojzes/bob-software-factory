@@ -447,7 +447,7 @@ it, or else the branch you have checked out. Unknown keys are errors.
 | `gateway.profile` | `bob` | `bob` or `litellm`: which gateway, and with it the auth prefix, the path prefix and the fields the gateway rejects |
 | `gateway.base` | the `bob` profile's own URL (`https://api.us-east.bob.ibm.com`); for `litellm` none, so `BOB_GATEWAY_URL` is used | the gateway's root URL, without a trailing slash |
 | `gateway.user_agent` | the version of the `bob` on your `PATH`, or `bob-shell/2.1.0` | the `User-Agent` header |
-| `models.manager` | none, it is required | the model that writes the plan and reads the gates that failed |
+| `models.manager` | none, it is required | the model that writes the plan, reads the gates that failed, and makes the manager's decisions: the next pass, the integrity check and the choice about a conflict |
 | `models.worker` | none, it is required | the model the workers run on |
 | `models.reviewer` | the manager's model | the model every reviewer runs on |
 | `auto-publish` | `false` | whether a run opens the PR as soon as the gates and reviewers pass, without stopping at `ready` |
@@ -590,7 +590,7 @@ also gets what the PR says. Where it goes on depends on why:
 
 The manager reads notes when it decides a pass, so with a note a job that is stuck
 after the work phase starts a new pass. One that is stuck at the work phase goes
-on with its workers, who read the note; the manager does not, until the next pass.
+on with its workers, who read the note.
 If it got stuck at its plan, the note goes to who writes that. You can also edit
 the approved plan of a stuck job and `approve` it again.
 
@@ -649,7 +649,8 @@ directory has:
   factory writes it.
 - `workers/<k>/`: the clone of the worker of piece `k`, made with
   `git clone --shared` from `task/`. The factory takes a worker's branch with a
-  fetch and runs no git of its own in the clone.
+  fetch and runs no git of its own in the clone. The clone is removed once its
+  piece is merged, failed, dropped or done again by another piece.
 - `passes/<n>/`: what pass `n` did. What each worker said (`worker-<k>.md`), the
   output of the gates (`gates/`), `findings.md` when the verify found something
   (a red gate, for one), `integrity.md` when the integrity check found something,

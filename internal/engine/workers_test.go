@@ -151,8 +151,11 @@ func TestWorkerThatCommitsNothing(t *testing.T) {
 			t.Errorf("piece %d = %+v", p.K, p)
 		}
 	}
+	// A failed piece's clone is removed; a done one's waits for its merge.
+	f.clones(t, j)
 
 	j = f.merge(h)
+	f.clones(t, j)
 	if want := []string{pieceMerged, pieceFailed, pieceFailed, pieceFailed}; !slices.Equal(states(j), want) {
 		t.Fatalf("states = %q, job = %+v", states(j), j)
 	}
@@ -200,6 +203,7 @@ func TestPiecesThatConflict(t *testing.T) {
 			if !slices.Equal(states(j), want) {
 				t.Fatalf("states = %q, job = %+v", states(j), j)
 			}
+			f.clones(t, j)
 			contains(t, j.Pieces[1].Why, "conflict", "same.txt")
 			if redo {
 				p := j.Pieces[3]
@@ -249,6 +253,25 @@ func TestPiecesThatConflict(t *testing.T) {
 				t.Errorf("calls: %+v", calls(t))
 			}
 		})
+	}
+}
+
+// clones fails the test for a worker's clone that is there for a piece in a
+// final state, or is not there for a piece that is done.
+func (f *fixture) clones(t *testing.T, j job.Job) {
+	t.Helper()
+	for _, p := range j.Pieces {
+		there := exists(f.path(j.ID, fmt.Sprintf("workers/%d", p.K)))
+		switch p.State {
+		case pieceDone:
+			if !there {
+				t.Errorf("piece %d is done, and its clone is gone", p.K)
+			}
+		case pieceMerged, pieceFailed, pieceConflict, pieceDropped:
+			if there {
+				t.Errorf("piece %d is %s, and its clone is still there", p.K, p.State)
+			}
+		}
 	}
 }
 
@@ -356,5 +379,35 @@ func TestWorkersAreLimited(t *testing.T) {
 	}
 	if !slices.Equal(states(j), []string{pieceDone, pieceDone}) {
 		t.Errorf("job = %+v", j)
+	}
+}
+
+// A run that merged a piece and was stopped before it saved the task head
+// leaves the merge in the task branch. If the piece then fails to merge on
+// the rerun, that merge must not stay, or the verify would take it.
+func TestMergeAfterACrashUndoesTheUnsavedMerge(t *testing.T) {
+	f := newFixture(t)
+	h, approved, planMD := f.working("Write a.txt")
+	f.rules(worker("Write a.txt", answer{Sh: commits("a.txt", "a"), Final: "done"}))
+	j := f.work(h, approved, planMD)
+	task := f.path(1, "task")
+	// The merge of the run that was stopped.
+	git(t, task, "merge", "--quiet", "--no-ff", "--no-edit", j.Pieces[0].Head)
+	// The worker's branch moved after it finished.
+	clone := f.path(1, "workers/1")
+	writeFile(t, filepath.Join(clone, "b.txt"), "b")
+	git(t, clone, "add", "b.txt")
+	git(t, clone, "commit", "--quiet", "-m", "b")
+
+	j = f.merge(h)
+	if !slices.Equal(states(j), []string{pieceFailed}) {
+		t.Fatalf("job = %+v", j)
+	}
+	contains(t, j.Pieces[0].Why, "its branch moved")
+	if head := git(t, task, "rev-parse", "HEAD"); head != j.TaskHead {
+		t.Errorf("the task branch is at %s, the job's task head is %s", head, j.TaskHead)
+	}
+	if got := git(t, task, "ls-files"); strings.Contains(got, "a.txt") {
+		t.Errorf("the failed piece's work is in the task branch:\n%s", got)
 	}
 }
