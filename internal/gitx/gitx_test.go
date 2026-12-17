@@ -1101,25 +1101,20 @@ func TestPushFailsLocally(t *testing.T) {
 }
 
 // A push that is cancelled in its set-up has not failed on this machine: it
-// was only stopped.
+// was only stopped. Its set-up starts by waiting for the owner's lock.
 func TestPushCancelledInItsSetUp(t *testing.T) {
 	f := newFixture(t)
 	c := f.clone()
 	commit(t, c.Dir, "a.txt", "a\n")
 	started := filepath.Join(f.root, "started")
-	// Git runs it when the job's commit has been fetched.
-	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "reference-transaction"),
-		"test \"$1\" = committed && grep "+jobRefs+" >/dev/null || exit 0\ntouch '"+started+"'; exec sleep 60\n")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go func() {
-		for ctx.Err() == nil {
-			if _, err := os.Stat(started); err == nil {
-				cancel()
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
+	f.owner.Lock = func(ctx context.Context) (func(), error) {
+		writeFile(t, started, "")
+		cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	err := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job, "")
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrLocal) {
 		t.Errorf("got %v", err)
@@ -1239,6 +1234,56 @@ func TestPushRunsNoCheckoutHook(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The owner's hooks run for a push only. Fetching, forgetting and fetching
+// the base into a checkout run none in the owner's repository.
+func TestOwnerHooksRunOnlyForAPush(t *testing.T) {
+	f := newFixture(t)
+	ran, pushed := filepath.Join(f.root, "ran"), filepath.Join(f.root, "pushed")
+	hooks := filepath.Join(f.owner.Dir, ".git", "hooks")
+	writeScript(t, filepath.Join(hooks, "reference-transaction"), "cat >>'"+ran+"'\n")
+	writeScript(t, filepath.Join(hooks, "pre-push"), "echo push >>'"+pushed+"'\n")
+	noHook := func(what string) {
+		t.Helper()
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatalf("%s ran the hook:\n%s", what, readFile(t, ran))
+		}
+	}
+
+	f.upstream("new.txt", "new\n")
+	f.fetch()
+	noHook("Fetch")
+	git(t, f.other, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+	git(t, f.other, "push", "--quiet", "origin", "HEAD:refs/heads/factory/2-theirs")
+	if _, err := f.owner.FetchBranch(t.Context(), "factory/2-theirs"); err != nil {
+		t.Fatal(err)
+	}
+	noHook("FetchBranch")
+	if _, err := f.checkout().FetchBase(t.Context(), f.owner, "main"); err != nil {
+		t.Fatal(err)
+	}
+	noHook("FetchBase")
+
+	c := f.clone()
+	commit(t, c.Dir, "a.txt", "a\n")
+	if err := f.push(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, pushed); got != "push\n" {
+		t.Errorf("the push hook ran %q", got)
+	}
+	// The fetch before the push is not the push.
+	if _, err := os.Stat(ran); err == nil && strings.Contains(readFile(t, ran), "refs/factory/") {
+		t.Errorf("the hook saw the owner's refs:\n%s", readFile(t, ran))
+	}
+	if err := os.RemoveAll(ran); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.owner.Forget(t.Context(), job, c.Dir); err != nil {
+		t.Fatal(err)
+	}
+	noHook("Forget")
 }
 
 func TestHas(t *testing.T) {

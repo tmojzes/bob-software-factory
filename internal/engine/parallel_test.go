@@ -249,7 +249,8 @@ func TestHaltStopsEveryJob(t *testing.T) {
 		"deciding its pass": {runtime.Manager, answer{Final: onePiece.Final, Delay: time.Minute}, job.PhaseNext},
 		"in its gates":      {want: job.PhaseVerify},
 		"in its review":     {runtime.Reviewer("spec"), answer{Final: pass, Delay: time.Minute}, job.PhaseReview},
-		// While its commit is fetched into the owner's repository.
+		// While it waits for the owner's lock, to fetch its commit into the
+		// owner's repository.
 		"preparing its push": {want: job.Publishing},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -262,9 +263,15 @@ func TestHaltStopsEveryJob(t *testing.T) {
 			rules := []rule{{Match: of(1, runtime.Worker(1)), Responses: []answer{{Stderr: noKey, NoResult: true, Exit: 1}}}}
 			switch {
 			case c.want == job.Publishing:
-				f.hook(filepath.Join(f.owner, ".git", "hooks", "reference-transaction"),
-					"test \"$1\" = committed && grep refs/factory/jobs/factory/2- >/dev/null && test ! -e '"+started+"' || exit 0\n"+
-						"touch '"+started+"'; sleep 60\n")
+				f.onOwnerLock(func(ctx context.Context) error {
+					// Once the job has saved that it is pushing.
+					if j, err := f.engine.Store.Get(2); err != nil || j.PushingHead == "" || exists(started) {
+						return nil
+					}
+					writeFile(t, started, "")
+					<-ctx.Done()
+					return ctx.Err()
+				})
 			case c.agent == "":
 				writeFile(t, f.path(2, "hold"), "")
 			default:

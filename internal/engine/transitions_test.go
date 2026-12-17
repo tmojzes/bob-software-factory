@@ -196,14 +196,8 @@ func TestApproveKeepsStuckFileUntilSaved(t *testing.T) {
 	f := newFixture(t)
 	j := f.planReady(planText("T"))
 	writeFile(t, f.path(j.ID, "stuck.md"), "stuck")
-	// A hook of the fetch makes saving fail after the job was read.
-	hook := filepath.Join(f.owner, ".git", "hooks", "reference-transaction")
-	file := f.path(j.ID, "job.json")
-	writeFile(t, hook, "#!/bin/sh\n[ -d '"+file+"' ] || { rm '"+file+"' && mkdir '"+file+"'; }\n")
-	if err := os.Chmod(hook, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f.upstream("new.txt", "something to fetch")
+	// The fetch makes saving fail after the job was read.
+	f.onOwnerLock(f.jobFileIsDirectory(j.ID))
 	if err := f.engine.Approve(t.Context(), j.ID); err == nil || !strings.Contains(err.Error(), "job.json") {
 		t.Errorf("err = %v", err)
 	}

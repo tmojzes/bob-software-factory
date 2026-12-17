@@ -317,6 +317,36 @@ func ownerOf(dir string, store *job.Store) gitx.Owner {
 	}}
 }
 
+// onOwnerLock has before run each time the owner's repository is about to be
+// written to, with the owner's lock not yet taken. The owner's hooks run for
+// a push only, so this is what a test hooks into the owner's fetches. If
+// before fails, so does taking the lock. Call it before the engine runs.
+func (f *fixture) onOwnerLock(before func(ctx context.Context) error) {
+	f.t.Helper()
+	lock := f.engine.Owner.Lock
+	f.engine.Owner.Lock = func(ctx context.Context) (func(), error) {
+		if err := before(ctx); err != nil {
+			return nil, err
+		}
+		return lock(ctx)
+	}
+}
+
+// jobFileIsDirectory is for onOwnerLock: it makes saving the job fail, as its
+// file is gone, and a directory is there.
+func (f *fixture) jobFileIsDirectory(id int) func(context.Context) error {
+	file := f.path(id, "job.json")
+	return func(context.Context) error {
+		if fi, err := os.Stat(file); err == nil && fi.IsDir() {
+			return nil
+		}
+		if err := os.Remove(file); err != nil {
+			return err
+		}
+		return os.Mkdir(file, 0o700)
+	}
+}
+
 func fixtureAt(t *testing.T, root string) *fixture {
 	return &fixture{
 		t:      t,

@@ -510,6 +510,7 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 	if err != nil {
 		return local(ctx, err)
 	}
+	// Unlike every other command, git push has the owner's hooks.
 	if push.hooks, err = o.relativeHooks(ctx); err != nil {
 		return local(ctx, err)
 	}
@@ -531,9 +532,8 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 			return o.removeWorktree(ctx, push.dir)
 		})))
 	}()
-	add := o.repo()
 	// A hook for checkouts may take longer than adding a worktree may.
-	add.hooks = os.DevNull
+	add := o.repo()
 	if _, err := add.output(ctx, "worktree", "add", "--quiet", "--detach", push.dir, commit); err != nil {
 		return local(ctx, err)
 	}
@@ -575,13 +575,16 @@ func (r repo) has(ctx context.Context, commit string) (bool, error) {
 // Git would look for it in the worktree it runs in, where the job could
 // have replaced the owner's hooks.
 func (o Owner) relativeHooks(ctx context.Context) (string, error) {
-	res, err := o.repo().run(ctx, "config", "--type=path", "--get", "core.hooksPath")
+	// It reads the setting, so it must not have the one that no hook runs by.
+	r := o.repo()
+	r.hooks = ""
+	res, err := r.run(ctx, "config", "--type=path", "--get", "core.hooksPath")
 	if err != nil {
 		return "", err
 	}
 	path := strings.TrimSuffix(res.Stdout, "\n")
 	if res.ExitCode != 0 && res.ExitCode != 1 {
-		return "", o.repo().failure(res, "config")
+		return "", r.failure(res, "config")
 	}
 	if path == "" || filepath.IsAbs(path) {
 		return "", nil
@@ -920,7 +923,9 @@ type repo struct {
 	secrets []string
 }
 
-func (o Owner) repo() repo { return repo{dir: o.Dir} }
+// repo is the owner's repository, where no hook runs. Only git push runs the
+// owner's hooks: Push sets them for it.
+func (o Owner) repo() repo { return repo{dir: o.Dir, hooks: os.DevNull} }
 
 // output runs git and returns what it prints. A non-zero exit is an error.
 func (r repo) output(ctx context.Context, args ...string) (string, error) {

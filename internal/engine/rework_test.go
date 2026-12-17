@@ -638,10 +638,8 @@ func TestReworkCancelled(t *testing.T) {
 func TestReworkKeepsStuckFileUntilSaved(t *testing.T) {
 	f := newFixture(t)
 	f.stuckJob(at(job.PhaseNext))
-	// A hook of the fetch makes saving fail after the job was read.
-	file := f.path(1, "job.json")
-	f.hook(filepath.Join(f.owner, ".git", "hooks", "reference-transaction"), "[ -d '"+file+"' ] || { rm '"+file+"' && mkdir '"+file+"'; }\n")
-	f.upstream("new.txt", "something to fetch")
+	// The fetch makes saving fail after the job was read.
+	f.onOwnerLock(f.jobFileIsDirectory(1))
 	if err := f.engine.Rework(t.Context(), 1, ""); err == nil || !strings.Contains(err.Error(), "job.json") {
 		t.Errorf("err = %v", err)
 	}
