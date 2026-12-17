@@ -63,6 +63,7 @@ func TestNothingInTheCloneFakesAPass(t *testing.T) {
 				sameName(t, "\u00e9", "e\u0301")
 			}
 			f := newFixture(t)
+			f.keepClones()
 			f.checks(c.checks)
 			f.workers(answer{Sh: c.sh})
 			h := f.started(planText("T"))
@@ -351,6 +352,7 @@ func TestNothingIsFetchedLazily(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
+			f.keepClones()
 			victim := filepath.Join(f.owner, "mine.txt")
 			writeFile(t, victim, "the owner's notes\n")
 			f.workers(answer{Sh: "victim='" + victim + "' && " + sh})

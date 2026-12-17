@@ -61,7 +61,11 @@ func (e *Engine) Run(ctx context.Context) (err error) {
 	defer release() // keeps the lock from being garbage collected, too
 	e.openSteer()
 	// After the last job's handle is released, and before the run lock is.
-	defer func() { err = errors.Join(err, e.closeSteer()) }()
+	defer func() {
+		if kept := e.closeSteer(); kept != nil {
+			err = errors.Join(err, kept)
+		}
+	}()
 
 	r := run{Engine: e, busy: map[int]bool{}, unproven: map[int]bool{}}
 	cfg, err := e.loadConfig(ctx)

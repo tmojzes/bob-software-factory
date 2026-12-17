@@ -256,6 +256,12 @@ func TestPiecesThatConflict(t *testing.T) {
 	}
 }
 
+// keepClones keeps the workers' clones whose pieces are final, for a test
+// that looks into them afterwards.
+func (f *fixture) keepClones() {
+	f.engine.removeClone = func(string) error { return nil }
+}
+
 // clones fails the test for a worker's clone that is there for a piece in a
 // final state, or is not there for a piece that is done.
 func (f *fixture) clones(t *testing.T, j job.Job) {

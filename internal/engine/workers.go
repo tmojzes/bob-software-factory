@@ -224,7 +224,11 @@ func (e *Engine) pieceOutcome(h *job.Handle, p *job.Piece, state, head, why stri
 	if state == pieceTodo || state == pieceDone {
 		return nil
 	}
-	return gitx.RemoveTree(e.workerPath(h.Job.ID, p.K))
+	remove := e.removeClone
+	if remove == nil {
+		remove = gitx.RemoveTree
+	}
+	return remove(e.workerPath(h.Job.ID, p.K))
 }
 
 // mergePhase merges the work of each piece that is done into the task

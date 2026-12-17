@@ -13,8 +13,10 @@ import (
 	"testing"
 
 	"github.com/tmojzes/bob-software-factory/internal/check"
+	"github.com/tmojzes/bob-software-factory/internal/gitx"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
+	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
 func TestChecksPass(t *testing.T) {
@@ -601,14 +603,42 @@ func TestNothingIsWrittenInTheWorkersClone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.workers(answer{Sh: c.sh})
+			// The clone as the worker left it.
+			clone := f.path(1, "workers/1")
+			var before map[string]string
+			real := f.engine.Runner
+			f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+				res, err := real.Run(ctx, r)
+				if r.Dir == clone {
+					before = contentOf(t, clone)
+				}
+				return res, err
+			})
+			// It is the same when its piece is final and it is removed, and
+			// for as long as it is there.
+			same := func() {
+				if after := contentOf(t, clone); !maps.Equal(before, after) {
+					t.Errorf("before:\n%q\nafter:\n%q", before, after)
+				}
+			}
+			removed := false
+			f.engine.removeClone = func(dir string) error {
+				if dir == clone {
+					same()
+					removed = true
+				}
+				return gitx.RemoveTree(dir)
+			}
 			h := f.started(planText("T"))
 			f.steps(h, job.PhaseMerge)
 			f.upstream("theirs.txt", "theirs")
 			git(t, f.owner, "config", "user.name", "New Name")
-			before := contentOf(t, f.path(1, "workers/1"))
 			f.steps(h, c.want)
-			if after := contentOf(t, f.path(1, "workers/1")); !maps.Equal(before, after) {
-				t.Errorf("before:\n%q\nafter:\n%q", before, after)
+			if before == nil {
+				t.Fatal("the worker did not run in the clone")
+			}
+			if !removed {
+				same()
 			}
 		})
 	}

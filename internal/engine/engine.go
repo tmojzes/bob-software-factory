@@ -107,6 +107,10 @@ type Engine struct {
 	// steered holds the owner's notes for each job's next decision.
 	steered map[int]*steerNotes
 
+	// removeClone removes a worker's clone whose piece is final, or is nil
+	// for gitx.RemoveTree. A test sets it to look at the clone first.
+	removeClone func(dir string) error
+
 	// busMu guards bus, which reviewers call at once: a step's events reach
 	// the viewer from the step's own goroutine, and a reviewer group has
 	// several.
