@@ -144,8 +144,9 @@ func workerFile(k int, ext string) string {
 }
 
 // workDone records what the worker of a piece did: its cost, which is the
-// piece's tokens too, and whether its piece is done or failed. A piece whose worker was stopped stays pending, and
-// so does one for which there is an error, which stops the phase.
+// piece's tokens too, and whether its piece is done or failed. A piece whose
+// worker was stopped stays pending, and so does one for which there is an
+// error, which stops the phase.
 func (e *Engine) workDone(ctx context.Context, h *job.Handle, task *gitx.Checkout, clone *gitx.Clone, p *job.Piece, res runtime.Result, stepErr error, stopped bool) error {
 	j := &h.Job
 	agent := runtime.Worker(p.K)

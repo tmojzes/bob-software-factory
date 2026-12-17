@@ -337,7 +337,7 @@ func TestAgentViewShowsAPieceDoneAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j.Stage, j.Pass = job.Working, 2
+	j.Stage, j.Pass, j.PiecesPass = job.Working, 2, 2
 	j.Pieces = []job.Piece{
 		{K: 1, Instruction: "Write one", State: "merged", Tokens: 12345},
 		{K: 2, Instruction: "Write two", State: "conflict", Tokens: 700},
@@ -370,5 +370,50 @@ func TestAgentViewShowsAPieceDoneAgain(t *testing.T) {
 			t.Fatalf("no %q after the first %d bytes of:\n%s", want, at, view)
 		}
 		at += i + len(want)
+	}
+}
+
+// A job that has gone on to the next pass keeps the pieces of the pass
+// before. Its view lists them as the workers of that pass, with their
+// figures, and no worker for the new pass, which the manager has not decided.
+// It is so too while a run is in the new pass.
+func TestAgentViewOfAPassWithoutADecisionYet(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.Add("retry downloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Stage, j.Pass, j.PiecesPass = job.Working, 2, 1
+	j.Pieces = []job.Piece{{K: 1, Instruction: "Write one", State: "merged", Tokens: 12345}}
+	dir := store.PassDir(j.ID, 1)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := decide.Record{Pass: 1, Kind: "next", Decision: json.RawMessage(`{"pieces":[{"instruction":"Write one"}]}`)}
+	if err := decide.Append(filepath.Join(store.Dir(j.ID), "decisions.jsonl"), r); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := runtime.OpenTranscript(filepath.Join(dir, "worker-1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.AppendEvent(runtime.Event{Kind: "final", Text: "one is written."}); err != nil {
+		t.Fatal(err)
+	}
+	for _, running := range []bool{false, true} {
+		var m agentModel
+		m.attach(store, j, running)
+		view := m.View()
+		for _, want := range []string{"worker 1, pass 1", "piece: Write one (12345 tokens)", "one is written."} {
+			if !strings.Contains(view, want) {
+				t.Errorf("running %v: no %q in:\n%s", running, want, view)
+			}
+		}
+		if strings.Contains(view, "pass 2 ==") {
+			t.Errorf("running %v: a step of pass 2 in:\n%s", running, view)
+		}
 	}
 }

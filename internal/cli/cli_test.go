@@ -878,7 +878,7 @@ func TestShowPrintsTheLastDecision(t *testing.T) {
 func TestShowPrintsTheWorkers(t *testing.T) {
 	f := newFixture(t)
 	f.add("retry downloads", job.Working, func(j *job.Job) {
-		j.Pass, j.Phase, j.Cost = 2, job.PhaseMerge, 13145
+		j.Pass, j.PiecesPass, j.Phase, j.Cost = 2, 2, job.PhaseMerge, 13145
 		j.Pieces = []job.Piece{
 			{K: 1, Instruction: "fix the parser\nand keep its tests", State: "merged", Tokens: 12345},
 			{K: 2, Instruction: "fix the\x1b[31m linter", State: "failed", Tokens: 800},
@@ -896,6 +896,22 @@ func TestShowPrintsTheWorkers(t *testing.T) {
 	if got := f.want(0, "show", "2").stdout; strings.Contains(got, "workers of pass") {
 		t.Errorf("a job without pieces:\n%s", got)
 	}
+}
+
+// A job in a new pass keeps the pieces of the pass before, until the manager
+// has decided. show says whose they are, also for a job that is not working.
+func TestShowSaysWhichPassTheWorkersAreOf(t *testing.T) {
+	f := newFixture(t)
+	f.add("retry downloads", job.Working, func(j *job.Job) {
+		j.Pass, j.PiecesPass, j.Phase = 2, 1, job.PhaseNext
+		j.Pieces = []job.Piece{{K: 1, Instruction: "fix the parser", State: "merged", Tokens: 12345}}
+	})
+	contains(t, f.want(0, "show", "1").stdout, "workers of pass 1:\n- worker 1 (merged): 12345 tokens, fix the parser\n")
+	f.add("stuck", job.Stuck, func(j *job.Job) {
+		j.Pass, j.PiecesPass = 3, 2
+		j.Pieces = []job.Piece{{K: 1, Instruction: "fix the linter", State: "failed", Tokens: 8}}
+	})
+	contains(t, f.want(0, "show", "2").stdout, "workers of pass 2:\n- worker 1 (failed): 8 tokens, fix the linter\n")
 }
 
 // A job is in plan-ready after the manager changed the plan: show and status

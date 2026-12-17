@@ -606,6 +606,31 @@ func TestOnlyACleanGreenPassIsReviewed(t *testing.T) {
 	}
 }
 
+// The pieces are of the pass that the manager decided them in. A job that has
+// gone on to the next pass keeps them for the manager's prompt, and says whose
+// they are until the manager has decided again.
+func TestJobKnowsWhichPassItsPiecesAreOf(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"exit 1"`)
+	f.rules(
+		manager(onePiece, counting("exit 1")),
+		rule{Match: "ROLE: worker", Responses: []answer{{Sh: work}}},
+	)
+	h := f.started(planText("T"))
+	j := f.steps(h, job.PhaseWork)
+	if j.Pass != 1 || j.PiecesPass != 1 || len(j.Pieces) == 0 {
+		t.Fatalf("job = %+v", j)
+	}
+	j = f.steps(h, job.PhaseVerify, job.PhaseNext)
+	if j.Pass != 2 || j.PiecesPass != 1 || len(j.Pieces) == 0 {
+		t.Fatalf("before the decision of pass 2: job = %+v", j)
+	}
+	j = f.steps(h, job.PhaseWork)
+	if j.Pass != 2 || j.PiecesPass != 2 {
+		t.Errorf("after the decision of pass 2: job = %+v", j)
+	}
+}
+
 // A pass whose gates did not run does not reach the integrity check.
 func TestNoIntegrityCheckWithoutGates(t *testing.T) {
 	f := newFixture(t)

@@ -178,7 +178,7 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 			return e.stick(h, "the manager's new steps cannot be written into the plan: "+err.Error(), at(job.PhaseNext))
 		}
 	}
-	j.Pieces = make([]job.Piece, len(next.Pieces))
+	j.Pieces, j.PiecesPass = make([]job.Piece, len(next.Pieces)), j.Pass
 	for i, p := range next.Pieces {
 		j.Pieces[i] = job.Piece{K: i + 1, Instruction: p.Instruction, Area: p.Area, State: pieceTodo}
 	}

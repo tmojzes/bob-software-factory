@@ -133,7 +133,8 @@ func stepTranscripts(store *job.Store, j job.Job, running bool) []stepTranscript
 }
 
 // passSteps lists the steps of one pass of job j. A live pass has no paths. The
-// workers of the job's current pass are its pieces, with their tokens.
+// workers of the pass that the job's pieces are of come from them, with their
+// tokens.
 func passSteps(dir string, j job.Job, pass int, live bool, records []decide.Record) []stepTranscript {
 	entries, _ := os.ReadDir(dir) // no pass directory: no transcripts yet
 	var files []string
@@ -178,10 +179,12 @@ func passSteps(dir string, j job.Job, pass int, live bool, records []decide.Reco
 		}
 	}
 
-	// The workers. The job's own pieces are those of its current pass, with
-	// what each worker used, and a piece that was done again has its own
-	// instruction there. An earlier pass is known only by its decision.
-	counted := pass == j.Pass && len(j.Pieces) > 0
+	// The workers. The job's own pieces are those of the pass that the job
+	// says, which is not always its current one: the manager may have yet to
+	// decide that. They have what each worker used, and a piece that was done
+	// again has its own instruction there. Another pass is known only by its
+	// decision.
+	counted := pass == j.PiecesPass && len(j.Pieces) > 0
 	workers := slices.Clone(j.Pieces)
 	if !counted {
 		workers = nil
