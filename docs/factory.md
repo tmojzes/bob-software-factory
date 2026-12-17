@@ -61,6 +61,8 @@ will do.
     factory init --model ID      the same, with the manager and worker on model ID
     factory init --profile P     the same, for the gateway profile P (bob or litellm)
     factory add "<feature>"      queue a feature
+    factory add --after <id> "<feature>"
+                                 queue a feature that is planned once job <id> is merged
     factory plan                 run the gates on the base, then write the plan of every queued job
     factory show <id>            read the job's files, plan and gate table first
     factory approve <id>...      approve plans
@@ -76,7 +78,9 @@ will do.
 A usual day:
 
 1. `factory add "retry failed downloads"`, for each feature. Put `--` first if the
-   text starts with a dash.
+   text starts with a dash. If a feature builds on the work of a job whose PR is
+   not merged yet, use `factory add --after 1 "<feature>"`: see
+   [One job, one PR](#one-job-one-pr).
 2. `factory plan`. It runs every gate on the base branch first, once per base
    commit, so it takes as long as your gates take. The planner then writes the
    plan. Run `factory show 1`: it prints the path of the plan file, a gate
@@ -97,6 +101,24 @@ A usual day:
    `factory run`. The manager gets the review threads that are not resolved, the
    reviews, the conversation, the names of failed CI checks, and your note if you
    give one.
+
+### One job, one PR
+
+One task is one job, however large it is, and one job ends in one PR. Do not
+split a task into several jobs yourself: the job's manager splits the work into
+pieces, and its workers do them in parallel, pass after pass. Add several jobs
+only when you want several separate PRs.
+
+A job starts from the base branch, and it sees no other job's work until that
+job's PR is merged. A job added with `--after <id>` waits for that: `plan`
+leaves it `queued`, says `job N: waits for job M to be merged`, and plans it
+once job M is `done`. `plan` first asks `gh` about job M's PR, as `status` does,
+so a PR you merged a moment ago counts. `status`, `show` and the tui show such a
+job as `queued (after job M)`. `add --after` refuses a job that does not exist,
+or that was dropped or closed. If job M is dropped or closed later, the job can
+never be planned: `status` says so under NEEDS YOU, and you drop it, or add it
+again without `--after`. Only planning waits: a job that is planned already goes
+on as before.
 
 `run` ends when there is nothing left that it can work on. It starts with the
 oldest job, and works on up to `limits.tasks` jobs at once: see
@@ -216,7 +238,7 @@ commit, as after `base-gates/` is deleted, and a gate's state is not the plan's,
 
 | Stage | What it means | Needs you |
 |---|---|---|
-| `queued` | waits for its plan | |
+| `queued` | waits for its plan; `queued (after job M)` waits for job M to be merged first | drop it or add it again, if job M was dropped or closed |
 | `planning` | the gates run on the base, and the plan is written | |
 | `plan-ready` | the plan is written, or the base moved and a gate needs a choice | check the choices for red gates, approve plan |
 | `approved`, `rework` | waits for `run` | |
@@ -298,7 +320,11 @@ and `factory status` shows the one the job is in, as `working (pass 2, verify)`.
    protected paths, and replaces neither. The reviewers are not given a section on
    the gates that the plan sets aside: that rule is the integrity check's.
 6. **review**: the reviewers read the commit that passed, and each gives a
-   verdict.
+   verdict. A reviewer whose reply is a review without a usable verdict is not
+   asked to review again: it gets its own review back, with what was wrong,
+   and is asked for the verdict on it only. One whose step failed, or whose
+   reply was empty, is asked for the whole review again. Either way it is asked
+   at most twice.
 
 If a gate that must pass is red, the integrity check found something, or a
 reviewer asks for changes, the job goes on to the next pass, and the manager
@@ -621,7 +647,9 @@ checked and reviewed with it.
 `factory skill` installs a skill that lets a Bob session drive the daily loop
 for you. The session runs the commands, shows you the plans and the diff of a
 job at `ready`, and waits for your explicit approval before it approves,
-publishes or drops anything. It does nothing of that on its own.
+publishes or drops anything. It does nothing of that on its own. One request of
+yours is one job and one PR: the session does not split it into several jobs,
+and uses `--after` when you want a job that builds on another one.
 
 `factory skill` writes `~/.bob/skills/factory/SKILL.md`. It never overwrites
 what is there: to update, remove the directory and run `factory skill` again.
@@ -658,7 +686,7 @@ also gets what the PR says. Where it goes on depends on why:
 | the manager said it is stuck, or its new steps or plan could not be used | the manager's next decision |
 | the manager gave no usable decision twice, or failed or ran out of time or turns | that decision, again: the next one, the integrity check, or the choice about a conflict |
 | it changed a protected path | the manager's next decision; or name the path in the plan and approve that |
-| a reviewer gave no usable verdict, or failed or ran out of time or turns | the reviews of the same commit; those that are done are kept |
+| a reviewer gave no usable verdict twice, or failed or ran out of time or turns | the reviews of the same commit; those that are done are kept |
 | what the reviewers read was changed meanwhile | the reviews |
 | the checked commit cannot be taken from the verify directory | the gates |
 | the local config changed while the gates ran | the gates, once you have looked at the local config |
