@@ -177,12 +177,15 @@ func (r *run) advance(ctx context.Context, h *job.Handle) error {
 		// Its plan was never approved.
 		return r.reenter(h)
 	}
+	if err := r.finishPlan(*j); err != nil {
+		return halt(ctx, h, err)
+	}
 	current, err := r.planCurrent(ctx, h)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
 	if !current {
-		return r.toPlanReady(h, errPlanChanged.Error())
+		return r.toPlanReady(h, r.planChangedWhy(*j))
 	}
 	cfg, err := r.fetchedConfig(ctx, r.base)
 	if err != nil {

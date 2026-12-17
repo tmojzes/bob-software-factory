@@ -446,7 +446,7 @@ func TestCrashBeforeVerdictIsSaved(t *testing.T) {
 	h := f.started(planText("T"))
 	f.steps(h, job.PhaseVerify)
 	before := f.job(1)
-	j := f.steps(h, job.PhaseReview)
+	j := f.steps(h, job.PhaseIntegrity)
 	if !exists(f.path(1, "verify/leftover")) {
 		t.Fatal("the checks did not run in the checkout")
 	}
@@ -455,7 +455,7 @@ func TestCrashBeforeVerdictIsSaved(t *testing.T) {
 	if err := h.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if again := f.steps(h, job.PhaseReview); again.CheckedHead != j.CheckedHead || again.Pass != 1 {
+	if again := f.steps(h, job.PhaseIntegrity, job.PhaseReview); again.CheckedHead != j.CheckedHead || again.Pass != 1 {
 		t.Errorf("job = %+v", again)
 	}
 }
@@ -843,7 +843,7 @@ func TestMustPassRedGateFailsThePass(t *testing.T) {
 	// The manager reads the output itself, and counts failures only for
 	// the gate that must pass.
 	f.steps(h, job.PhaseWork)
-	asked := callsTo(t, "manager")[1].Prompt
+	asked := asked(t, askedNext)[1].Prompt
 	contains(t, asked, "### Failed: `false`", "exactly as written here:\n```\nfalse\n```\n")
 }
 

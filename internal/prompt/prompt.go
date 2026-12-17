@@ -102,12 +102,12 @@ func protectedLines(protected []string) string {
 // base and now, or "" if there are none. A diff beyond maxDiff bytes is cut at
 // a line, and the prompt says so. problem is empty on a first attempt; it says
 // what was wrong with the verdict of the one before.
-func Review(r review.Reviewer, planMD, diff, gateReport, notThisTask, problem string) string {
+func Review(r review.Reviewer, planMD, diff, gateReport, problem string) string {
 	kept := cutDiff(diff)
 	return render("review.tmpl", struct {
-		Name, Instructions, Plan, Report, NotThisTask, Diff, Problem string
-		Omitted                                                      int
-	}{r.Name, r.Instructions, planMD, gateReport, notThisTask, kept, problem, len(diff) - len(kept)})
+		Name, Instructions, Plan, Report, Diff, Problem string
+		Omitted                                         int
+	}{r.Name, r.Instructions, planMD, gateReport, kept, problem, len(diff) - len(kept)})
 }
 
 // Gates asks Bob to read the repository and propose its gates, for

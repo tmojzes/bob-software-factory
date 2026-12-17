@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,8 @@ import (
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/plan"
 	"github.com/tmojzes/bob-software-factory/internal/proc"
+	"github.com/tmojzes/bob-software-factory/internal/progress"
+	"github.com/tmojzes/bob-software-factory/internal/prompt"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
 
@@ -83,7 +87,7 @@ func TestOnePassToReady(t *testing.T) {
 	if n := len(f.nexts(1)); n != 1 {
 		t.Errorf("%d next decisions", n)
 	}
-	if len(callsTo(t, "worker")) != 1 || len(callsTo(t, "manager")) != 1 || len(callsTo(t, "reviewer")) != 3 {
+	if len(callsTo(t, "worker")) != 1 || len(asked(t, askedNext)) != 1 || len(asked(t, askedIntegrity)) != 1 || len(callsTo(t, "reviewer")) != 3 {
 		t.Errorf("calls = %+v", calls(t))
 	}
 	// The task branch is the commit that was checked.
@@ -108,11 +112,11 @@ func TestRedGateTakesAnotherPass(t *testing.T) {
 	if j.Stage != job.Ready || j.Pass != 2 {
 		t.Fatalf("job = %+v\n%s", j, f.out)
 	}
-	asked := callsTo(t, "manager")
-	if len(asked) != 2 {
-		t.Fatalf("manager calls = %+v", asked)
+	nexts := asked(t, askedNext)
+	if len(nexts) != 2 {
+		t.Fatalf("manager calls = %+v", nexts)
 	}
-	contains(t, asked[1].Prompt, "This is pass 2.", "second.txt is missing", gate, "Write first.txt")
+	contains(t, nexts[1].Prompt, "This is pass 2.", "second.txt is missing", gate, "Write first.txt")
 	if len(callsTo(t, "reviewer")) != 3 {
 		t.Errorf("reviewers = %d", len(callsTo(t, "reviewer")))
 	}
@@ -153,7 +157,7 @@ func TestPassSurvivesACrash(t *testing.T) {
 		t.Fatalf("job = %+v\n%s", j, f.out)
 	}
 	workers := callsTo(t, "worker")
-	if len(workers) != 1 || workers[0].Agent != runtime.Worker(2) || len(callsTo(t, "manager")) != 0 {
+	if len(workers) != 1 || workers[0].Agent != runtime.Worker(2) || len(asked(t, askedNext)) != 0 {
 		t.Errorf("calls = %+v", calls(t))
 	}
 	if n := len(f.nexts(1)); n != 1 {
@@ -441,5 +445,385 @@ func TestStepHaltsOnWhatIsNotTheJobsFault(t *testing.T) {
 				t.Errorf("job = %+v", j)
 			}
 		})
+	}
+}
+
+// askedIntegrity is in the prompt of the manager's integrity check, and in no
+// other.
+const askedIntegrity = "What you decide: the problems in the change that the gates do not show"
+
+// clean is the integrity check's verdict that finds nothing.
+var clean = answer{Final: `{"findings": []}`}
+
+// integrity answers the manager's integrity checks in order. A test that
+// scripts none gets clean every time: see rules.
+func integrity(responses ...answer) rule {
+	return rule{Match: askedIntegrity, Responses: responses}
+}
+
+// flagged is the integrity check's verdict with one finding.
+func flagged(file, problem string) answer {
+	data, err := json.Marshal(decide.Integrity{Findings: []decide.Finding{{File: file, Problem: problem}}})
+	if err != nil {
+		panic(err)
+	}
+	return answer{Final: string(data)}
+}
+
+// asked are the manager's steps whose prompt has marker.
+func asked(t *testing.T, marker string) []runtime.Request {
+	t.Helper()
+	return slices.DeleteFunc(callsTo(t, "manager"), func(c runtime.Request) bool { return !strings.Contains(c.Prompt, marker) })
+}
+
+// replanning is the manager's next decision that replans, with the plan md.
+func replanning(reason, md string) answer {
+	data, err := json.Marshal(decide.Next{Failures: map[string]int{}, Replan: &decide.Replan{Reason: reason, Plan: md}})
+	if err != nil {
+		panic(err)
+	}
+	return answer{Final: string(data)}
+}
+
+func TestIntegrityFindingsGoBackToTheWorkers(t *testing.T) {
+	f := newFixture(t)
+	f.upstream("retry_test.sh", "exit 0\n")
+	gate := "test ! -e retry_test.sh || sh retry_test.sh"
+	f.stallAfter("1", `"`+gate+`"`)
+	const problem = "retry_test.sh is deleted, so nothing tests the retries"
+	f.rules(
+		manager(onePiece),
+		integrity(flagged("retry_test.sh", problem)),
+		rule{Match: "ROLE: worker", Responses: []answer{{Sh: "git rm --quiet --ignore-unmatch retry_test.sh && " + work}}},
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.approved()
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "no progress") || j.Pass != 3 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	if n := len(callsTo(t, "reviewer")); n != 0 {
+		t.Errorf("the reviewers were asked %d times", n)
+	}
+	// The gate was green, and the finding is the open work.
+	if len(j.Progress) != 2 || len(j.Progress[0].Red) != 0 || j.Progress[0].Findings != 1 {
+		t.Errorf("progress = %+v", j.Progress)
+	}
+	checks := asked(t, askedIntegrity)
+	if len(checks) != 2 {
+		t.Fatalf("%d integrity checks", len(checks))
+	}
+	for _, c := range checks {
+		if c.Dir != f.path(1, "verify") || !c.ReadOnly {
+			t.Errorf("the integrity check ran in %s, read-only %v", c.Dir, c.ReadOnly)
+		}
+	}
+	contains(t, checks[0].Prompt, "deleted file mode", "retry_test.sh", "PASS `"+gate+"`")
+	contains(t, readFile(t, f.path(1, "passes/1/integrity.md")), "retry_test.sh", problem)
+	nexts := asked(t, askedNext)
+	if len(nexts) != 3 {
+		t.Fatalf("%d next decisions", len(nexts))
+	}
+	contains(t, nexts[1].Prompt, "Integrity findings", "retry_test.sh: "+problem)
+}
+
+func TestIntegrityCheckSeesGatesLeftRed(t *testing.T) {
+	f := newFixture(t)
+	h := f.notThisTaskJob()
+	f.steps(h, job.PhaseReview)
+	checks := asked(t, askedIntegrity)
+	if len(checks) != 1 {
+		t.Fatalf("%d integrity checks", len(checks))
+	}
+	p := checks[0].Prompt
+	contains(t, p, "Files the job changed", "- a.go", "The files the change touches:\n```\na.go\n")
+	section := leftRedSection(t, p)
+	// The command is in the heading, before both outputs.
+	_, outputs, _ := strings.Cut(section, "At the base:")
+	base, now, ok := strings.Cut(outputs, "Now:")
+	if !ok || !strings.Contains(base, "base-failure") || strings.Contains(base, "new-failure") || !strings.Contains(now, "new-failure in a.go") {
+		t.Errorf("the section does not tell the base from the job:\n%s", section)
+	}
+	// The gate's own line says that it is not this task, with no output.
+	contains(t, p, ", not this task")
+	if strings.Contains(p, "### Failed:") {
+		t.Errorf("a gate that is not this task is shown as a failure:\n%s", p)
+	}
+}
+
+// The base's outputs are those of the gates that the job was checked with,
+// not of a config that the base branch has had since.
+func TestIntegrityCheckSeesTheBaseWithTheCheckedGates(t *testing.T) {
+	f := newFixture(t)
+	ran := countFile(t)
+	h := f.notThisTaskJob()
+	f.checks(`"true", "` + worseOnTheJob + `", "echo ran >> $COUNT_FILE"`)
+	f.base()
+	f.steps(h, job.PhaseReview)
+	if n := ran(); n != 0 {
+		t.Errorf("a gate of the newer config ran %d times", n)
+	}
+	checks := asked(t, askedIntegrity)
+	if len(checks) != 1 {
+		t.Fatalf("%d integrity checks", len(checks))
+	}
+	section := leftRedSection(t, checks[0].Prompt)
+	contains(t, section, "base-failure", "new-failure in a.go")
+	if strings.Contains(section, "did not run there") || strings.Contains(section, "not available") {
+		t.Errorf("the section does not have the base's output:\n%s", section)
+	}
+}
+
+// A red must-pass gate goes to the next pass, whatever the integrity check
+// says, and so does what the verify found besides the gates.
+func TestOnlyACleanGreenPassIsReviewed(t *testing.T) {
+	f := newFixture(t)
+	gate := "test -f second.txt || { echo second.txt is missing; exit 1; }"
+	f.checks(`"`+gate+`"`, "auto-publish: true", "auto-publish: false")
+	f.rules(
+		manager(decision(nil, "Write first.txt"), decision(map[string]int{gate: 1}, "Write second.txt")),
+		worker("Write first.txt", answer{Sh: commits("first.txt", "first")}),
+		worker("Write second.txt", answer{Sh: commits("second.txt", "second")}),
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.approved()
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Ready || j.Pass != 2 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	// The integrity check ran on both passes, the reviewers on the second.
+	if n, m := len(asked(t, askedIntegrity)), len(callsTo(t, "reviewer")); n != 2 || m != 3 {
+		t.Errorf("%d integrity checks, %d reviews", n, m)
+	}
+	if exists(f.path(1, "passes/1/reviews.json")) || exists(f.path(1, "passes/1/integrity.md")) {
+		t.Error("pass 1 has findings of the reviewers or of the integrity check")
+	}
+}
+
+// A pass whose gates did not run does not reach the integrity check.
+func TestNoIntegrityCheckWithoutGates(t *testing.T) {
+	f := newFixture(t)
+	// Commits that change nothing, which the verify finds before the gates.
+	f.workers(answer{Sh: "echo x > t.txt && git add t.txt && git commit --quiet -m add && git rm --quiet t.txt && git commit --quiet -m remove"})
+	h := f.started(planText("T"))
+	f.steps(h, job.PhaseIntegrity)
+	contains(t, readFile(t, f.path(1, "passes/1/findings.md")), "has no changes")
+	j := f.steps(h, job.PhaseNext)
+	if j.Pass != 2 || len(asked(t, askedIntegrity)) != 0 || exists(f.path(1, "passes/1/gates/checks.json")) {
+		t.Errorf("job = %+v, calls = %+v", j, calls(t))
+	}
+}
+
+func TestReplanThatNeedsTheOwner(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+	f.approved()
+	old := readFile(t, f.path(1, "plan.md"))
+	changed := strings.Replace(old, "1. A failed download is retried.", "1. A failed download is retried three times.", 1)
+	f.rules(
+		manager(replanning("one retry is not enough", changed)),
+		rule{Match: "ROLE: worker", Responses: works},
+	)
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.PlanReady || j.PlanHash != hashOf(old) {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	if got := readFile(t, f.path(1, "plan.md")); got != changed {
+		t.Errorf("plan.md = %q", got)
+	}
+	if got := readFile(t, f.path(1, "plan.previous.md")); got != old {
+		t.Errorf("plan.previous.md = %q", got)
+	}
+	contains(t, f.out.String(), "the manager changed the plan: one retry is not enough")
+	if n := len(callsTo(t, "worker")); n != 0 {
+		t.Errorf("%d workers", n)
+	}
+	// The owner approves it, and the job goes on with it.
+	if err := f.engine.Approve(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if j := f.job(1); j.Stage != job.Approved || j.PlanHash != hashOf(readFile(t, f.path(1, "plan.md"))) {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+func TestReplanOfStepsOnly(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+	f.approved()
+	old := readFile(t, f.path(1, "plan.md"))
+	// Other than in the steps, it differs only where the meaning is the same.
+	steps := strings.Replace(old, "## Steps\n1. Retry a failed download.\n", "## steps\n- Retry three times.\n- Log each retry.\n\n\n", 1)
+	f.rules(
+		manager(replanning("the steps were too coarse", steps), onePiece),
+		rule{Match: "ROLE: worker", Responses: works},
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.run()
+	j := f.job(1)
+	if j.Stage != job.Ready || j.Pass != 2 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	md := readFile(t, f.path(1, "plan.md"))
+	want, err := plan.ReplaceSteps(old, []string{"Retry three times.", "Log each retry."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md != want || hashOf(md) != j.PlanHash {
+		t.Errorf("plan.md = %q, hash %s, job = %+v", md, hashOf(md), j)
+	}
+	if exists(f.path(1, "plan.previous.md")) || exists(f.path(1, "plan.md.next")) {
+		t.Error("a plan is left beside plan.md")
+	}
+	nexts := asked(t, askedNext)
+	if len(nexts) != 2 {
+		t.Fatalf("%d next decisions", len(nexts))
+	}
+	contains(t, nexts[1].Prompt, "This is pass 2.", "Log each retry.")
+	contains(t, callsTo(t, "worker")[0].Prompt, "Log each retry.")
+}
+
+// A replan whose plan cannot be read is a reply that cannot be used.
+func TestReplanThatDoesNotParse(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+	broken := replanning("the plan is wrong", "There is no title.\n")
+	f.rules(
+		manager(broken, onePiece),
+		rule{Match: "ROLE: worker", Responses: works},
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.approved()
+	f.run()
+	if j := f.job(1); j.Stage != job.Ready || j.Pass != 1 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	nexts := asked(t, askedNext)
+	if len(nexts) != 2 {
+		t.Fatalf("%d next decisions", len(nexts))
+	}
+	contains(t, nexts[1].Prompt, "could not be used", "replan.plan", "title")
+
+	// Twice, and the job is stuck with the reason.
+	f.rules(manager(broken), rule{Match: "ROLE: worker", Responses: works})
+	f.approved()
+	f.run()
+	if j := f.job(2); j.Stage != job.Stuck || j.Next != at(job.PhaseNext) || !strings.Contains(j.StuckReason, "replan.plan") {
+		t.Errorf("job = %+v", j)
+	}
+	if n := len(f.nexts(2)); n != 0 {
+		t.Errorf("%d decisions saved", n)
+	}
+}
+
+// New steps are in place after a run that was stopped while they were being
+// put there: before the job was saved with them, and after.
+func TestStepsSurviveACrash(t *testing.T) {
+	steps := decision(nil, doTheWork)
+	steps.Final = strings.Replace(steps.Final, `"pieces"`, `"steps":["Retry twice.","Log each retry."],"pieces"`, 1)
+	for name, saved := range map[string]bool{"before the save": false, "after the save": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+			f.rules(manager(steps))
+			h := f.started(planText("T"))
+			before, old := f.job(1), readFile(t, f.path(1, "plan.md"))
+			j := f.steps(h, job.PhaseWork)
+			md := readFile(t, f.path(1, "plan.md"))
+			contains(t, md, "2. Log each retry.")
+			// What the run left when it was stopped.
+			writeFile(t, f.path(1, "plan.md.next"), md)
+			writeFile(t, f.path(1, "plan.md"), old)
+			if !saved {
+				f.set(h, func(j *job.Job) { *j = before })
+			}
+			h.Release()
+
+			f.rules(manager(onePiece), rule{Match: "ROLE: worker", Responses: works}, rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}})
+			f.run()
+			j = f.job(1)
+			if j.Stage != job.Ready || j.Pass != 1 {
+				t.Fatalf("job = %+v\n%s", j, f.out)
+			}
+			if got := readFile(t, f.path(1, "plan.md")); got != md || hashOf(got) != j.PlanHash || exists(f.path(1, "plan.md.next")) {
+				t.Errorf("plan.md = %q, job = %+v", got, j)
+			}
+			if n := len(asked(t, askedNext)); n != 0 {
+				t.Errorf("the manager decided again %d times", n)
+			}
+		})
+	}
+}
+
+// A run stopped after the manager's plan was written, and before the job was
+// sent to the owner, sends it there with the manager's reason.
+func TestReplanSurvivesACrash(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+	h := f.started(planText("T"))
+	before, old := f.job(1), readFile(t, f.path(1, "plan.md"))
+	changed := strings.Replace(old, "1. A failed download is retried.", "1. A failed download is retried three times.", 1)
+	f.rules(manager(replanning("one retry is not enough", changed)))
+	if err := f.step(h); err != nil {
+		t.Fatal(err)
+	}
+	if j := f.job(1); j.Stage != job.PlanReady {
+		t.Fatalf("job = %+v", j)
+	}
+	f.set(h, func(j *job.Job) { *j = before })
+	h.Release()
+	f.run()
+	if j := f.job(1); j.Stage != job.PlanReady || j.PlanHash != hashOf(old) {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	contains(t, f.out.String(), "the manager changed the plan: one retry is not enough")
+	if got := readFile(t, f.path(1, "plan.previous.md")); got != old {
+		t.Errorf("plan.previous.md = %q", got)
+	}
+}
+
+// A pass whose gates did not run tells nothing new about them: its open work
+// is that of the pass before, so a job that alternates such passes with red
+// ones does not progress.
+func TestGatesThatDidNotRunCarryTheOpenWork(t *testing.T) {
+	f := newFixture(t)
+	red := job.OpenWork{Red: []string{"go test"}, Hashes: map[string]string{"go test": "h"}, Failures: map[string]int{"go test": 3}, Findings: 1}
+	conflict := verified{must: []string{"go test", "go vet"}, findings: "The base branch cannot be merged.", verifyDir: f.path(1, "verify")}
+	got := f.engine.openWork(1, conflict, map[string]int{}, &red)
+	if !reflect.DeepEqual(got, red) {
+		t.Errorf("open work = %+v, want %+v", got, red)
+	}
+	if !progress.Stalled([]job.OpenWork{red, got, red, got}, 3) {
+		t.Error("alternating passes progress")
+	}
+	// Without a pass before, the gates that must pass are taken as red.
+	first := f.engine.openWork(1, conflict, map[string]int{}, nil)
+	if !slices.Equal(first.Red, conflict.must) || len(first.Failures) != 0 {
+		t.Errorf("open work = %+v", first)
+	}
+}
+
+// The manager is told what each piece came to in the words its prompt
+// explains.
+func TestOutcomesUseTheWordsOfThePrompt(t *testing.T) {
+	want := map[string]string{
+		pieceTodo: "not done", pieceDone: "done", pieceMerged: "done",
+		pieceFailed: "failed", pieceConflict: "conflict", pieceDropped: "dropped",
+	}
+	text := prompt.ManagerNext(prompt.NextInput{Plan: "plan", Pass: 2, MaxPieces: 4,
+		Outcomes: []prompt.Outcome{{Piece: decide.Piece{Instruction: "x"}, Status: "done"}}})
+	_, vocabulary, _ := strings.Cut(text, "What each piece came to")
+	vocabulary, _, _ = strings.Cut(vocabulary, "\n")
+	for state, status := range want {
+		got := outcomes([]job.Piece{{State: state, Instruction: "x"}})
+		if got[0].Status != status {
+			t.Errorf("%s is told as %q, want %q", state, got[0].Status, status)
+		}
+		if !strings.Contains(vocabulary, status) {
+			t.Errorf("the prompt does not explain %q: %s", status, vocabulary)
+		}
 	}
 }

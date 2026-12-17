@@ -13,11 +13,6 @@ The plan:
 
 The results of the repository's gates:
 {{fence .Report}}
-{{- if .NotThisTask}}
-
-Gates this job may leave red. The plan sets them aside, so they are not failures of the job unless they got worse. What each printed at the base and what it prints now:
-{{fence .NotThisTask}}
-{{- end}}
 
 The diff of the change against its base:
 {{fence .Diff}}

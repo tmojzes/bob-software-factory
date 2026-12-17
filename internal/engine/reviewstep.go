@@ -112,7 +112,7 @@ func (e *Engine) reviewPhase(ctx context.Context, h *job.Handle, cfg config.Conf
 	default:
 		return e.giveUpAt(ctx, h, err, at(job.PhaseReview))
 	}
-	reviewers, checked, err := e.reviewers(ctx, *j, cfg.Base)
+	reviewers, err := e.reviewers(ctx, *j, cfg.Base)
 	if errors.Is(err, errConfigChanged) {
 		return e.recheck(h, err.Error())
 	}
@@ -128,7 +128,7 @@ func (e *Engine) reviewPhase(ctx context.Context, h *job.Handle, cfg config.Conf
 		return halt(ctx, h, err)
 	}
 	e.say("job %d: pass %d, review", j.ID, j.Pass)
-	if err := e.askAll(ctx, h, cfg, checked, repo, planMD, approved, reviewers); err != nil {
+	if err := e.askAll(ctx, h, cfg, repo, planMD, approved, reviewers); err != nil {
 		return halt(ctx, h, err)
 	}
 	return e.concludeReview(ctx, h, repo, reviewers, cfg.AutoPublish)
@@ -257,28 +257,35 @@ func (e *Engine) recheck(h *job.Handle, why string) error {
 // commit, which is fetched by its hash.
 func (e *Engine) renewCheckout(ctx context.Context, j job.Job) (*gitx.Checkout, error) {
 	dir := e.path(j.ID, verifyDir)
-	for _, left := range []string{dir + newSuffix, dir + oldSuffix} {
-		if err := gitx.RemoveTree(left); err != nil {
-			return nil, err
-		}
-	}
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, errNoCheckout
 	} else if err != nil {
 		return nil, err
 	}
+	return e.checkoutAt(ctx, j, &gitx.Checkout{Dir: dir}, j.CheckedHead)
+}
+
+// checkoutAt replaces the verify directory, if there is one, by a checkout of
+// nothing but head, which is fetched from the repository from.
+func (e *Engine) checkoutAt(ctx context.Context, j job.Job, from *gitx.Checkout, head string) (*gitx.Checkout, error) {
+	dir := e.path(j.ID, verifyDir)
+	for _, left := range []string{dir + newSuffix, dir + oldSuffix} {
+		if err := gitx.RemoveTree(left); err != nil {
+			return nil, err
+		}
+	}
 	repo, err := e.Owner.NewCheckout(ctx, dir+newSuffix)
 	if err != nil {
 		return nil, err
 	}
-	if err := repo.FetchFrom(ctx, &gitx.Checkout{Dir: dir}, j.CheckedHead); err != nil {
+	if err := repo.FetchFrom(ctx, from, head); err != nil {
 		return nil, err
 	}
-	if err := repo.Start(ctx, j.Branch, j.CheckedHead); err != nil {
+	if err := repo.Start(ctx, j.Branch, head); err != nil {
 		return nil, err
 	}
 	// A crash in between means that the gates are repeated.
-	if err := os.Rename(dir, dir+oldSuffix); err != nil {
+	if err := os.Rename(dir, dir+oldSuffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	if err := os.Rename(dir+newSuffix, dir); err != nil {
@@ -311,26 +318,25 @@ func changedSince(ctx context.Context, repo *gitx.Checkout, head string) (string
 // that the job was checked with, with their instructions on that commit, and
 // the reviews they have made already. With a local config, they are those it
 // names, with the instructions in its directory, as they were read with it.
-// checked is that config. It is errConfigChanged if that is not the config
-// the job was checked with.
-func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) (_ []*reviewing, checked config.Config, _ error) {
+// It is errConfigChanged if that is not the config the job was checked with.
+func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) ([]*reviewing, error) {
 	pinned, err := e.pinned(ctx, j.CheckedBase, branch)
 	if err != nil {
-		return nil, config.Config{}, err
+		return nil, err
 	}
 	if pinned.hash != j.ConfigHash {
-		return nil, config.Config{}, errConfigChanged
+		return nil, errConfigChanged
 	}
 	loaded, err := review.Load(ctx, pinned.reviewers, pinned.cfg.Reviewers)
 	if err != nil {
-		return nil, config.Config{}, err
+		return nil, err
 	}
 	out := make([]*reviewing, len(loaded))
 	for i, r := range loaded {
 		out[i] = &reviewing{Reviewer: r}
 		saved, err := e.readReview(j, r.Name)
 		if err != nil {
-			return nil, config.Config{}, err
+			return nil, err
 		}
 		if saved.reviewOf == whatReviewed(j, r) {
 			if _, err := review.ParseVerdict(saved.Message); err == nil {
@@ -338,14 +344,13 @@ func (e *Engine) reviewers(ctx context.Context, j job.Job, branch string) (_ []*
 			}
 		}
 	}
-	return out, pinned.cfg, nil
+	return out, nil
 }
 
 // askAll asks the reviewers that have no review yet, and once more those
 // whose verdict cannot be used and those for whom Bob failed. How it went is
-// in the reviewers: an error means that it could not be recorded. checked is
-// the config that the job was checked with.
-func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg, checked config.Config, repo *gitx.Checkout, planMD string, approved plan.Plan, reviewers []*reviewing) error {
+// in the reviewers: an error means that it could not be recorded.
+func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg config.Config, repo *gitx.Checkout, planMD string, approved plan.Plan, reviewers []*reviewing) error {
 	diff, err := repo.Diff(ctx, h.Job.CheckedBase)
 	if err != nil {
 		return err
@@ -354,19 +359,14 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg, checked config.
 	if err != nil {
 		return err
 	}
-	aside := NotThisTask(approved)
-	report := check.ReportAside(outcomes, aside)
-	notThis, err := e.leftRed(ctx, h.Job, checked, repo, outcomes, aside)
-	if err != nil {
-		return err
-	}
+	report := check.ReportAside(outcomes, NotThisTask(approved))
 	for attempt := range reviewAttempts {
 		var asked []*reviewing
 		var prompts []string
 		for _, r := range reviewers {
 			if attempt == 0 && r.message == "" || attempt > 0 && r.retriable() {
 				asked = append(asked, r)
-				prompts = append(prompts, prompt.Review(r.Reviewer, planMD, diff, report, notThis, r.problem()))
+				prompts = append(prompts, prompt.Review(r.Reviewer, planMD, diff, report, r.problem()))
 			}
 		}
 		if len(asked) == 0 {
@@ -385,27 +385,28 @@ func (e *Engine) askAll(ctx context.Context, h *job.Handle, cfg, checked config.
 	return nil
 }
 
-// leftRed is what the reviewers are shown of the gates in aside: see
-// notThisTaskReport. It is "" when there are none. checked is the config that
-// the job was checked with, whose gates ran on the base. If their output there
-// cannot be had, the reviewers are told so, and go on.
-func (e *Engine) leftRed(ctx context.Context, j job.Job, checked config.Config, repo *gitx.Checkout, outcomes []check.Outcome, aside map[string]bool) (string, error) {
+// leftRed is what the integrity check is shown of the gates in aside: see
+// notThisTaskReport. It is "" when there are none. Their output at the base
+// is that of the gates of the config the job was checked with, on the commit
+// of branch that its gates were held to. If it cannot be had, the check is
+// told so, and goes on.
+func (e *Engine) leftRed(ctx context.Context, j job.Job, branch string, changed []string, outcomes []check.Outcome, aside map[string]bool) (string, error) {
 	if len(aside) == 0 {
 		return "", nil
 	}
 	var known *baseRun
-	base, err := e.baseGates(ctx, checked, j.GatesBase)
+	pinned, err := e.pinned(ctx, j.GatesBase, branch)
+	var run baseRun
+	if err == nil {
+		run, err = e.baseGates(ctx, pinned.cfg, j.GatesBase)
+	}
 	switch {
 	case err == nil:
-		known = &base
+		known = &run
 	case ctx.Err() != nil:
 		return "", err
 	default:
-		e.say("job %d: the reviewers do not get the gates' output at the base: %v", j.ID, err)
-	}
-	changed, err := repo.ChangedPaths(ctx, j.CheckedBase)
-	if err != nil {
-		return "", err
+		e.say("job %d: the integrity check does not get the gates' output at the base: %v", j.ID, err)
 	}
 	return notThisTaskReport(known, outcomes, aside, changed), nil
 }
@@ -415,7 +416,7 @@ const maxChanged = 200
 
 // notThisTaskReport tells what each gate in keep printed on the base and
 // what it prints now, as the end of its output, and which files the job
-// changed. A reviewer sets the two against each other: a failure that is new,
+// changed. The manager sets the two against each other: a failure that is new,
 // in a changed file, is the job's. base is nil if the output at the base is
 // not available. It is "" when keep has no gate of now.
 func notThisTaskReport(base *baseRun, now []check.Outcome, keep map[string]bool, changed []string) string {

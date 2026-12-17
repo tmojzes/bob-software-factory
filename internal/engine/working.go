@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,10 +32,16 @@ const (
 	findingsFile = "findings.md"
 	// reviewsFile is what the reviewers of the pass want changed.
 	reviewsFile = "reviews.json"
+	// integrityFile is what the integrity check of the pass found.
+	integrityFile = "integrity.md"
 )
 
-// kindNext is the kind of the manager's decision that starts a pass.
-const kindNext = "next"
+// The kinds of the manager's decisions in a pass: the one that starts it, and
+// the check of its work for ways around the gates.
+const (
+	kindNext      = "next"
+	kindIntegrity = "integrity"
+)
 
 // stuckMark starts the final message of a worker that cannot go on, and
 // maxStuckReason is how many characters of what follows are kept.
@@ -77,7 +84,7 @@ func (e *Engine) workingStep(ctx context.Context, h *job.Handle, cfg config.Conf
 	case job.PhaseVerify:
 		return e.verifyPhase(ctx, h, cfg)
 	case job.PhaseIntegrity:
-		return e.integrityPhase(ctx, h)
+		return e.integrityPhase(ctx, h, cfg)
 	case job.PhaseReview:
 		return e.reviewPhase(ctx, h, cfg)
 	}
@@ -105,10 +112,10 @@ func (e *Engine) toNextPass(ctx context.Context, h *job.Handle) error {
 	return nil
 }
 
-// nextPhase has the manager decide the pass: its pieces, or that the job is
-// stuck. From the second pass on, it records the open work of the pass before,
-// and a job that has made no progress in limits.stall-passes passes in a row
-// is stuck.
+// nextPhase has the manager decide the pass: its pieces, a change of the
+// plan, or that the job is stuck. From the second pass on, it records the open
+// work of the pass before, and a job that has made no progress in
+// limits.stall-passes passes in a row is stuck.
 func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	j := &h.Job
 	planMD, approved, err := e.approvedPlan(*j)
@@ -130,6 +137,7 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 		Pass:       j.Pass,
 		GateReport: last.report(),
 		Red:        red,
+		Integrity:  last.integrity,
 		Reviews:    last.reviews,
 		Outcomes:   outcomes(j.Pieces),
 		Notes:      j.Notes,
@@ -137,7 +145,7 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 		MaxPieces:  cfg.Limits.Workers,
 	})
 	raw, err := e.decide(ctx, h, cfg, kindNext, task.Dir, text, func(final string) (any, error) {
-		return decide.ParseNext(final, red, cfg.Limits.Workers)
+		return parseNext(final, red, cfg.Limits.Workers)
 	})
 	if err != nil {
 		return e.giveUpAt(ctx, h, err, at(job.PhaseNext))
@@ -148,7 +156,7 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	}
 	if j.Pass > 1 {
 		// Saved with what the decision leads to, so that it is recorded once.
-		j.Progress = append(j.Progress, e.openWork(j.ID, last, next.Failures))
+		j.Progress = append(j.Progress, e.openWork(j.ID, last, next.Failures, lastOpen(j.Progress)))
 		if progress.Stalled(j.Progress, cfg.Limits.StallPasses) {
 			return e.stickWith(h, fmt.Sprintf("no progress in %d passes in a row: the open work after the last pass is no less than before", cfg.Limits.StallPasses),
 				"What the last verify found:\n\n"+last.report(), at(job.PhaseNext))
@@ -158,18 +166,13 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	case next.Stuck != "":
 		return e.stick(h, "the manager is stuck: "+cut(next.Stuck, maxStuckReason), at(job.PhaseNext))
 	case next.Replan != nil:
-		return e.stick(h, "the manager wants to change the plan, which needs your approval: "+cut(next.Replan.Reason, maxStuckReason), at(job.PhaseNext))
+		return e.replan(ctx, h, planMD, *next.Replan)
 	}
+	md := ""
 	if len(next.Steps) > 0 {
-		md, err := plan.ReplaceSteps(planMD, next.Steps)
-		if err != nil {
+		if md, err = plan.ReplaceSteps(planMD, next.Steps); err != nil {
 			return e.stick(h, "the manager's new steps cannot be written into the plan: "+err.Error(), at(job.PhaseNext))
 		}
-		if err := writeAtomic(e.path(j.ID, planFile), md); err != nil {
-			return halt(ctx, h, err)
-		}
-		// In the same save as the pieces, which are for this plan.
-		j.PlanHash = plan.Hash([]byte(md))
 	}
 	j.Pieces = make([]job.Piece, len(next.Pieces))
 	for i, p := range next.Pieces {
@@ -177,14 +180,153 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	}
 	// What is checked and reviewed is of the last pass.
 	forgetResults(j)
-	return e.toPhase(ctx, h, job.PhaseWork)
+	j.Phase = job.PhaseWork
+	// In the same save as the pieces, which are for this plan.
+	return e.saveWithPlan(ctx, h, md)
+}
+
+// parseNext reads the manager's next decision, as decide.ParseNext does. The
+// plan of a replan has to be one that can be read.
+func parseNext(final string, red []string, maxPieces int) (decide.Next, error) {
+	next, err := decide.ParseNext(final, red, maxPieces)
+	if err != nil {
+		return decide.Next{}, err
+	}
+	if next.Replan != nil {
+		if _, err := plan.Parse(next.Replan.Plan); err != nil {
+			return decide.Next{}, fmt.Errorf("replan.plan: it is not a plan that can be read: %w", err)
+		}
+	}
+	return next, nil
+}
+
+// lastOpen is the open work after the last pass that has it, or nil.
+func lastOpen(history []job.OpenWork) *job.OpenWork {
+	if len(history) == 0 {
+		return nil
+	}
+	return &history[len(history)-1]
+}
+
+// replan acts on the manager's change of the plan, planMD. A change of the
+// Steps alone is made as new steps are, and the job goes on with a new pass,
+// whose manager decides with them. Any other change goes to the owner:
+// plan.md becomes the manager's plan, and the one before is kept as
+// plan.previous.md.
+func (e *Engine) replan(ctx context.Context, h *job.Handle, planMD string, r decide.Replan) error {
+	j := &h.Job
+	reason := cut(strings.TrimSpace(r.Reason), maxStuckReason)
+	same, err := plan.SameExceptSteps(planMD, r.Plan)
+	if err != nil {
+		return e.stick(h, "the manager's plan cannot be compared with the approved one: "+err.Error(), at(job.PhaseNext))
+	}
+	if !same {
+		// A run stopped before the job is saved finds plan.md changed, and
+		// sends it to the owner as well: see planChangedWhy.
+		if err := writeAtomic(e.path(j.ID, previousPlanFile), planMD); err != nil {
+			return halt(ctx, h, err)
+		}
+		if err := writeAtomic(e.path(j.ID, planFile), r.Plan); err != nil {
+			return halt(ctx, h, err)
+		}
+		return e.toPlanReady(h, managerChanged(reason))
+	}
+	parsed, err := plan.Parse(r.Plan)
+	if err != nil {
+		return e.stick(h, "the manager's plan cannot be read: "+err.Error(), at(job.PhaseNext))
+	}
+	md, err := plan.ReplaceSteps(planMD, parsed.Steps)
+	if err != nil {
+		return e.stick(h, "the manager's new steps cannot be written into the plan: "+err.Error(), at(job.PhaseNext))
+	}
+	e.say("job %d: the manager changed the plan's steps: %s", j.ID, reason)
+	// The decision of this pass is made: the manager decides the work of the
+	// next one with the new steps.
+	forgetResults(j)
+	j.Pass++
+	j.Phase = job.PhaseNext
+	if err := e.saveWithPlan(ctx, h, md); err != nil {
+		return err
+	}
+	e.say("job %d: pass %d", j.ID, j.Pass)
+	return nil
+}
+
+// managerChanged is why a job whose plan the manager changed goes to the
+// owner.
+func managerChanged(reason string) string {
+	return "the manager changed the plan: " + reason
+}
+
+// saveWithPlan saves the job, with md as its plan if it is not "". The plan is
+// written as plan.md.next, the job is saved with its hash, and then it
+// becomes plan.md. A run stopped before the save acts on the decision again,
+// and one stopped after it finishes the rename: see finishPlan.
+func (e *Engine) saveWithPlan(ctx context.Context, h *job.Handle, md string) error {
+	next := e.path(h.Job.ID, planNextFile)
+	if md != "" {
+		if err := writeAtomic(next, md); err != nil {
+			return halt(ctx, h, err)
+		}
+		h.Job.PlanHash = plan.Hash([]byte(md))
+	}
+	if err := h.Save(); err != nil {
+		return halt(ctx, h, err)
+	}
+	if md == "" {
+		return nil
+	}
+	if err := os.Rename(next, e.path(h.Job.ID, planFile)); err != nil {
+		return halt(ctx, h, err)
+	}
+	return nil
+}
+
+// finishPlan puts in place a plan that a stopped run left as plan.md.next: see
+// saveWithPlan. It is the job's if the job was saved with its hash. Otherwise
+// the run was stopped before that, and the decision that made it is acted on
+// again, so it goes.
+func (e *Engine) finishPlan(j job.Job) error {
+	next := e.path(j.ID, planNextFile)
+	data, err := os.ReadFile(next)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if plan.Hash(data) != j.PlanHash {
+		return os.Remove(next)
+	}
+	return os.Rename(next, e.path(j.ID, planFile))
+}
+
+// planChangedWhy is why plan.md is not the plan that was approved. If it is
+// the plan of the manager's replan in the job's pass, the run that wrote it
+// was stopped before it sent the job to the owner, and the manager's reason
+// is why.
+func (e *Engine) planChangedWhy(j job.Job) string {
+	data, err := os.ReadFile(e.path(j.ID, planFile))
+	if err != nil {
+		return errPlanChanged.Error()
+	}
+	raw, ok, err := decide.Last(e.path(j.ID, decisionsFile), j.Pass, kindNext)
+	if err != nil || !ok {
+		return errPlanChanged.Error()
+	}
+	var next decide.Next
+	if json.Unmarshal(raw, &next) != nil || next.Replan == nil || next.Replan.Plan != string(data) {
+		return errPlanChanged.Error()
+	}
+	return managerChanged(cut(strings.TrimSpace(next.Replan.Reason), maxStuckReason))
 }
 
 // outcomes tells the manager what the pieces of the last pass came to.
 func outcomes(pieces []job.Piece) []prompt.Outcome {
+	// In the words that the manager's prompt explains.
 	status := map[string]string{
-		pieceTodo: "pending", pieceDone: "done", pieceMerged: "done",
-		pieceFailed: "failed", pieceConflict: "conflict", pieceDropped: "conflict",
+		pieceTodo: "not done", pieceDone: "done", pieceMerged: "done",
+		pieceFailed: "failed", pieceConflict: "conflict", pieceDropped: "dropped",
 	}
 	out := make([]prompt.Outcome, len(pieces))
 	for i, p := range pieces {
@@ -230,13 +372,125 @@ func (e *Engine) mergeStep(ctx context.Context, h *job.Handle, cfg config.Config
 	return e.toNextPass(ctx, h)
 }
 
-// integrityPhase goes on to the reviewers if the verify found nothing, and
-// to the next pass otherwise.
-func (e *Engine) integrityPhase(ctx context.Context, h *job.Handle) error {
-	if h.Job.CheckedHead == "" {
+// integrityPhase has the manager check the work that the gates of the pass
+// ran on for ways around them. A pass whose gates did not run has nothing to
+// check, and is over. Only work that the verify passed, and that the check
+// finds clean, goes on to the reviewers. Anything else is open work for the
+// next pass.
+func (e *Engine) integrityPhase(ctx context.Context, h *job.Handle, cfg config.Config) error {
+	j := &h.Job
+	planMD, approved, err := e.approvedPlan(*j)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	outcomes, err := e.outcomes(*j)
+	if errors.Is(err, fs.ErrNotExist) {
+		return e.toNextPass(ctx, h)
+	}
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	// Without a decision, the manager is asked; the prompt takes git commands.
+	raw, ok, err := decide.Last(e.path(j.ID, decisionsFile), j.Pass, kindIntegrity)
+	if err != nil {
+		return halt(ctx, h, err)
+	}
+	if !ok {
+		e.say("job %d: pass %d, the integrity check", j.ID, j.Pass)
+		text, dir, err := e.integrityPrompt(ctx, h, cfg, planMD, approved, outcomes)
+		if err != nil {
+			return e.giveUpAt(ctx, h, err, at(job.PhaseIntegrity))
+		}
+		raw, err = e.decide(ctx, h, cfg, kindIntegrity, dir, text, func(final string) (any, error) {
+			return decide.ParseIntegrity(final)
+		})
+		if err != nil {
+			return e.giveUpAt(ctx, h, err, at(job.PhaseIntegrity))
+		}
+	}
+	var verdict decide.Integrity
+	if err := json.Unmarshal(raw, &verdict); err != nil {
+		return halt(ctx, h, fmt.Errorf("the decision log has an integrity decision of pass %d that cannot be read: %w", j.Pass, err))
+	}
+	// Before the phase, so that a crash cannot lose them.
+	if err := e.writeIntegrity(*j, verdict.Findings); err != nil {
+		return halt(ctx, h, err)
+	}
+	switch {
+	case len(verdict.Findings) > 0:
+		e.say("job %d: pass %d, the integrity check found %d %s", j.ID, j.Pass, len(verdict.Findings), plural(len(verdict.Findings), "problem"))
+		return e.toNextPass(ctx, h)
+	case j.CheckedHead == "":
+		// A gate that must pass is red, or the verify found something else.
 		return e.toNextPass(ctx, h)
 	}
 	return e.toPhase(ctx, h, job.PhaseReview)
+}
+
+// integrityPrompt is the prompt of the integrity check, and the directory to
+// run it in: the verify directory, made a fresh checkout of the job's head.
+// That is taken from the task repository, which only the program writes.
+func (e *Engine) integrityPrompt(ctx context.Context, h *job.Handle, cfg config.Config, planMD string, approved plan.Plan, outcomes []check.Outcome) (text, dir string, err error) {
+	task, err := e.openTask(ctx, h, cfg)
+	if err != nil {
+		return "", "", err
+	}
+	j := h.Job
+	repo, err := e.checkoutAt(ctx, j, task, j.Head)
+	if err != nil {
+		return "", "", err
+	}
+	// The gates ran on the merge with the base that they were held to.
+	changed, err := repo.ChangedPaths(ctx, j.GatesBase)
+	if err != nil {
+		return "", "", err
+	}
+	diff, err := repo.Diff(ctx, j.GatesBase)
+	if err != nil {
+		return "", "", err
+	}
+	aside := NotThisTask(approved)
+	notThis, err := e.leftRed(ctx, j, cfg.Base, changed, outcomes, aside)
+	if err != nil {
+		return "", "", err
+	}
+	return prompt.ManagerIntegrity(prompt.IntegrityInput{
+		Diff:        diff,
+		GateReport:  check.ReportAside(outcomes, aside),
+		NotThisTask: notThis,
+		Plan:        planMD,
+		Changed:     changed,
+	}), repo.Dir, nil
+}
+
+// writeIntegrity writes what the integrity check of the job's pass found to
+// integrity.md, which is not there if it found nothing.
+func (e *Engine) writeIntegrity(j job.Job, findings []decide.Finding) error {
+	path := filepath.Join(e.Store.PassDir(j.ID, j.Pass), integrityFile)
+	if len(findings) == 0 {
+		return removeFile(path)
+	}
+	var b strings.Builder
+	b.WriteString("# What the integrity check found\n\n")
+	for _, f := range findings {
+		if f.File != "" {
+			fmt.Fprintf(&b, "- %s: %s\n", oneLine(f.File), oneLine(f.Problem))
+		} else {
+			fmt.Fprintf(&b, "- %s\n", oneLine(f.Problem))
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(path, b.String())
+}
+
+// plural is word, with an s for any number but one.
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
 }
 
 // verified is what the last verify before a pass found, and what the
@@ -248,6 +502,8 @@ type verified struct {
 	outcomes []check.Outcome
 	// findings is what the verify found, or "".
 	findings string
+	// integrity is what the integrity check of the pass found.
+	integrity []decide.Finding
 	// reviews are the reviews that want changes.
 	reviews []string
 	// must are the gates that must pass, in the plan's order, and aside the
@@ -259,7 +515,7 @@ type verified struct {
 }
 
 // lastVerified is what the last verify of the job's passes before this one
-// found.
+// found, with what the integrity check and the reviewers of that pass found.
 func (e *Engine) lastVerified(j job.Job, approved plan.Plan) (verified, error) {
 	v := verified{aside: NotThisTask(approved), verifyDir: e.path(j.ID, verifyDir)}
 	for _, g := range approved.Gates {
@@ -282,6 +538,17 @@ func (e *Engine) lastVerified(j job.Job, approved plan.Plan) (verified, error) {
 			continue
 		}
 		v.pass, v.outcomes, v.findings = p, outcomes, string(findings)
+		raw, ok, err := decide.Last(e.path(j.ID, decisionsFile), p, kindIntegrity)
+		if err != nil {
+			return verified{}, err
+		}
+		if ok {
+			var checked decide.Integrity
+			if err := json.Unmarshal(raw, &checked); err != nil {
+				return verified{}, fmt.Errorf("the decision log has an integrity decision of pass %d that cannot be read: %w", p, err)
+			}
+			v.integrity = checked.Findings
+		}
 		data, err := os.ReadFile(filepath.Join(dir, reviewsFile))
 		if errors.Is(err, fs.ErrNotExist) {
 			return v, nil
@@ -321,8 +588,13 @@ func (v verified) report() string {
 }
 
 // openWork is what was left to do after the verify v, with the failures that
-// the manager counted in its output.
-func (e *Engine) openWork(id int, v verified, failures map[string]int) job.OpenWork {
+// the manager counted in its output. prev is the open work after the pass
+// before, if there is one. If the gates did not run, nothing is known of them
+// that was not known then: the open work is the same.
+func (e *Engine) openWork(id int, v verified, failures map[string]int, prev *job.OpenWork) job.OpenWork {
+	if v.outcomes == nil && prev != nil {
+		return job.OpenWork{Red: slices.Clone(prev.Red), Hashes: maps.Clone(prev.Hashes), Failures: maps.Clone(prev.Failures), Findings: prev.Findings}
+	}
 	open := job.OpenWork{Hashes: map[string]string{}, Failures: failures}
 	if v.outcomes != nil {
 		open.Red = v.red()
@@ -343,6 +615,8 @@ func (e *Engine) openWork(id int, v verified, failures map[string]int) job.OpenW
 			open.Hashes[command] = e.outputHash(id, v.verifyDir, v.findings)
 		}
 	}
+	// Counted as the manager listed them.
+	open.Findings += len(v.integrity)
 	for _, r := range v.reviews {
 		open.Findings += reviewFindings(r)
 	}

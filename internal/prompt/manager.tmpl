@@ -33,7 +33,7 @@ Reviewer findings. The reviewers judged the work, and said:
 {{- end}}
 {{- if .Outcomes}}
 
-Outcomes of the last pass. What each piece came to: done, failed, or conflict with work merged before it, and why:
+Outcomes of the last pass. What each piece came to, and why: done; failed; conflict, when it conflicted with work merged before it and a new piece did it again; dropped, when it conflicted and you dropped it; or not done, when the pass ended before a worker did it:
 {{- range .Outcomes}}
 
 A piece that ended as {{.Status}}. Its instruction:

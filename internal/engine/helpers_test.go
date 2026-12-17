@@ -367,6 +367,11 @@ func (f *fixture) upstream(path, content string) {
 // rules scripts the fake gateway. It starts a fresh record of its calls.
 func (f *fixture) rules(list ...rule) {
 	f.t.Helper()
+	// The integrity check finds nothing, unless the test says otherwise. It
+	// comes first, since another rule's text may be in its prompt.
+	if !slices.ContainsFunc(list, func(r rule) bool { return r.Match == askedIntegrity }) {
+		list = append([]rule{integrity(clean)}, list...)
+	}
 	out := make([]fakegw.Rule, len(list))
 	for i, r := range list {
 		out[i] = fakegwRule(r)

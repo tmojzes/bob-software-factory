@@ -56,7 +56,7 @@ func TestHappyPath(t *testing.T) {
 	f.approved()
 	f.run()
 	f.published(1)
-	if len(callsTo(t, "manager")) != 1 || len(callsTo(t, "worker")) != 1 || len(callsTo(t, "reviewer")) != 3 || created(t) != 1 {
+	if len(asked(t, askedNext)) != 1 || len(asked(t, askedIntegrity)) != 1 || len(callsTo(t, "worker")) != 1 || len(callsTo(t, "reviewer")) != 3 || created(t) != 1 {
 		t.Errorf("calls = %+v", calls(t))
 	}
 	if j := f.job(1); j.Cost != tokens(0.75) || j.Pass != 1 || j.Progress != nil {
@@ -92,7 +92,7 @@ func TestPassesUntilThePR(t *testing.T) {
 	f.run()
 	f.published(1)
 	j := f.job(1)
-	if j.Pass != 3 || len(j.Progress) != 2 || len(callsTo(t, "manager")) != 3 || len(callsTo(t, "worker")) != 3 || len(callsTo(t, "reviewer")) != 6 {
+	if j.Pass != 3 || len(j.Progress) != 2 || len(asked(t, askedNext)) != 3 || len(callsTo(t, "worker")) != 3 || len(callsTo(t, "reviewer")) != 6 {
 		t.Errorf("job = %+v", j)
 	}
 	// The second pass turned the gate green, and the third left nothing for
@@ -470,7 +470,7 @@ func TestReworkGoesToItsStage(t *testing.T) {
 	})
 	t.Run("next", func(t *testing.T) {
 		f, _ := setup(t, at(job.PhaseNext))
-		if len(callsTo(t, "manager")) != 1 || len(callsTo(t, "worker")) != 1 || f.job(1).Pass != 2 {
+		if len(asked(t, askedNext)) != 1 || len(callsTo(t, "worker")) != 1 || f.job(1).Pass != 2 {
 			t.Errorf("job = %+v", f.job(1))
 		}
 	})

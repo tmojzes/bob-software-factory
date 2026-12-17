@@ -523,49 +523,40 @@ func TestFindingsOfInterruptedReviewDoNotStay(t *testing.T) {
 // where the job has made a.go.
 const worseOnTheJob = "echo base-failure; if test -f a.go; then echo new-failure in a.go; fi; exit 1"
 
-func TestReviewersSeeNotThisTaskGates(t *testing.T) {
+// The integrity check holds the gates that the plan leaves red to getting no
+// worse: the reviewers are not told of them.
+func TestReviewersNoLongerGetTheLeftRedSection(t *testing.T) {
 	f := newFixture(t)
-	f.checks(`"true", "` + worseOnTheJob + `"`)
-	f.bobs([]answer{{Sh: strings.ReplaceAll(work, "work.txt", "a.go")}}, nil)
-	h := f.started(withGates("- `true`: green at base, must pass", "- `"+worseOnTheJob+"`: red at base, not this task: it fails on main"))
-	f.steps(h, job.PhaseVerify, job.PhaseReview, job.Publishing)
+	h := f.notThisTaskJob()
+	f.steps(h, job.PhaseReview, job.Publishing)
 	calls := callsTo(t, "reviewer")
 	if len(calls) != 3 {
 		t.Fatalf("%d calls", len(calls))
 	}
 	for _, c := range calls {
-		contains(t, c.Prompt, "Gates this job may leave red", "Files the job changed", "- a.go")
-		_, section, ok := strings.Cut(c.Prompt, "Gates this job may leave red")
-		if !ok {
-			t.Fatal("no section")
+		for _, gone := range []string{"Gates this job may leave red", "Files the job changed", "At the base:"} {
+			if strings.Contains(c.Prompt, gone) {
+				t.Errorf("a reviewer's prompt has %q:\n%s", gone, c.Prompt)
+			}
 		}
-		section, _, _ = strings.Cut(section, "The diff of the change")
-		// The command is in the heading, before both outputs.
-		_, outputs, _ := strings.Cut(section, "At the base:")
-		base, now, ok := strings.Cut(outputs, "Now:")
-		if !ok || !strings.Contains(base, "base-failure") || strings.Contains(base, "new-failure") || !strings.Contains(now, "new-failure in a.go") {
-			t.Errorf("the section does not tell the base from the job:\n%s", section)
-		}
-		// The gate's own line says that it is not this task, with no output.
+		// The gate's own line still says that it is not this task.
 		contains(t, c.Prompt, ", not this task")
-		if strings.Contains(c.Prompt, "### Failed:") {
-			t.Errorf("a gate that is not this task is shown as a failure:\n%s", c.Prompt)
-		}
 	}
 }
 
 // notThisTaskJob is a job that has passed its gates with one that is not this
-// task, made worse where the job made a.go, and is to be reviewed.
+// task, made worse where the job made a.go, and is to be checked for
+// integrity.
 func (f *fixture) notThisTaskJob() *job.Handle {
 	f.t.Helper()
 	f.checks(`"true", "` + worseOnTheJob + `"`)
 	f.bobs([]answer{{Sh: strings.ReplaceAll(work, "work.txt", "a.go")}}, nil)
 	h := f.started(withGates("- `true`: green at base, must pass", "- `"+worseOnTheJob+"`: red at base, not this task: it fails on main"))
-	f.steps(h, job.PhaseVerify, job.PhaseReview)
+	f.steps(h, job.PhaseVerify, job.PhaseIntegrity)
 	return h
 }
 
-// leftRedSection is what a reviewer's prompt says of the gates that may stay red.
+// leftRedSection is what a prompt says of the gates that may stay red.
 func leftRedSection(t *testing.T, prompt string) string {
 	t.Helper()
 	_, section, ok := strings.Cut(prompt, "Gates this job may leave red")
@@ -574,58 +565,6 @@ func leftRedSection(t *testing.T, prompt string) string {
 	}
 	section, _, _ = strings.Cut(section, "The diff of the change")
 	return section
-}
-
-// The base's outputs are those of the gates that the job was checked with,
-// not of a config that the base branch has had since.
-func TestReviewersSeeTheBaseWithTheCheckedGates(t *testing.T) {
-	f := newFixture(t)
-	ran := countFile(t)
-	h := f.notThisTaskJob()
-	f.checks(`"true", "` + worseOnTheJob + `", "echo ran >> $COUNT_FILE"`)
-	f.base()
-	f.steps(h, job.Publishing)
-	if n := ran(); n != 0 {
-		t.Errorf("a gate of the newer config ran %d times", n)
-	}
-	calls := callsTo(t, "reviewer")
-	if len(calls) != 3 {
-		t.Fatalf("%d calls", len(calls))
-	}
-	for _, c := range calls {
-		section := leftRedSection(t, c.Prompt)
-		contains(t, section, "base-failure", "new-failure in a.go")
-		if strings.Contains(section, "did not run there") {
-			t.Errorf("the section does not have the base's output:\n%s", section)
-		}
-	}
-}
-
-// A review goes on when the gates' output at the base cannot be had.
-func TestReviewersWithoutTheBasesOutput(t *testing.T) {
-	f := newFixture(t)
-	h := f.notThisTaskJob()
-	f.set(h, func(j *job.Job) { j.GatesBase = strings.Repeat("0", 40) })
-	f.steps(h, job.Publishing)
-	calls := callsTo(t, "reviewer")
-	if len(calls) != 3 {
-		t.Fatalf("%d calls", len(calls))
-	}
-	for _, c := range calls {
-		section := leftRedSection(t, c.Prompt)
-		contains(t, section, "The output at the base is not available", "new-failure in a.go")
-	}
-}
-
-func TestReviewersSeeNoSectionWithoutNotThisTaskGates(t *testing.T) {
-	f := newFixture(t)
-	f.bobs(works, nil)
-	f.steps(f.reviewingJob(), job.Publishing)
-	for _, c := range callsTo(t, "reviewer") {
-		if strings.Contains(c.Prompt, "Gates this job may leave red") {
-			t.Errorf("the prompt has a section for gates that may stay red:\n%s", c.Prompt)
-		}
-	}
 }
 
 func TestNotThisTaskReport(t *testing.T) {
@@ -651,4 +590,7 @@ func TestNotThisTaskReport(t *testing.T) {
 	if strings.Contains(got, "`test`") {
 		t.Errorf("a gate that must pass is in the report:\n%s", got)
 	}
+	// Without the base's output, the report says so.
+	got = notThisTaskReport(nil, now, map[string]bool{"lint": true}, []string{"a.go"})
+	contains(t, got, "The output at the base is not available", "new problem")
 }

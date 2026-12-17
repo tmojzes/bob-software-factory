@@ -385,6 +385,8 @@ func (f *fixture) team(decisions []answer, workers ...answer) {
 	}
 	f.rules(
 		rule{Match: "ROLE: planner", Responses: []answer{{Final: f.plan("retry downloads"), Cost: 0.25}}},
+		// The manager's integrity check finds nothing.
+		rule{Match: "What you decide: the problems in the change that the gates do not show", Responses: []answer{{Final: `{"findings": []}`}}},
 		rule{Match: "What you decide: the work of this pass", Responses: decisions},
 		rule{Match: "ROLE: worker", Responses: workers},
 		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},

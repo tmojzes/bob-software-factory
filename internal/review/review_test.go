@@ -158,19 +158,16 @@ func TestBuiltinsNameNoStack(t *testing.T) {
 	}
 }
 
-// The spec reviewer holds the gates that the plan leaves red to getting no worse.
-func TestSpecReviewerChecksNotThisTaskGates(t *testing.T) {
+// The spec reviewer leaves the gates that the plan leaves red to the
+// manager's integrity check.
+func TestSpecReviewerLeavesNotThisTaskGatesToTheManager(t *testing.T) {
 	got, err := Load(t.Context(), InDir(t.TempDir()), []string{"spec"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"For each gate the plan marks not this task: compare its output at the base with its output now.",
-		"A failure that is new and is in a file the change touches merits CHANGES.",
-		"Old failures, and fixes of them, do not.",
-	} {
-		if !strings.Contains(got[0].Instructions, want) {
-			t.Errorf("spec instructions lack %q", want)
+	for _, gone := range []string{"not this task", "at the base", "no worse"} {
+		if strings.Contains(got[0].Instructions, gone) {
+			t.Errorf("spec instructions have %q", gone)
 		}
 	}
 }

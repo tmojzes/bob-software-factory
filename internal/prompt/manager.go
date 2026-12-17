@@ -44,7 +44,8 @@ func nextShapes(red []string) (pieces, stuck, replan string) {
 // Outcome is what one piece of the last pass came to.
 type Outcome struct {
 	Piece decide.Piece
-	// Status is done, failed or conflict.
+	// Status is done, failed, conflict, dropped or not done. The manager's
+	// prompt explains each.
 	Status string
 	// Why says what went wrong, or is empty for a piece that is done.
 	Why string

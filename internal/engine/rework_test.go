@@ -359,7 +359,7 @@ func TestFindingsOfAnUnfinishedReview(t *testing.T) {
 		f.t.Helper()
 		f.run()
 		f.published(1)
-		calls := callsTo(f.t, "manager")
+		calls := asked(f.t, askedNext)
 		if len(calls) != 1 || len(callsTo(f.t, "worker")) != 1 {
 			f.t.Fatalf("calls = %+v", calls)
 		}

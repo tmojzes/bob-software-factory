@@ -184,6 +184,11 @@ func (f *fanout) Event(ev runtime.Event) {
 const (
 	planFile  = "plan.md"
 	stuckFile = "stuck.md"
+	// planNextFile is a plan that is about to replace plan.md: see
+	// saveWithPlan. previousPlanFile is the plan that the manager's change,
+	// which needs the owner, replaced.
+	planNextFile     = "plan.md.next"
+	previousPlanFile = "plan.previous.md"
 	// taskDir is the task repository, and workersDir holds the clone of each
 	// worker, by the number of its piece.
 	taskDir    = "task"

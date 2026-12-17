@@ -414,12 +414,12 @@ func TestReviewersPinnedToTheCheckedConfig(t *testing.T) {
 	f.bobs(works, nil)
 	h := f.started(planText("T"))
 	f.steps(h, job.PhaseVerify, job.PhaseReview)
-	got, _, err := f.engine.reviewers(t.Context(), f.job(1), "main")
+	got, err := f.engine.reviewers(t.Context(), f.job(1), "main")
 	if err != nil || len(got) != 1 || got[0].Instructions != "Look as checked.\n" {
 		t.Fatalf("reviewers = %+v, %v", got, err)
 	}
 	writeFile(t, filepath.Join(dir, "reviewers", "security.md"), "Look as edited.\n")
-	if got, _, err := f.engine.reviewers(t.Context(), f.job(1), "main"); !errors.Is(err, errConfigChanged) {
+	if got, err := f.engine.reviewers(t.Context(), f.job(1), "main"); !errors.Is(err, errConfigChanged) {
 		t.Errorf("reviewers = %+v, %v; want %v", got, err, errConfigChanged)
 	}
 }
