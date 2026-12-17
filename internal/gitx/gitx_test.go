@@ -1100,6 +1100,35 @@ func TestPushFailsLocally(t *testing.T) {
 	}
 }
 
+// A push that is cancelled in its set-up has not failed on this machine: it
+// was only stopped.
+func TestPushCancelledInItsSetUp(t *testing.T) {
+	f := newFixture(t)
+	c := f.clone()
+	commit(t, c.Dir, "a.txt", "a\n")
+	started := filepath.Join(f.root, "started")
+	// Git runs it when the job's commit has been fetched.
+	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "reference-transaction"),
+		"test \"$1\" = committed && grep "+jobRefs+" >/dev/null || exit 0\ntouch '"+started+"'; exec sleep 60\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	err := f.owner.Push(ctx, c.Dir, git(t, c.Dir, "rev-parse", "HEAD"), job, "")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrLocal) {
+		t.Errorf("got %v", err)
+	}
+	if _, err := os.Stat(started); err != nil {
+		t.Errorf("the push was not stopped in its set-up: %v", err)
+	}
+}
+
 func TestPushUsesItsOwnTimeout(t *testing.T) {
 	f := newFixture(t)
 	writeScript(t, filepath.Join(f.owner.Dir, ".git", "hooks", "pre-push"), "sleep 3\n")

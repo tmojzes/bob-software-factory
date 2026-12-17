@@ -82,7 +82,10 @@ func (e *Engine) Run(ctx context.Context) (err error) {
 	r := run{Engine: e, busy: map[int]bool{}, unproven: map[int]bool{}}
 	cfg, err := e.loadConfig(ctx)
 	if err != nil {
-		return halted(ctx, err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return halted(err)
 	}
 	r.base = cfg.Base
 	return r.schedule(ctx, cfg.Limits.Tasks)
@@ -178,9 +181,10 @@ func (r *run) schedule(ctx context.Context, slots int) error {
 // first of the errors. The errors that it does not return are said on Out, so
 // that none is lost.
 func (r *run) over(ctx context.Context, failed []error) error {
+	// Asked once: ctx may be done at any moment.
 	err := ctx.Err()
 	if err == nil {
-		err, failed = halted(ctx, failed[0]), failed[1:]
+		err, failed = halted(failed[0]), failed[1:]
 	}
 	for _, other := range failed {
 		r.say("this went wrong, too: %v", other)
@@ -206,10 +210,7 @@ func beyond(err, cause error) bool {
 }
 
 // halted is what Run returns for an error that no job is to blame for.
-func halted(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+func halted(err error) error {
 	todo := "fix that"
 	if errors.Is(err, runtime.ErrUnavailable) {
 		todo = "check BOB_API_KEY, the credit for the gateway and the network"

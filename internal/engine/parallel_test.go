@@ -242,13 +242,15 @@ func TestHaltStopsEveryJob(t *testing.T) {
 	for name, c := range map[string]struct {
 		agent  runtime.Agent
 		answer answer
-		// want is the phase that job 2 is left in.
-		want job.Phase
+		// want is the stage, or the phase, that job 2 is left in.
+		want any
 	}{
 		"in a worker step":  {runtime.Worker(1), answer{Sh: script}, job.PhaseWork},
 		"deciding its pass": {runtime.Manager, answer{Final: onePiece.Final, Delay: time.Minute}, job.PhaseNext},
 		"in its gates":      {want: job.PhaseVerify},
 		"in its review":     {runtime.Reviewer("spec"), answer{Final: pass, Delay: time.Minute}, job.PhaseReview},
+		// While its commit is fetched into the owner's repository.
+		"preparing its push": {want: job.Publishing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -258,9 +260,14 @@ func TestHaltStopsEveryJob(t *testing.T) {
 			f.approved()
 			started := f.path(2, "started")
 			rules := []rule{{Match: of(1, runtime.Worker(1)), Responses: []answer{{Stderr: noKey, NoResult: true, Exit: 1}}}}
-			if c.agent == "" {
+			switch {
+			case c.want == job.Publishing:
+				f.hook(filepath.Join(f.owner, ".git", "hooks", "reference-transaction"),
+					"test \"$1\" = committed && grep refs/factory/jobs/factory/2- >/dev/null && test ! -e '"+started+"' || exit 0\n"+
+						"touch '"+started+"'; sleep 60\n")
+			case c.agent == "":
 				writeFile(t, f.path(2, "hold"), "")
-			} else {
+			default:
 				rules = append(rules, rule{Match: of(2, c.agent), Responses: []answer{c.answer}})
 			}
 			f.ownWork(2, rules...)
@@ -278,8 +285,8 @@ func TestHaltStopsEveryJob(t *testing.T) {
 				t.Fatalf("err = %v\n%s", err, f.out)
 			}
 			contains(t, err.Error(), "job 1", "BOB_API_KEY")
-			for id, want := range map[int]job.Phase{1: job.PhaseWork, 2: c.want} {
-				if j := f.job(id); j.Stage != job.Working || j.Phase != want || exists(f.path(id, "stuck.md")) {
+			for id, want := range map[int]any{1: job.PhaseWork, 2: c.want} {
+				if j := f.job(id); !reached(j, want) || exists(f.path(id, "stuck.md")) {
 					t.Errorf("job = %+v", j)
 				}
 			}

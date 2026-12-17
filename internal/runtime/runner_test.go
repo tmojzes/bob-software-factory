@@ -209,6 +209,28 @@ func TestRunRateLimitExhausted(t *testing.T) {
 	}
 }
 
+// A cancel that lands as a backoff ends only stops the step: the rate limit is
+// not why it ended.
+func TestRunCancelledAfterABackoff(t *testing.T) {
+	runner, s := newTestRunner(t)
+	const body = `{"error":{"message":"slow down","type":"rate_limit_error"}}`
+	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{{Status: 429, Body: body}}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	oldSleep := sleepFor
+	t.Cleanup(func() { sleepFor = oldSleep })
+	sleepFor = func(context.Context, time.Duration) error {
+		cancel()
+		return nil
+	}
+
+	_, err := runner.Run(ctx, stepRequest(t, t.TempDir(), filepath.Join(t.TempDir(), "step.jsonl")))
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrRateLimit) {
+		t.Fatalf("Run error = %v, want only context.Canceled", err)
+	}
+}
+
 func TestRunBadToolArgs(t *testing.T) {
 	runner, s := newTestRunner(t)
 	s.Script(fakegw.Rule{Match: "", Responses: []fakegw.Response{

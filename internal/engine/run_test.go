@@ -589,3 +589,28 @@ func TestDropRemovesUnfinishedCheckouts(t *testing.T) {
 		t.Errorf("left: %v", left)
 	}
 }
+
+// cancelsLater is a context that is cancelled right after it was first asked.
+type cancelsLater struct {
+	context.Context
+	asked bool
+}
+
+func (c *cancelsLater) Err() error {
+	if c.asked {
+		return context.Canceled
+	}
+	c.asked = true
+	return nil
+}
+
+// An error that stopped the run is returned or said, also if the caller
+// cancels just then.
+func TestOverLosesNoError(t *testing.T) {
+	f := newFixture(t)
+	r := run{Engine: f.engine}
+	err := r.over(&cancelsLater{Context: t.Context()}, []error{errors.New("the disk is full")})
+	if !strings.Contains(err.Error()+f.out.String(), "the disk is full") {
+		t.Errorf("the error is lost: %v\n%s", err, f.out)
+	}
+}

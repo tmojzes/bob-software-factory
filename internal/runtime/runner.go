@@ -250,10 +250,11 @@ func (r *Runner) complete(ctx context.Context, params openai.ChatCompletionNewPa
 	delay := initialBackoff
 	// backingOff is true only while the step waits out a 429, so a wall clock
 	// that runs out here is the rate limit's ErrRateLimit, not ErrTimeout.
+	// A step that was cancelled then was only stopped.
 	backingOff := false
 	for {
 		if err := ctx.Err(); err != nil {
-			if backingOff {
+			if backingOff && errors.Is(err, context.DeadlineExceeded) {
 				return nil, fmt.Errorf("%w: %w", ErrRateLimit, err)
 			}
 			return nil, stepContextError(err)

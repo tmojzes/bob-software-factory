@@ -479,7 +479,8 @@ func (o Owner) Clone(ctx context.Context, dst, base, branch string) (c *Clone, e
 // is working on. The PID file records git push, with the hooks, while it runs.
 // After an error, RemoteHead tells whether the commit has arrived all the same.
 // The owner's lock is held to make the worktree and to remove it, not while
-// git push runs. What fails before git push, or in cleaning up after it, is ErrLocal.
+// git push runs. What fails before git push is ErrLocal, unless ctx is done,
+// and so is what fails in cleaning up after it.
 func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (err error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return err
@@ -489,31 +490,28 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 	}
 	from, err = filepath.Abs(from)
 	if err != nil {
-		return local(err)
+		return local(ctx, err)
 	}
 	// The lock is not held for git push itself: the owner's hooks may take
 	// minutes. It writes one thing in the owner's repo, the tracking ref of
 	// the branch. That does no harm, as each job has a branch of its own.
 	release, err := o.lock(ctx)
 	if err != nil {
-		if ctx.Err() != nil {
-			return err
-		}
-		return local(err)
+		return local(ctx, err)
 	}
 	unlock := sync.OnceFunc(release)
 	defer unlock()
 	fetch := o.repo()
 	fetch.settings = anyCommit
 	if err := fetch.fetch(ctx, from, commit, jobRefs+branch); err != nil {
-		return local(err)
+		return local(ctx, err)
 	}
 	push, err := o.network(ctx)
 	if err != nil {
-		return local(err)
+		return local(ctx, err)
 	}
 	if push.hooks, err = o.relativeHooks(ctx); err != nil {
-		return local(err)
+		return local(ctx, err)
 	}
 	push.dir = from + pushSuffix
 	push.isRoot = true
@@ -522,21 +520,22 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 
 	// A killed push may have left its worktree.
 	if err := o.removeWorktree(ctx, push.dir); err != nil {
-		return local(err)
+		return local(ctx, err)
 	}
 	defer func() {
 		// The removal happens after a cancel too, so it waits for the lock
 		// as long as it takes: every holder is bounded by the git timeouts.
 		unlock()
-		err = errors.Join(err, local(o.locked(context.WithoutCancel(ctx), func() error {
-			return o.removeWorktree(context.WithoutCancel(ctx), push.dir)
+		ctx := context.WithoutCancel(ctx)
+		err = errors.Join(err, local(ctx, o.locked(ctx, func() error {
+			return o.removeWorktree(ctx, push.dir)
 		})))
 	}()
 	add := o.repo()
 	// A hook for checkouts may take longer than adding a worktree may.
 	add.hooks = os.DevNull
 	if _, err := add.output(ctx, "worktree", "add", "--quiet", "--detach", push.dir, commit); err != nil {
-		return local(err)
+		return local(ctx, err)
 	}
 	unlock()
 	_, err = push.output(ctx, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no",
@@ -544,10 +543,11 @@ func (o Owner) Push(ctx context.Context, from, commit, branch, pidFile string) (
 	return err
 }
 
-// local marks an error as ErrLocal, if there is one.
-func local(err error) error {
-	if err == nil {
-		return nil
+// local marks an error as ErrLocal, if there is one. Once ctx is done, it
+// does not: what was only stopped has not failed on this machine.
+func local(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
 	}
 	return fmt.Errorf("%w: %w", ErrLocal, err)
 }
