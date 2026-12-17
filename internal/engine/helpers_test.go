@@ -597,6 +597,16 @@ func exists(path string) bool {
 	return err == nil
 }
 
+// glob lists the paths that match the pattern.
+func glob(t *testing.T, pattern string) []string {
+	t.Helper()
+	m, err := filepath.Glob(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 // arg is a request field under the name of the fake bob's flag, so that a
 // test that asked for --max-turns 2 still reads so. "" is what the flag would
 // be absent for.

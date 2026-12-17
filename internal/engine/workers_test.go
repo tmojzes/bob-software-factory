@@ -475,18 +475,53 @@ func TestCloneThatCannotBeRemovedIsAWarning(t *testing.T) {
 		t.Errorf("job = %+v, left.txt is there: %v", j, exists(left))
 	}
 
-	// If it cannot be removed then either, no worker starts in it.
-	f.set(h, pending)
-	f.rules()
-	clone := f.path(1, "workers/1")
-	if !makeImmutable(t, clone) {
-		t.Skip("no directory can be made one that cannot be removed")
+	pass := func() {
+		f.set(h, pending)
+		f.rules(worker("Write b.txt", answer{Sh: commits("b.txt", "b")}))
 	}
-	defer clearImmutable(t, clone)
-	if err := f.step(h); err == nil || isOwnFault(err) || !strings.Contains(err.Error(), clone) {
-		t.Errorf("err = %v", err)
-	}
-	if j := f.job(1); j.Phase != job.PhaseWork || !slices.Equal(states(j), []string{pieceTodo}) || len(calls(t)) != 0 {
-		t.Errorf("job = %+v, %d calls", j, len(calls(t)))
-	}
+
+	// What cannot be removed is moved aside, and the worker gets a fresh
+	// clone. The owner is told where it is.
+	t.Run("it is moved aside", func(t *testing.T) {
+		stuck := f.path(1, "workers/1/stuck.txt")
+		writeFile(t, stuck, "x")
+		if !makeImmutable(t, stuck) {
+			t.Skip("no file can be made one that cannot be removed")
+		}
+		t.Cleanup(func() {
+			for _, m := range glob(t, f.path(1, "workers/1.left-*/1/stuck.txt")) {
+				clearImmutable(t, m)
+			}
+			if exists(stuck) {
+				clearImmutable(t, stuck)
+			}
+		})
+		pass()
+		before := f.out.Len()
+		j := f.work(h, approved, planMD)
+		if !slices.Equal(states(j), []string{pieceDone}) || exists(stuck) {
+			t.Errorf("job = %+v, stuck.txt is there: %v", j, exists(stuck))
+		}
+		aside := glob(t, f.path(1, "workers/1.left-*/1"))
+		if len(aside) != 1 {
+			t.Fatalf("set aside: %v", aside)
+		}
+		contains(t, f.out.String()[before:], "warning: job 1:", aside[0])
+	})
+
+	// If it cannot be moved aside either, no worker starts in it.
+	t.Run("it cannot be moved aside", func(t *testing.T) {
+		pass()
+		clone := f.path(1, "workers/1")
+		if !makeImmutable(t, clone) {
+			t.Skip("no directory can be made one that cannot be removed")
+		}
+		defer clearImmutable(t, clone)
+		if err := f.step(h); err == nil || isOwnFault(err) || !strings.Contains(err.Error(), clone) {
+			t.Errorf("err = %v", err)
+		}
+		if j := f.job(1); j.Phase != job.PhaseWork || !slices.Equal(states(j), []string{pieceTodo}) || len(calls(t)) != 0 {
+			t.Errorf("job = %+v, %d calls", j, len(calls(t)))
+		}
+	})
 }

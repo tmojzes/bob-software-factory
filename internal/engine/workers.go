@@ -60,7 +60,7 @@ func (e *Engine) workPhase(ctx context.Context, h *job.Handle, cfg config.Config
 		// What a worker that was stopped did is not kept: its piece starts
 		// over. A clone that could not be removed may be there, too.
 		dir := e.workerPath(j.ID, p.K)
-		if err := gitx.RemoveTree(dir); err != nil {
+		if err := e.clearClone(j.ID, dir); err != nil {
 			return err
 		}
 		if clones[n], err = task.LendClone(ctx, dir, pieceBranch(*j, p.K), j.TaskHead); err != nil {
@@ -220,13 +220,29 @@ func (e *Engine) takeWork(ctx context.Context, task *gitx.Checkout, clone *gitx.
 	return head, "", nil
 }
 
+// clearClone removes what is left at a clone's place. What cannot be removed
+// is moved aside, and the owner is told where it is. It is never used again.
+// An error is returned only if it cannot be moved either.
+func (e *Engine) clearClone(id int, dir string) error {
+	rmErr := gitx.RemoveTree(dir)
+	if rmErr == nil {
+		return nil
+	}
+	to, err := gitx.SetAside(dir)
+	if err != nil {
+		return rmErr
+	}
+	e.warn(id, fmt.Errorf("%s cannot be removed, so it is set aside at %s, and can be removed by hand: %w", dir, to, rmErr))
+	return nil
+}
+
 // pieceOutcome saves what became of a piece. Once that is final, the
 // worker's clone is no longer needed, and it is removed after the save: a
 // piece that is done is fetched from it again when it is merged, and one that
 // is done again gets a new piece with a clone of its own. The engine runs no
 // git in the clone; it only removes it. If it cannot, the owner is told, and
 // the job goes on: workPhase removes what is left before it makes a clone
-// there.
+// there, or sets it aside.
 func (e *Engine) pieceOutcome(h *job.Handle, p *job.Piece, state, head, why string) error {
 	p.State, p.Head, p.Why = state, head, why
 	if err := h.Save(); err != nil {

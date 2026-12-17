@@ -599,7 +599,7 @@ func (o Owner) relativeHooks(ctx context.Context) (string, error) {
 func (o Owner) removeWorktree(ctx context.Context, path string) error {
 	if err := RemoveTree(path); err != nil {
 		// Git does not forget a worktree that it finds damaged.
-		if err := setAside(path); err != nil {
+		if _, err := SetAside(path); err != nil {
 			return err
 		}
 	}
@@ -620,13 +620,15 @@ func (o Owner) removeWorktree(ctx context.Context, path string) error {
 	return err
 }
 
-// setAside moves what cannot be removed out of the way, and leaves it there.
-func setAside(path string) error {
+// SetAside moves what cannot be removed out of the way, and leaves it there.
+// It returns where it is now.
+func SetAside(path string) (string, error) {
 	dir, err := os.MkdirTemp(filepath.Dir(path), filepath.Base(path)+".left-")
 	if err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(path, filepath.Join(dir, filepath.Base(path)))
+	to := filepath.Join(dir, filepath.Base(path))
+	return to, os.Rename(path, to)
 }
 
 // RemoveTree removes a directory, also one with directories in it that
