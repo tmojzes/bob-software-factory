@@ -58,7 +58,7 @@ func (e *Engine) workPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	for n, i := range todo {
 		p := j.Pieces[i]
 		// What a worker that was stopped did is not kept: its piece starts
-		// over.
+		// over. A clone that could not be removed may be there, too.
 		dir := e.workerPath(j.ID, p.K)
 		if err := gitx.RemoveTree(dir); err != nil {
 			return err
@@ -220,7 +220,9 @@ func (e *Engine) takeWork(ctx context.Context, task *gitx.Checkout, clone *gitx.
 // worker's clone is no longer needed, and it is removed after the save: a
 // piece that is done is fetched from it again when it is merged, and one that
 // is done again gets a new piece with a clone of its own. The engine runs no
-// git in the clone; it only removes it.
+// git in the clone; it only removes it. If it cannot, the owner is told, and
+// the job goes on: workPhase removes what is left before it makes a clone
+// there.
 func (e *Engine) pieceOutcome(h *job.Handle, p *job.Piece, state, head, why string) error {
 	p.State, p.Head, p.Why = state, head, why
 	if err := h.Save(); err != nil {
@@ -233,7 +235,10 @@ func (e *Engine) pieceOutcome(h *job.Handle, p *job.Piece, state, head, why stri
 	if remove == nil {
 		remove = gitx.RemoveTree
 	}
-	return remove(e.workerPath(h.Job.ID, p.K))
+	if err := remove(e.workerPath(h.Job.ID, p.K)); err != nil {
+		e.warn(h.Job.ID, fmt.Errorf("the clone of worker %d cannot be removed: %w", p.K, err))
+	}
+	return nil
 }
 
 // mergePhase merges the work of each piece that is done into the task
@@ -342,7 +347,7 @@ func (e *Engine) conflicted(ctx context.Context, h *job.Handle, cfg config.Confi
 		Summary: summary,
 	})
 	// A pass may have several conflicts, one for each piece.
-	raw, err := e.decide(ctx, h, cfg, fmt.Sprintf("conflict-%d", p.K), task.Dir, func() string { return text }, func(final string) (any, error) {
+	raw, err := e.decide(ctx, h, cfg, fmt.Sprintf("conflict-%d", p.K), "", task.Dir, func() string { return text }, func(final string) (any, error) {
 		return decide.ParseConflict(final)
 	})
 	if err != nil {

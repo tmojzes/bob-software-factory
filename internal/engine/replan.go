@@ -50,8 +50,8 @@ func (e *Engine) replan(ctx context.Context, h *job.Handle, planMD string, r dec
 	forgetResults(j)
 	j.Pass++
 	j.Phase = job.PhaseNext
-	if err := e.saveWithPlan(ctx, h, md); err != nil {
-		return err
+	if err := e.saveWithPlan(h, md); err != nil {
+		return halt(ctx, h, err)
 	}
 	e.say("job %d: pass %d", j.ID, j.Pass)
 	return nil
@@ -65,32 +65,27 @@ func ManagerChanged(reason string) string {
 
 // saveWithPlan saves the job, with md as its plan if it is not "". The plan is
 // written as plan.md.next, the job is saved with its hash, and then it
-// becomes plan.md. A run stopped before the save acts on the decision again,
-// and one stopped after it finishes the rename: see finishPlan.
-func (e *Engine) saveWithPlan(ctx context.Context, h *job.Handle, md string) error {
-	next := e.path(h.Job.ID, planNextFile)
-	if md != "" {
-		if err := writeAtomic(next, md); err != nil {
-			return halt(ctx, h, err)
-		}
-		h.Job.PlanHash = plan.Hash([]byte(md))
-	}
-	if err := h.Save(); err != nil {
-		return halt(ctx, h, err)
-	}
+// becomes plan.md. A run stopped before the save does the step again, and the
+// next run after one stopped after it finishes the rename: see finishPlan.
+func (e *Engine) saveWithPlan(h *job.Handle, md string) error {
 	if md == "" {
-		return nil
+		return h.Save()
 	}
-	if err := os.Rename(next, e.path(h.Job.ID, planFile)); err != nil {
-		return halt(ctx, h, err)
+	next := e.path(h.Job.ID, planNextFile)
+	if err := writeAtomic(next, md); err != nil {
+		return err
 	}
-	return nil
+	h.Job.PlanHash = plan.Hash([]byte(md))
+	if err := h.Save(); err != nil {
+		return err
+	}
+	return os.Rename(next, e.path(h.Job.ID, planFile))
 }
 
 // finishPlan puts in place a plan that a stopped run left as plan.md.next: see
 // saveWithPlan. It is the job's if the job was saved with its hash. Otherwise
-// the run was stopped before that, and the decision that made it is acted on
-// again, so it goes.
+// the run was stopped before that, and the step that made it is done again, so
+// it goes.
 func (e *Engine) finishPlan(j job.Job) error {
 	next := e.path(j.ID, planNextFile)
 	data, err := os.ReadFile(next)

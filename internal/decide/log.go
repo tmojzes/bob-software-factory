@@ -14,9 +14,12 @@ import (
 // Record is one line of the decision log: a decision, saved before the
 // engine acts on it.
 type Record struct {
-	Time     time.Time       `json:"time"`
-	Pass     int             `json:"pass"`
-	Kind     string          `json:"kind"`
+	Time time.Time `json:"time"`
+	Pass int       `json:"pass"`
+	Kind string    `json:"kind"`
+	// Head is the commit that an integrity decision judged. Other kinds have
+	// none.
+	Head     string          `json:"head,omitempty"`
 	Decision json.RawMessage `json:"decision"`
 }
 
@@ -124,16 +127,27 @@ func Read(path string) ([]Record, error) {
 	return out, nil
 }
 
-// Last is the decision of the given kind that was saved last for pass. The
-// bool is false if there is none.
+// Last is the decision of the given kind that was saved last for pass,
+// whatever commit it is of. The bool is false if there is none.
 func Last(path string, pass int, kind string) (json.RawMessage, bool, error) {
+	return last(path, func(r Record) bool { return r.Pass == pass && r.Kind == kind })
+}
+
+// LastAt is Last for the decisions of one head, which is "" for a kind that
+// has none.
+func LastAt(path string, pass int, kind, head string) (json.RawMessage, bool, error) {
+	return last(path, func(r Record) bool { return r.Pass == pass && r.Kind == kind && r.Head == head })
+}
+
+// last is the decision of the last record that is wanted.
+func last(path string, wanted func(Record) bool) (json.RawMessage, bool, error) {
 	records, err := Read(path)
 	if err != nil {
 		return nil, false, err
 	}
-	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].Pass == pass && records[i].Kind == kind {
-			return records[i].Decision, true, nil
+	for _, r := range slices.Backward(records) {
+		if wanted(r) {
+			return r.Decision, true, nil
 		}
 	}
 	return nil, false, nil

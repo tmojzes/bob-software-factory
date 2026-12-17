@@ -21,7 +21,9 @@ import (
 
 // integrityPhase has the manager check the work that the gates of the pass
 // ran on for ways around them. A pass whose gates did not run has nothing to
-// check, and is over. Only work that the verify passed, and that the check
+// check, and is over. A verdict is of the one commit that it judged: if the
+// job is verified again in the same pass and gets another, the manager is
+// asked about that one. Only work that the verify passed, and that the check
 // finds clean, goes on to the reviewers. Anything else is open work for the
 // next pass.
 func (e *Engine) integrityPhase(ctx context.Context, h *job.Handle, cfg config.Config) error {
@@ -37,8 +39,9 @@ func (e *Engine) integrityPhase(ctx context.Context, h *job.Handle, cfg config.C
 	if err != nil {
 		return halt(ctx, h, err)
 	}
-	// Without a decision, the manager is asked; the prompt takes git commands.
-	raw, ok, err := decide.Last(e.path(j.ID, decisionsFile), j.Pass, kindIntegrity)
+	// Without a decision on this commit, the manager is asked; the prompt takes
+	// git commands.
+	raw, ok, err := decide.LastAt(e.path(j.ID, decisionsFile), j.Pass, kindIntegrity, j.Head)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
@@ -48,7 +51,7 @@ func (e *Engine) integrityPhase(ctx context.Context, h *job.Handle, cfg config.C
 		if err != nil {
 			return e.giveUpAt(ctx, h, err, at(job.PhaseIntegrity))
 		}
-		raw, err = e.decide(ctx, h, cfg, kindIntegrity, dir, func() string { return text }, func(final string) (any, error) {
+		raw, err = e.decide(ctx, h, cfg, kindIntegrity, j.Head, dir, func() string { return text }, func(final string) (any, error) {
 			return decide.ParseIntegrity(final)
 		})
 		if err != nil {

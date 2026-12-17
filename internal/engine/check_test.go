@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -950,18 +951,18 @@ func TestBaseMovedDuringChecksPromotesAGate(t *testing.T) {
 	}
 }
 
-// reconcileBase does not save the job: the check step saves the base that
-// the gates came from with the plan's new hash, at once. Else a crash in
-// between would leave a plan that looks edited since its approval.
+// reconcileBase writes neither plan.md nor the job: the check step saves the
+// base that the gates came from with the plan and its new hash, at once. Else a
+// crash in between would leave a plan that looks edited since its approval.
 func TestReconcileBaseLeavesTheSaveToTheCaller(t *testing.T) {
 	const gate = "test -f ok"
 	f := newFixture(t)
 	f.checks(`"true", "` + gate + `"`)
 	h := f.started(withGates("- `true`: green at base, must pass", "- `"+gate+"`: red at base, not this task: ok is not there yet"))
-	saved := f.job(1)
+	saved, planMD := f.job(1), readFile(t, f.path(1, "plan.md"))
 	f.upstream("ok", "x\n")
 	base := f.base()
-	_, changed, _, err := f.engine.reconcileBase(t.Context(), h, f.config(), base, readFile(t, f.path(1, "plan.md")))
+	_, changed, _, err := f.engine.reconcileBase(t.Context(), h, f.config(), base, planMD)
 	if err != nil || !changed {
 		t.Fatalf("changed %v, err %v", changed, err)
 	}
@@ -970,6 +971,120 @@ func TestReconcileBaseLeavesTheSaveToTheCaller(t *testing.T) {
 	}
 	if got := f.job(1); got.GatesBase != saved.GatesBase || got.PlanHash != saved.PlanHash {
 		t.Errorf("reconcileBase saved the job: %+v", got)
+	}
+	if readFile(t, f.path(1, "plan.md")) != planMD {
+		t.Error("reconcileBase wrote plan.md")
+	}
+}
+
+// The count of passes without progress starts afresh when there is one more
+// gate that must pass, and for no other change of the base.
+func TestOnlyANewMustPassGateClearsTheCount(t *testing.T) {
+	const gate = "test -f ok"
+	aside := "- `" + gate + "`: red at base, not this task: ok is not there yet"
+	for name, c := range map[string]struct {
+		// gate is the plan's line for the gate, before the base moves.
+		gate    string
+		move    func(f *fixture)
+		cleared bool
+		replan  bool
+	}{
+		"one that was set aside is green": {aside, func(f *fixture) { f.upstream("ok", "x\n") }, true, false},
+		"a new one is green":              {aside, func(f *fixture) { f.checks(`"true", "` + gate + `", "exit 0"`) }, true, false},
+		"a new one is red":                {aside, func(f *fixture) { f.checks(`"true", "` + gate + `", "exit 1"`) }, false, true},
+		"one that must pass is green": {"- `" + gate + "`: red at base, must pass",
+			func(f *fixture) { f.upstream("ok", "x\n") }, false, false},
+		"one that must pass is gone": {"- `" + gate + "`: red at base, must pass",
+			func(f *fixture) { f.checks(`"true"`) }, false, false},
+		"one that was set aside is gone": {aside, func(f *fixture) { f.checks(`"true"`) }, false, false},
+		"the gates are the same":         {aside, func(f *fixture) { f.upstream("x.txt", "x\n") }, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.checks(`"true", "` + gate + `"`)
+			h := f.started(withGates("- `true`: green at base, must pass", c.gate))
+			f.set(h, func(j *job.Job) { j.Progress, j.Unknown = []job.OpenWork{{Findings: 1}}, 1 })
+			planMD := readFile(t, f.path(1, "plan.md"))
+			c.move(f)
+			f.cfg = nil
+			base := f.base()
+			approved, replan, err := f.engine.holdToBase(t.Context(), h, f.config(), base, planMD)
+			if err != nil || (replan != "") != c.replan {
+				t.Fatalf("replan %q, err %v", replan, err)
+			}
+			j := h.Job
+			if !c.replan {
+				// All of it is saved.
+				j = f.job(1)
+				md := readFile(t, f.path(1, "plan.md"))
+				if j.GatesBase != base || j.PlanHash != hashOf(md) || !slices.Equal(planGates(approved), f.config().Gates) {
+					t.Errorf("job = %+v, plan.md:\n%s", j, md)
+				}
+			}
+			if cleared := j.Progress == nil && j.Unknown == 0; cleared != c.cleared {
+				t.Errorf("progress = %+v, unknown %d", j.Progress, j.Unknown)
+			}
+		})
+	}
+}
+
+// A run that stops while the plan is brought up to the base leaves the job
+// with the plan that it was saved with, so the next run goes on with it, and
+// the owner is not asked to approve what they did not change.
+func TestPlanHeldToTheBaseSurvivesACrash(t *testing.T) {
+	const gate = "test -f ok"
+	for name, saved := range map[string]bool{"before the save": false, "after the save": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.checks(`"true", "`+gate+`"`, "auto-publish: true", "auto-publish: false")
+			f.bobs(works, nil)
+			h := f.started(withGates("- `true`: green at base, must pass", "- `"+gate+"`: red at base, not this task: ok is not there yet"))
+			f.steps(h, job.PhaseVerify)
+			f.set(h, func(j *job.Job) { j.Progress = []job.OpenWork{{Findings: 1}} })
+			old := readFile(t, f.path(1, "plan.md"))
+			f.upstream("ok", "x\n")
+			base := f.base()
+			h.Job = f.job(1)
+			hold := func() error {
+				_, _, err := f.engine.holdToBase(t.Context(), h, f.config(), base, old)
+				return err
+			}
+			if saved {
+				if err := hold(); err != nil {
+					t.Fatal(err)
+				}
+				// What a run that was stopped before the rename leaves.
+				writeFile(t, f.path(1, "plan.md.next"), readFile(t, f.path(1, "plan.md")))
+				writeFile(t, f.path(1, "plan.md"), old)
+			} else {
+				// The save fails, as if the run was stopped before it.
+				file := f.path(1, "job.json")
+				if err := errors.Join(os.Rename(file, file+".saved"), os.Mkdir(file, 0o700)); err != nil {
+					t.Fatal(err)
+				}
+				before := h.Job
+				if err := hold(); err == nil {
+					t.Fatal("the job was saved")
+				}
+				if !reflect.DeepEqual(h.Job, before) {
+					t.Errorf("the job was %+v, and is %+v", before, h.Job)
+				}
+				if err := errors.Join(os.Remove(file), os.Rename(file+".saved", file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.Release()
+			f.run()
+			j := f.job(1)
+			if j.Stage != job.Ready || j.Pass != 1 || j.Progress != nil {
+				t.Fatalf("job = %+v\n%s", j, f.out)
+			}
+			md := readFile(t, f.path(1, "plan.md"))
+			contains(t, md, "- `"+gate+"`: green at base, must pass")
+			if j.PlanHash != hashOf(md) || j.GatesBase != base || exists(f.path(1, "plan.md.next")) {
+				t.Errorf("job = %+v, plan.md:\n%s", j, md)
+			}
+		})
 	}
 }
 

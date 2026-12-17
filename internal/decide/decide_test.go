@@ -209,6 +209,46 @@ func TestDecisionLog(t *testing.T) {
 	}
 }
 
+// A pass may have several decisions of a kind, each for another commit.
+func TestLastAt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions.jsonl")
+	for _, r := range []Record{
+		{Pass: 1, Kind: "integrity", Head: "a", Decision: json.RawMessage(`{"n":1}`)},
+		{Pass: 1, Kind: "integrity", Head: "b", Decision: json.RawMessage(`{"n":2}`)},
+		{Pass: 1, Kind: "integrity", Head: "a", Decision: json.RawMessage(`{"n":3}`)},
+		{Pass: 1, Kind: "next", Decision: json.RawMessage(`{"n":4}`)},
+	} {
+		if err := Append(path, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		pass       int
+		kind, head string
+		want       string
+	}{
+		{1, "integrity", "a", `{"n":3}`},
+		{1, "integrity", "b", `{"n":2}`},
+		{1, "integrity", "c", ""},
+		{1, "integrity", "", ""},
+		{2, "integrity", "a", ""},
+		{1, "next", "", `{"n":4}`},
+		{1, "next", "a", ""},
+	} {
+		got, ok, err := LastAt(path, c.pass, c.kind, c.head)
+		if err != nil || ok != (c.want != "") || string(got) != c.want {
+			t.Errorf("pass %d, %s at %q: %s, %v, %v, want %q", c.pass, c.kind, c.head, got, ok, err, c.want)
+		}
+	}
+	// Last is of any head.
+	if got, ok, err := Last(path, 1, "integrity"); err != nil || !ok || string(got) != `{"n":3}` {
+		t.Errorf("Last: %s, %v, %v", got, ok, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Count(string(data), `"head"`) != 3 {
+		t.Errorf("the log is %s, %v", data, err)
+	}
+}
+
 func TestAppendSyncsANewLogsDirectory(t *testing.T) {
 	// A log in a directory that does not exist yet is created with it.
 	path := filepath.Join(t.TempDir(), "a", "b", "decisions.jsonl")

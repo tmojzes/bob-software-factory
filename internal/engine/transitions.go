@@ -59,9 +59,12 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 		return fmt.Errorf("job %d: %w", id, err)
 	}
 	// The hash below is of the plan as reconciled, changed or not.
-	md, _, unassigned, err := e.reconcileBase(ctx, h, cfg, base, string(data))
+	md, changed, unassigned, err := e.reconcileBase(ctx, h, cfg, base, string(data))
 	if errors.Is(err, errPlanChanged) {
 		return fmt.Errorf("job %d: %s changed while it was being approved: run `factory approve %d` again", id, path, id)
+	}
+	if err == nil && changed {
+		err = writeAtomic(path, md)
 	}
 	if err != nil {
 		return fmt.Errorf("job %d: %s: %w", id, path, err)
@@ -90,9 +93,9 @@ func (e *Engine) Approve(ctx context.Context, id int) error {
 	return nil
 }
 
-// approvable reports why the plan md, which reconcileBase has just written, is
-// not ready to approve. A gate that has no choice comes first, as plan.md now
-// has it for the owner to fill in.
+// approvable reports why the plan md, which Approve has just brought up to the
+// base, is not ready to approve. A gate that has no choice comes first, as
+// plan.md now has it for the owner to fill in.
 func (e *Engine) approvable(ctx context.Context, cfg config.Config, base, md string, unassigned []string) error {
 	parsed, err := plan.Parse(md)
 	if err != nil {

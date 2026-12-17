@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -415,5 +416,52 @@ func TestMergeAfterACrashUndoesTheUnsavedMerge(t *testing.T) {
 	}
 	if got := git(t, task, "ls-files"); strings.Contains(got, "a.txt") {
 		t.Errorf("the failed piece's work is in the task branch:\n%s", got)
+	}
+}
+
+// A clone that cannot be removed is in nobody's way: the job goes on, and the
+// owner is told.
+func TestCloneThatCannotBeRemovedIsAWarning(t *testing.T) {
+	f := newFixture(t)
+	h, approved, planMD := f.working("Write a.txt", "Look around")
+	f.engine.removeClone = func(string) error { return errors.New("the disk does not let go") }
+	f.rules(
+		worker("Write a.txt", answer{Sh: commits("a.txt", "a")}),
+		worker("Look around", answer{Sh: "ls"}),
+	)
+	j := f.steps(h, job.PhaseMerge, job.PhaseVerify)
+	if !slices.Equal(states(j), []string{pieceMerged, pieceFailed}) {
+		t.Fatalf("job = %+v", j)
+	}
+	if n := strings.Count(f.out.String(), "warning: job 1:"); n != 2 {
+		t.Errorf("%d warnings, want one for each clone", n)
+	}
+	contains(t, f.out.String(), "the clone of worker 1 cannot be removed: the disk does not let go", "the clone of worker 2 cannot")
+
+	// What is left of it does not get into the clone of a later piece.
+	left := f.path(1, "workers/1/left.txt")
+	writeFile(t, left, "x")
+	pending := func(j *job.Job) {
+		j.Pass, j.Phase, j.Pieces = j.Pass+1, job.PhaseWork, []job.Piece{{K: 1, Instruction: "Write b.txt", Area: "x", State: pieceTodo}}
+	}
+	f.set(h, pending)
+	f.rules(worker("Write b.txt", answer{Sh: commits("b.txt", "b")}))
+	if j = f.work(h, approved, planMD); !slices.Equal(states(j), []string{pieceDone}) || exists(left) {
+		t.Errorf("job = %+v, left.txt is there: %v", j, exists(left))
+	}
+
+	// If it cannot be removed then either, no worker starts in it.
+	f.set(h, pending)
+	f.rules()
+	clone := f.path(1, "workers/1")
+	if !makeImmutable(t, clone) {
+		t.Skip("no directory can be made one that cannot be removed")
+	}
+	defer clearImmutable(t, clone)
+	if err := f.step(h); err == nil || isOwnFault(err) || !strings.Contains(err.Error(), clone) {
+		t.Errorf("err = %v", err)
+	}
+	if j := f.job(1); j.Phase != job.PhaseWork || !slices.Equal(states(j), []string{pieceTodo}) || len(calls(t)) != 0 {
+		t.Errorf("job = %+v, %d calls", j, len(calls(t)))
 	}
 }

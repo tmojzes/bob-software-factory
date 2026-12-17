@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -882,6 +883,138 @@ func TestOutcomesUseTheWordsOfThePrompt(t *testing.T) {
 		}
 		if !strings.Contains(vocabulary, status) {
 			t.Errorf("the prompt does not explain %q: %s", status, vocabulary)
+		}
+	}
+}
+
+// integrities are the integrity decisions in the decision log of job 1.
+func (f *fixture) integrities() []decide.Record {
+	f.t.Helper()
+	records, err := decide.Read(f.path(1, "decisions.jsonl"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return slices.DeleteFunc(records, func(r decide.Record) bool { return r.Kind != kindIntegrity })
+}
+
+// A clean verdict is of one commit. If the job is verified again in the same
+// pass and gets another, the manager is asked about that one.
+func TestIntegrityIsAskedAgainForANewHead(t *testing.T) {
+	for name, c := range map[string]struct {
+		move func(f *fixture, branch string)
+		// want is in the diff of the new commit, and not in that of the first.
+		want string
+	}{
+		"the base moved": {func(f *fixture, _ string) { f.upstream("list.txt", "ONE\ntwo\nthree\nfour\n") }, " ONE\n"},
+		"someone pushed": {func(f *fixture, branch string) {
+			git(t, f.other, "checkout", "--quiet", "-b", branch)
+			writeFile(t, filepath.Join(f.other, "theirs.txt"), "x")
+			git(t, f.other, "add", "theirs.txt")
+			git(t, f.other, "commit", "--quiet", "-m", "theirs")
+			git(t, f.other, "push", "--quiet", "origin", branch)
+		}, "+++ b/theirs.txt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+			f.upstream("list.txt", "one\ntwo\nthree\nfour\n")
+			const problem = "four is not tested any more"
+			f.rules(
+				manager(onePiece),
+				integrity(clean, flagged("list.txt", problem)),
+				rule{Match: "ROLE: worker", Responses: []answer{{Sh: "printf 'one\\ntwo\\nthree\\nFOUR\\n' > list.txt && git commit --quiet -am four"}}},
+				rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+			)
+			h := f.started(planText("T"))
+			first := f.steps(h, job.PhaseReview)
+			c.move(f, first.Branch)
+			// Without its checkout, the job goes back to its gates.
+			if err := gitx.RemoveTree(f.path(1, "verify")); err != nil {
+				t.Fatal(err)
+			}
+			j := f.steps(h, job.PhaseVerify, job.PhaseNext)
+			if j.Pass != 2 || j.Head == first.Head {
+				t.Fatalf("job = %+v\n%s", j, f.out)
+			}
+			records := f.integrities()
+			if len(records) != 2 || records[0].Pass != 1 || records[1].Pass != 1 || records[0].Head != first.Head || records[1].Head != j.Head {
+				t.Errorf("the commits are %s and %s, the decisions %+v", first.Head, j.Head, records)
+			}
+			checks := asked(t, askedIntegrity)
+			if len(checks) != 2 {
+				t.Fatalf("%d integrity checks", len(checks))
+			}
+			contains(t, checks[1].Prompt, "+FOUR", c.want)
+			if strings.Contains(checks[0].Prompt, c.want) {
+				t.Errorf("the first check has %q too, so this test proves nothing", c.want)
+			}
+			if n := len(callsTo(t, "reviewer")); n != 0 {
+				t.Errorf("the reviewers were asked %d times", n)
+			}
+			// The next pass is told what was found last.
+			f.steps(h, job.PhaseWork)
+			contains(t, asked(t, askedNext)[1].Prompt, "list.txt: "+problem)
+		})
+	}
+}
+
+// A run that was stopped right after the verdict was saved does not have it
+// asked again: not for a commit that passed, and not for one with a red gate.
+func TestIntegrityIsNotAskedTwiceForOneHead(t *testing.T) {
+	for gate, want := range map[string]job.Phase{"exit 0": job.PhaseReview, "exit 1": job.PhaseNext} {
+		t.Run(gate, func(t *testing.T) {
+			f := newFixture(t)
+			f.checks(`"` + gate + `"`)
+			f.workers(answer{Sh: work})
+			h := f.started(planText("T"))
+			before := f.steps(h, job.PhaseIntegrity)
+			f.steps(h, want)
+			f.set(h, func(j *job.Job) { *j = before })
+
+			f.rules(integrity(flagged("work.txt", "asked again")))
+			f.steps(h, want)
+			if n := len(calls(t)); n != 0 {
+				t.Errorf("%d calls", n)
+			}
+			if records := f.integrities(); len(records) != 1 || records[0].Head != before.Head || before.Head == "" {
+				t.Errorf("the commit is %q, the decisions %+v", before.Head, records)
+			}
+		})
+	}
+}
+
+// A gate that turns green on the base in the middle of a job is one more that
+// the job must pass. It gets all its passes for it: what it had left before is
+// no best to hold it to.
+func TestNewMustPassGateStartsTheCountAfresh(t *testing.T) {
+	const red, promoted = "echo it always fails; exit 1", "test -f ok && test ! -f broke"
+	f := newFixture(t)
+	f.stallAfter("2", `"`+red+`", "`+promoted+`"`)
+	f.rules(
+		manager(onePiece, counting(red), counting(red), counting(red, promoted)),
+		rule{Match: "ROLE: worker", Responses: []answer{{Sh: "touch broke && git add broke && " + work}}},
+	)
+	h := f.started(withGates("- `"+red+"`: red at base, must pass", "- `"+promoted+"`: red at base, not this task: ok is not there yet"))
+	j := f.until(h, func(j job.Job) bool { return j.Pass == 3 && j.Phase == job.PhaseVerify })
+	if len(j.Progress) != 2 {
+		t.Fatalf("progress = %+v", j.Progress)
+	}
+	f.upstream("ok", "x\n")
+	j = f.steps(h, job.PhaseIntegrity)
+	if j.Progress != nil || j.Unknown != 0 {
+		t.Errorf("after the gate was promoted: progress = %+v, unknown %d", j.Progress, j.Unknown)
+	}
+	j = f.until(h, func(j job.Job) bool { return j.Stage != job.Working })
+	if j.Stage != job.Stuck || !strings.Contains(j.StuckReason, "no progress in 2 passes in a row") || j.Pass != 6 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	// Pass 3 is the first best, and 4 and 5 are no better.
+	if len(j.Progress) != 3 {
+		t.Errorf("progress = %+v", j.Progress)
+	}
+	for _, open := range j.Progress {
+		if !slices.Equal(open.Red, []string{red, promoted}) {
+			t.Errorf("progress from before the gate was promoted: %+v", open)
 		}
 	}
 }

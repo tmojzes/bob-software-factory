@@ -17,7 +17,7 @@ func conflictDecision(final string) (any, error) { return decide.ParseConflict(f
 func (f *fixture) ask(h *job.Handle) (json.RawMessage, error) {
 	f.t.Helper()
 	h.Job = f.job(h.Job.ID)
-	return f.engine.decide(f.t.Context(), h, f.config(), "conflict-2", f.path(h.Job.ID, "task"), func() string { return "ROLE: manager\nDecide." }, conflictDecision)
+	return f.engine.decide(f.t.Context(), h, f.config(), "conflict-2", "", f.path(h.Job.ID, "task"), func() string { return "ROLE: manager\nDecide." }, conflictDecision)
 }
 
 func TestDecisionIsSavedBeforeItIsUsed(t *testing.T) {

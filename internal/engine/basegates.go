@@ -173,15 +173,14 @@ func gatesNow(run baseRun) (section, tmpl string, err error) {
 // pass, and a new red gate has no choice yet.
 //
 // from is the plan that the caller holds the job to. plan.md must be that
-// text when it is read, and still be when it is written, since the owner can
-// edit it at any time, also while the gates run: else the error is
-// errPlanChanged, and plan.md is left as the owner has it.
+// text at the start, and still be at the end, since the owner can edit it at
+// any time, also while the gates run: else the error is errPlanChanged.
 //
-// It writes plan.md when it changed, sets GatesBase, and says on Out what
-// changed, one line per gate. It returns the plan as it is on disk, whether
-// it wrote it, and the red gates that have no choice: the job may not go on
-// while there is one. It neither changes PlanHash nor saves the job: the
-// caller saves both at once.
+// It sets GatesBase, and says on Out what changed, one line per gate. It
+// returns the plan as it is to be now, whether that is another than from, and
+// the red gates that have no choice: the job may not go on while there is
+// one. It neither writes plan.md, nor changes PlanHash, nor saves the job: the
+// caller does, right away.
 func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Config, base, from string) (md string, changed bool, unassigned []string, err error) {
 	path := e.path(h.Job.ID, planFile)
 	if err := samePlan(path, from); err != nil {
@@ -213,9 +212,6 @@ func (e *Engine) reconcileBase(ctx context.Context, h *job.Handle, cfg config.Co
 	if rewritten != md {
 		// The run may have taken minutes.
 		if err := samePlan(path, from); err != nil {
-			return "", false, nil, err
-		}
-		if err := writeAtomic(path, rewritten); err != nil {
 			return "", false, nil, err
 		}
 		md, changed = rewritten, true

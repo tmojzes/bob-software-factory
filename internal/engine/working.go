@@ -149,7 +149,7 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 			MaxPieces:  cfg.Limits.Workers,
 		})
 	}
-	raw, err := e.decide(ctx, h, cfg, kindNext, task.Dir, text, func(final string) (any, error) {
+	raw, err := e.decide(ctx, h, cfg, kindNext, "", task.Dir, text, func(final string) (any, error) {
 		return parseNext(final, red, cfg.Limits.Workers)
 	})
 	if err != nil {
@@ -186,7 +186,10 @@ func (e *Engine) nextPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	forgetResults(j)
 	j.Phase = job.PhaseWork
 	// In the same save as the pieces, which are for this plan.
-	return e.saveWithPlan(ctx, h, md)
+	if err := e.saveWithPlan(h, md); err != nil {
+		return halt(ctx, h, err)
+	}
+	return nil
 }
 
 // account is the manager's account of the last gate output, in its next
@@ -276,17 +279,21 @@ func outcomes(pieces []job.Piece) []prompt.Outcome {
 }
 
 // workStep has the workers do the pieces of the pass, then goes on to merge
-// their work.
+// their work. The job's notes are done with once a worker has read them. If
+// no piece was left to do, as when a run was stopped after the last one, they
+// stay for the manager's next decision.
 func (e *Engine) workStep(ctx context.Context, h *job.Handle, cfg config.Config) error {
 	planMD, approved, err := e.approvedPlan(h.Job)
 	if err != nil {
 		return halt(ctx, h, err)
 	}
+	read := slices.ContainsFunc(h.Job.Pieces, func(p job.Piece) bool { return p.State == pieceTodo })
 	if err := e.workPhase(ctx, h, cfg, approved, planMD); err != nil {
 		return e.giveUpAt(ctx, h, err, at(job.PhaseWork))
 	}
-	// The workers have read them, and the manager before them.
-	h.Job.Notes = nil
+	if read {
+		h.Job.Notes = nil
+	}
 	return e.toPhase(ctx, h, job.PhaseMerge)
 }
 

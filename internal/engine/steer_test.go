@@ -255,3 +255,30 @@ func TestSteppingWhileWorkersRun(t *testing.T) {
 		t.Error("Stepping after the run returned true")
 	}
 }
+
+// A note is cleared when the workers have read it. If no piece was left to do,
+// nobody has, so it is kept for the manager's next decision.
+func TestNoteNoWorkerReadIsKept(t *testing.T) {
+	f := newFixture(t)
+	const note = "use a timer, not a sleep"
+	h, _, _ := f.working()
+	f.set(h, func(j *job.Job) { j.Notes = []string{note} })
+	f.workers(answer{Sh: work})
+	if j := f.steps(h, job.PhaseMerge); !slices.Equal(j.Notes, []string{note}) {
+		t.Fatalf("notes = %q", j.Notes)
+	}
+	// Nothing was merged, so the pass is over, and the next one is decided.
+	if j := f.steps(h, job.PhaseWork); j.Pass != 2 {
+		t.Fatalf("job = %+v", j)
+	}
+	nexts := asked(t, askedNext)
+	if len(nexts) != 1 {
+		t.Fatalf("%d next decisions", len(nexts))
+	}
+	contains(t, nexts[0].Prompt, note)
+	// Its workers read it too, and then it is done with.
+	if j := f.steps(h, job.PhaseMerge); len(j.Notes) != 0 {
+		t.Errorf("notes = %q", j.Notes)
+	}
+	contains(t, callsTo(t, "worker")[0].Prompt, note)
+}

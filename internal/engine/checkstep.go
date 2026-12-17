@@ -199,11 +199,20 @@ func (e *Engine) advanceTask(ctx context.Context, h *job.Handle, task, repo *git
 
 // holdToBase brings the approved plan, planMD, up to the gates on base, the
 // commit that the job is verified with. A gate that has turned green there
-// must pass from now on, and the plan with it is the approved one. replan is
-// why the plan goes back to the owner instead: a gate has no choice, or the
-// owner has edited plan.md since it was read as planMD.
+// must pass from now on, and the plan with it is the approved one. If that is
+// a gate more than before, passes without progress count from now on: what was
+// left to do without it is no best to hold the job to. Only the base and the
+// config can add one, so a job cannot keep itself going with it. replan is why the plan goes
+// back to the owner instead: a gate has no choice, or the owner has edited
+// plan.md since it was read as planMD.
 func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Config, base, planMD string) (approved plan.Plan, replan string, err error) {
-	was := h.Job.GatesBase
+	was := h.Job
+	defer func() {
+		if err != nil {
+			// Whoever saves the job next must not save half of this.
+			h.Job = was
+		}
+	}()
 	md, changed, unassigned, err := e.reconcileBase(ctx, h, cfg, base, planMD)
 	if errors.Is(err, errPlanChanged) {
 		return plan.Plan{}, errPlanChanged.Error(), nil
@@ -212,21 +221,45 @@ func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Confi
 		return plan.Plan{}, "", err
 	}
 	if len(unassigned) > 0 {
+		if changed {
+			if err := writeAtomic(e.path(h.Job.ID, planFile), md); err != nil {
+				return plan.Plan{}, "", err
+			}
+		}
 		// The caller saves the job, as it sends it to the owner.
 		return plan.Plan{}, fmt.Sprintf("the gates on the base branch at %.12s changed, and %s %s no choice in %s",
 			base, strings.Join(codeSpans(unassigned), ", "), has(len(unassigned)), e.path(h.Job.ID, planFile)), nil
 	}
-	if changed {
-		h.Job.PlanHash = plan.Hash([]byte(md))
+	if approved, err = plan.Parse(md); err != nil {
+		return plan.Plan{}, "", err
 	}
-	// In one save, so that a crash leaves both or neither.
-	if changed || h.Job.GatesBase != was {
-		if err := h.Save(); err != nil {
-			return plan.Plan{}, "", err
+	if !changed {
+		if h.Job.GatesBase != was.GatesBase {
+			err = h.Save()
+		}
+		return approved, "", err
+	}
+	before, err := plan.Parse(planMD)
+	if err != nil {
+		return plan.Plan{}, "", err
+	}
+	if mustPassMore(before, approved) {
+		h.Job.Progress, h.Job.Unknown = nil, 0
+	}
+	// All in one save, so that a crash leaves all of it or nothing.
+	return approved, "", e.saveWithPlan(h, md)
+}
+
+// mustPassMore tells whether the plan after has a gate that must pass, and
+// that need not, or was not there, in the plan before.
+func mustPassMore(before, after plan.Plan) bool {
+	was := mustPass(before)
+	for command, must := range mustPass(after) {
+		if must && !was[command] {
+			return true
 		}
 	}
-	approved, err = plan.Parse(md)
-	return approved, "", err
+	return false
 }
 
 // codeSpans puts each command in backticks.
