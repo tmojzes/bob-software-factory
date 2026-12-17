@@ -107,3 +107,89 @@ func TestSteerOnlyForWorkingJobs(t *testing.T) {
 		t.Error("Steer on a job that does not exist returned true")
 	}
 }
+
+// A note that came too late for any decision, in the last pass, is kept and
+// said, not dropped: it is in the job's notes, and the manager of the pass
+// that a rework starts reads it.
+func TestSteerNoteAfterTheLastDecisionIsKept(t *testing.T) {
+	f := newFixture(t)
+	const note = "also handle the empty case"
+	f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+	f.rules(
+		manager(decision(nil, "Write first.txt"), decision(nil, "Write second.txt")),
+		worker("Write first.txt", answer{Sh: commits("first.txt", "first")}),
+		worker("Write second.txt", answer{Sh: commits("second.txt", "second")}),
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.approved()
+
+	real := f.engine.Runner
+	var queued atomic.Bool
+	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+		if strings.HasPrefix(r.Prompt, "ROLE: reviewer spec") {
+			queued.Store(f.engine.Steer(1, note))
+		}
+		return real.Run(ctx, r)
+	})
+	f.run()
+	if !queued.Load() {
+		t.Fatal("Steer did not queue the note while the reviewers ran")
+	}
+	j := f.job(1)
+	if j.Stage != job.Ready || j.Pass != 1 {
+		t.Fatalf("job = %+v\n%s", j, f.out)
+	}
+	if !slices.Equal(j.Notes, []string{note}) {
+		t.Errorf("job.Notes = %q, want the note kept", j.Notes)
+	}
+	contains(t, f.out.String(), "no decision came for the note", note)
+	if f.engine.steered[1] != nil {
+		t.Errorf("the note is still queued in memory: %+v", f.engine.steered[1])
+	}
+	if f.engine.Steer(1, "later") {
+		t.Error("Steer on a ready job returned true")
+	}
+
+	// The rework's manager reads it.
+	if err := f.engine.Rework(t.Context(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	nexts := asked(t, askedNext)
+	if len(nexts) != 2 {
+		t.Fatalf("manager calls = %d\n%s", len(nexts), f.out)
+	}
+	contains(t, nexts[1].Prompt, note)
+}
+
+// The workers of a pass are steps of the job while they run, so the viewer
+// knows the pass is live.
+func TestSteppingWhileWorkersRun(t *testing.T) {
+	f := newFixture(t)
+	f.checks(`"true"`, "auto-publish: true", "auto-publish: false")
+	f.rules(
+		manager(decision(nil, "Write a.txt", "Write b.txt")),
+		worker("Write a.txt", answer{Sh: commits("a.txt", "a")}),
+		worker("Write b.txt", answer{Sh: commits("b.txt", "b")}),
+		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
+	)
+	f.approved()
+	real := f.engine.Runner
+	var during, workers atomic.Int32
+	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
+		if strings.HasPrefix(r.Prompt, "ROLE: worker") {
+			workers.Add(1)
+			if f.engine.Stepping(1) {
+				during.Add(1)
+			}
+		}
+		return real.Run(ctx, r)
+	})
+	f.run()
+	if workers.Load() != 2 || during.Load() != 2 {
+		t.Errorf("Stepping was true for %d of %d workers", during.Load(), workers.Load())
+	}
+	if f.engine.Stepping(1) {
+		t.Error("Stepping after the run returned true")
+	}
+}

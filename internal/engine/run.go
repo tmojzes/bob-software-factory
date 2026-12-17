@@ -158,6 +158,10 @@ func (r *run) work(ctx context.Context, h *job.Handle) error {
 		what := strings.TrimPrefix(err.Error(), fmt.Sprintf("job %d: ", j.ID))
 		err = r.stick(h, "it went back to its gates in this run already, and still: "+what, at(job.PhaseVerify))
 	}
+	if j.Stage != job.Working {
+		// A note that came too late for a decision is kept, not dropped.
+		err = errors.Join(err, r.keepSteer(h))
+	}
 	if err != nil {
 		return err
 	}

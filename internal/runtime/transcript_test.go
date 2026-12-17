@@ -144,3 +144,47 @@ func TestTranscriptTruncatedLine(t *testing.T) {
 		t.Errorf("Messages() = %#v, want %#v", got, want)
 	}
 }
+
+// ReadTranscript is for a viewer: it reads what is complete and never
+// changes the file, so a runtime that is still appending to it is not cut.
+func TestReadTranscriptLeavesTheFileAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worker-1.jsonl")
+	tr, err := OpenTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.AppendEvent(Event{Kind: "final", Text: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	// A line that is being written: no newline yet.
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"event","event":{"kind":"fin`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := ReadTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read.Events(); len(got) != 1 || got[0].Text != "one" {
+		t.Errorf("events = %+v", got)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("the file was changed:\nbefore %q\nafter  %q", before, after)
+	}
+	if got, err := ReadTranscript(filepath.Join(t.TempDir(), "none.jsonl")); err != nil || len(got.Events()) != 0 {
+		t.Errorf("a missing file: %+v, %v", got, err)
+	}
+}

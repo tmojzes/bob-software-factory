@@ -198,3 +198,53 @@ func TestAgentViewListsDecisionsAndWorkers(t *testing.T) {
 	}
 	in(view, "note for the manager's next decision>")
 }
+
+// Opening a job never changes a transcript: a worker that is writing one
+// keeps appending after the viewer has read it.
+func TestAgentViewDoesNotTouchATranscript(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.Add("retry downloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Stage, j.Pass = job.Working, 1
+	path := filepath.Join(store.PassDir(j.ID, 1), "worker-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := runtime.OpenTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.AppendEvent(runtime.Event{Kind: "final", Text: "half done"}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"event","event":{"kind":"mod`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Even when the viewer takes the pass for a finished one.
+	var m agentModel
+	m.attach(store, j, false)
+	if !strings.Contains(m.View(), "half done") {
+		t.Errorf("the complete line is not shown:\n%s", m.View())
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("the viewer changed the transcript:\nbefore %q\nafter  %q", before, after)
+	}
+}

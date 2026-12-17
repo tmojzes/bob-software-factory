@@ -200,7 +200,7 @@ func (m *agentModel) loadSteps(steps []stepTranscript) {
 	for _, step := range steps {
 		var events []runtime.Event
 		if step.Path != "" {
-			tr, err := runtime.OpenTranscript(step.Path)
+			tr, err := runtime.ReadTranscript(step.Path)
 			if err != nil {
 				m.lines = append(m.lines, agentLine{lineText, "cannot read " + step.Name + ": " + err.Error()})
 				continue

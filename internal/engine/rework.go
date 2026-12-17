@@ -30,6 +30,10 @@ func (e *Engine) Rework(ctx context.Context, id int, note string) error {
 	defer h.Release()
 
 	j := &h.Job
+	// A note that no decision took, from before the job left working.
+	if err := e.keepSteer(h); err != nil {
+		return fmt.Errorf("job %d: %w", id, err)
+	}
 	note = strings.TrimSpace(note)
 	next, notes := at(job.PhaseNext), []string{note}
 	switch j.Stage {

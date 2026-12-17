@@ -94,6 +94,9 @@ func (e *Engine) workPhase(ctx context.Context, h *job.Handle, cfg config.Config
 	answers := make(chan answer, len(todo))
 	stepCtx, stop := context.WithCancel(ctx)
 	defer stop()
+	// The workers are steps of the job while they run, so a viewer does not
+	// read their transcripts, which they are writing.
+	defer e.inStep(j.ID)()
 	slots := make(chan struct{}, max(1, cfg.Limits.Workers))
 	var running sync.WaitGroup
 	for n := range todo {

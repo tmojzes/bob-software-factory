@@ -549,12 +549,15 @@ func (e *Engine) Steer(id int, note string) bool {
 	if strings.TrimSpace(note) == "" {
 		return false
 	}
+	// The stage is read under the lock, so that a job that leaves working
+	// either is seen to by this call, or has the note taken by keepSteer,
+	// which waits for the lock.
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
 	j, err := e.Store.Get(id)
 	if err != nil || j.Stage != job.Working {
 		return false
 	}
-	e.steerMu.Lock()
-	defer e.steerMu.Unlock()
 	if e.steered == nil {
 		e.steered = map[int]*steerNotes{}
 	}
@@ -565,6 +568,29 @@ func (e *Engine) Steer(id int, note string) bool {
 	}
 	n.pending = append(n.pending, note)
 	return true
+}
+
+// keepSteer is for a job that is no longer working, or is about to be
+// reworked: it keeps the notes that Steer queued and no decision took, in the
+// job's notes, so that the manager of the job's next pass, or the workers it
+// goes on with, read them. Each is said on Out, so that none is lost in
+// silence. The caller has saved the job's stage, and holds its handle.
+func (e *Engine) keepSteer(h *job.Handle) error {
+	e.steerMu.Lock()
+	n := e.steered[h.Job.ID]
+	delete(e.steered, h.Job.ID)
+	e.steerMu.Unlock()
+	if n == nil || len(n.pending) == 0 {
+		return nil
+	}
+	h.Job.Notes = append(h.Job.Notes, n.pending...)
+	if err := h.Save(); err != nil {
+		return err
+	}
+	for _, note := range n.pending {
+		e.say("job %d: no decision came for the note %q, so it is kept for the job's next rework", h.Job.ID, note)
+	}
+	return nil
 }
 
 // takeSteer saves the notes that Steer queued into the job's notes, for the
@@ -605,7 +631,8 @@ func (e *Engine) dropSteer(h *job.Handle) error {
 }
 
 // Stepping reports whether a step of job id is running: the planner, the
-// manager or a reviewer. It is safe to call from any goroutine.
+// manager, the workers of a pass or a reviewer. The viewer reads transcripts
+// of finished steps only, so this tells it which pass is live. It is safe to call from any goroutine.
 func (e *Engine) Stepping(id int) bool {
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()

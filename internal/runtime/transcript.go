@@ -32,6 +32,33 @@ type record struct {
 	Event   *Event   `json:"event,omitempty"`
 }
 
+// ReadTranscript reads the transcript at path without ever writing to it, for
+// a viewer. A final line without its newline may be one that is being written
+// now, so it is left out, and the file is left as it is. A missing file is an
+// empty transcript.
+func ReadTranscript(path string) (*Transcript, error) {
+	t := &Transcript{path: path}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return t, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("transcript %s: %w", path, err)
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		data = data[:bytes.LastIndexByte(data, '\n')+1]
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		if err := t.decode(line); err != nil {
+			return nil, fmt.Errorf("transcript %s: %w", path, err)
+		}
+	}
+	return t, nil
+}
+
 // OpenTranscript opens the transcript at path, which need not exist yet. A
 // final line without its newline is a record a kill caught mid-write: it is
 // dropped, and the file is truncated to the last complete line, so appending
