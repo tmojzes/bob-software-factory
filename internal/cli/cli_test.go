@@ -501,12 +501,17 @@ func TestWorksWhileARunIsActive(t *testing.T) {
 
 func TestShow(t *testing.T) {
 	f := newFixture(t)
-	f.add("retry downloads", job.Stuck, func(j *job.Job) { j.Pass, j.Cost, j.PRURL = 2, tokens(1.5), prURL(1) })
+	f.add("retry downloads", job.Stuck, func(j *job.Job) {
+		j.Pass, j.Cost, j.PRURL = 2, tokens(1.5), prURL(1)
+		j.Notes = []string{"use a timer", "mind the\nretry path"}
+	})
 	for name, content := range map[string]string{
+		"plan.previous.md":                 "the plan before the manager's",
 		"stuck.md":                         "why it is stuck",
 		"passes/1/worker-1.md":             "worked the first time",
 		"passes/1/worker-2.md":             "worked beside it",
 		"passes/1/findings.md":             "findings of pass 1",
+		"passes/1/integrity.md":            "integrity of pass 1",
 		"passes/2/gates/checks.json":       "[]",
 		"passes/2/gates/1.log":             "output of check 1",
 		"passes/2/gates/2.log":             "output of check 2",
@@ -523,13 +528,18 @@ func TestShow(t *testing.T) {
 	got := f.want(0, "show", "1").stdout
 	at := 0
 	for _, want := range []string{
-		f.path(1, "plan.md"), "# retry downloads", f.path(1, "stuck.md"), "why it is stuck",
+		f.path(1, "plan.md"), "# retry downloads",
+		f.path(1, "plan.previous.md"), "the plan before the manager's",
+		f.path(1, "stuck.md"), "why it is stuck",
 		f.path(1, "passes/1/worker-1.md"), "worked the first time", f.path(1, "passes/1/worker-2.md"), "worked beside it",
 		f.path(1, "passes/1/findings.md"), "findings of pass 1",
+		f.path(1, "passes/1/integrity.md"), "integrity of pass 1",
 		f.path(1, "passes/2/gates/checks.json"), f.path(1, "passes/2/gates/1.log"), "output of check 1", "output of check 2", "output of check 10",
 		f.path(1, "passes/2/review-spec.md"), "review by spec",
 		f.path(1, "passes/10/findings.md"), "findings of pass 10",
-		"stuck", "pass 2", "cost 1500 tokens", prURL(1), f.path(1, ""),
+		"stuck", "pass 2", "cost 1500 tokens", prURL(1),
+		"notes the job reads next:", "- use a timer", "- mind the retry path",
+		f.path(1, ""),
 	} {
 		i := strings.Index(got[at:], want)
 		if i < 0 {

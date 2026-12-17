@@ -361,10 +361,13 @@ running step's model calls, tool calls and tool results as they happen. While
 the job is `working`, the steer line, "note for the manager's next decision", is
 open: type a note and press `enter`, and it is queued for the manager's next
 `next` decision of that job, the one that starts a pass. It is not given to a step
-that is running, and not to the workers that are working. If the job leaves
-`working` before a decision takes the note, the note is kept in the job's notes,
-and its next rework gets it. Notes are kept in the `tui` that the job runs in, so
-a headless `factory run` cannot be steered.
+that is running, and not to the workers that are working. A note is taken only
+while the `tui`'s own run (`r`) is going: a job that a headless `factory run`
+works on, or one left `working` by a run that was stopped, cannot be steered, and
+the `tui` says so. If the job leaves `working`, or the run ends, before a
+decision takes the note, the note is kept in the job's notes, and the job's next
+decision or rework gets it. The job view and `factory show` list the notes a job
+has kept.
 
 The ready gate (`g` on a job at `ready`) shows the diff from the checked base
 commit, the gates of the last pass (`passes/<n>/gates/`) with the end of their

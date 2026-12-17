@@ -49,12 +49,19 @@ type run struct {
 // it, nor does one that cannot be proven after its gates once more. The
 // error is ErrHalted if something else does, ctx's own if ctx is done, and
 // job.ErrRunLocked if there is another run.
-func (e *Engine) Run(ctx context.Context) error {
+//
+// While it runs, Steer takes the owner's notes for its working jobs. When it
+// ends, however it ends, the notes that no decision took are kept in their
+// jobs, and an error in that is joined to its own.
+func (e *Engine) Run(ctx context.Context) (err error) {
 	release, err := e.Store.LockRun()
 	if err != nil {
 		return err
 	}
 	defer release() // keeps the lock from being garbage collected, too
+	e.openSteer()
+	// After the last job's handle is released, and before the run lock is.
+	defer func() { err = errors.Join(err, e.closeSteer()) }()
 
 	r := run{Engine: e, busy: map[int]bool{}, unproven: map[int]bool{}}
 	cfg, err := e.loadConfig(ctx)

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/tmojzes/bob-software-factory/internal/decide"
+	"github.com/tmojzes/bob-software-factory/internal/engine"
 	"github.com/tmojzes/bob-software-factory/internal/job"
 	"github.com/tmojzes/bob-software-factory/internal/runtime"
 )
@@ -32,6 +34,7 @@ func TestAgentView(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Job.Stage, h.Job.Pass = job.Working, 1
+	h.Job.Notes = []string{"keep the old API"}
 	if err := h.Save(); err != nil {
 		h.Release()
 		t.Fatal(err)
@@ -86,6 +89,10 @@ func TestAgentView(t *testing.T) {
 	if !strings.Contains(view, "note for the manager's next decision>") {
 		t.Errorf("the view has no steer input line while the job works:\n%s", view)
 	}
+	// The notes the job has kept, such as one no decision took in time.
+	if !strings.Contains(view, "notes the job reads next:\n  - keep the old API") {
+		t.Errorf("the view does not show the job's notes:\n%s", view)
+	}
 }
 
 // TestAgentSteer pins that enter on the steer line calls the engine's Steer
@@ -94,12 +101,12 @@ func TestAgentView(t *testing.T) {
 func TestAgentSteer(t *testing.T) {
 	var gotJob int
 	var gotNote string
-	accepted := true
+	var refused error
 	m := newAgent()
 	m.job, m.steering = 7, true
-	m.steer = func(id int, note string) bool {
+	m.steer = func(id int, note string) error {
 		gotJob, gotNote = id, note
-		return accepted
+		return refused
 	}
 
 	m.input = []rune("  try the other way  ")
@@ -117,11 +124,19 @@ func TestAgentSteer(t *testing.T) {
 		t.Errorf("the input was not cleared after steering: %q", string(m.input))
 	}
 
-	accepted = false
+	refused = errors.New("job 7 is in stage stuck, so no decision is coming for it")
 	m.input = []rune("one more thing")
 	m, _ = m.key(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(m.View(), "dropped") {
-		t.Errorf("the view does not say the note was dropped:\n%s", m.View())
+	if !strings.Contains(m.View(), "dropped: job 7 is in stage stuck") {
+		t.Errorf("the view does not say why the note was dropped:\n%s", m.View())
+	}
+
+	// No run in this tui: the owner is told to start one.
+	refused = engine.ErrNoRun
+	m.input = []rune("one more thing")
+	m, _ = m.key(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(m.View(), "dropped") || !strings.Contains(m.View(), "press r") {
+		t.Errorf("the view does not say to start a run:\n%s", m.View())
 	}
 }
 

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -25,15 +26,15 @@ func TestSteerReachesTheNextDecision(t *testing.T) {
 		rule{Match: "ROLE: reviewer", Responses: []answer{{Final: pass}}},
 	)
 	f.approved()
-	if f.engine.Steer(1, "too early") {
-		t.Fatal("Steer on a job that is not working returned true")
+	if f.engine.Steer(1, "too early") == nil {
+		t.Fatal("Steer took a note for a job that is not working")
 	}
 
 	real := f.engine.Runner
 	var queued atomic.Bool
 	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 		if strings.HasPrefix(r.Prompt, "ROLE: worker") && strings.Contains(r.Prompt, "Write first.txt") {
-			queued.Store(f.engine.Steer(1, note))
+			queued.Store(f.engine.Steer(1, note) == nil)
 		}
 		return real.Run(ctx, r)
 	})
@@ -57,8 +58,8 @@ func TestSteerReachesTheNextDecision(t *testing.T) {
 	if len(j.Notes) != 0 {
 		t.Errorf("job.Notes = %q after the decision", j.Notes)
 	}
-	if f.engine.Steer(1, "too late") {
-		t.Error("Steer on a job that is ready returned true")
+	if f.engine.Steer(1, "too late") == nil {
+		t.Error("Steer took a note for a job that is ready")
 	}
 }
 
@@ -69,8 +70,10 @@ func TestSteerIsSavedBeforeTheDecision(t *testing.T) {
 	const note = "mind the retry path"
 	f.rules(manager(onePiece))
 	h := f.started(planText("T"))
-	if !f.engine.Steer(h.Job.ID, note) {
-		t.Fatal("Steer on a working job returned false")
+	// As a run of this engine does.
+	f.engine.openSteer()
+	if err := f.engine.Steer(h.Job.ID, note); err != nil {
+		t.Fatal(err)
 	}
 	real := f.engine.Runner
 	var during []string
@@ -89,23 +92,82 @@ func TestSteerIsSavedBeforeTheDecision(t *testing.T) {
 	}
 }
 
-// Steer takes a note only for a job that is working.
+// Steer takes a note only for a job that is working, in a run of this
+// engine: no other run, and no stale job, would read it.
 func TestSteerOnlyForWorkingJobs(t *testing.T) {
 	f := newFixture(t)
 	h := f.started(planText("T"))
-	if f.engine.Steer(h.Job.ID, "") {
+	// Working, as after a crash, or as another process runs it.
+	err := f.engine.Steer(h.Job.ID, "a note")
+	if !errors.Is(err, ErrNoRun) {
+		t.Errorf("Steer without a run: %v", err)
+	}
+	f.engine.openSteer()
+	if err := f.engine.Steer(h.Job.ID, ""); err == nil {
 		t.Error("Steer queued an empty note")
+	}
+	if err := f.engine.Steer(h.Job.ID, "a note"); err != nil {
+		t.Errorf("Steer on a working job in a run: %v", err)
 	}
 	h.Job.Stage = job.Stuck
 	if err := h.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if f.engine.Steer(h.Job.ID, "a note") {
-		t.Error("Steer on a stuck job returned true")
+	if err := f.engine.Steer(h.Job.ID, "a note"); err == nil || !strings.Contains(err.Error(), "stuck") {
+		t.Errorf("Steer on a stuck job: %v", err)
 	}
-	if f.engine.Steer(99, "a note") {
-		t.Error("Steer on a job that does not exist returned true")
+	if f.engine.Steer(99, "a note") == nil {
+		t.Error("Steer took a note for a job that does not exist")
 	}
+	h.Release()
+	// The run ends: the note it took is kept in the job, and no more are
+	// taken.
+	if err := f.engine.closeSteer(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.job(1).Notes; !slices.Equal(got, []string{"a note"}) {
+		t.Errorf("notes = %q", got)
+	}
+	if err := f.engine.Steer(1, "after"); !errors.Is(err, ErrNoRun) {
+		t.Errorf("Steer after the run: %v", err)
+	}
+}
+
+// A run that is stopped keeps the notes that no decision took in the jobs,
+// so that the next run's decisions read them.
+func TestSteerNotesSurviveAStoppedRun(t *testing.T) {
+	f := newFixture(t)
+	const note = "keep the old API"
+	f.rules(
+		manager(decision(nil, "Write first.txt")),
+		worker("Write first.txt", answer{Sh: commits("first.txt", "first")}),
+	)
+	f.approved()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	real := f.engine.Runner
+	var queued atomic.Bool
+	f.engine.Runner = runnerFunc(func(c context.Context, r runtime.Request) (runtime.Result, error) {
+		if strings.HasPrefix(r.Prompt, "ROLE: worker") {
+			queued.Store(f.engine.Steer(1, note) == nil)
+			cancel()
+		}
+		return real.Run(c, r)
+	})
+	if err := f.engine.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v\n%s", err, f.out)
+	}
+	if !queued.Load() {
+		t.Fatal("Steer did not queue the note while a worker ran")
+	}
+	j := f.job(1)
+	if j.Stage != job.Working || !slices.Contains(j.Notes, note) {
+		t.Errorf("job = %+v", j)
+	}
+	if len(f.engine.steered) != 0 {
+		t.Errorf("notes are still queued in memory: %+v", f.engine.steered)
+	}
+	contains(t, f.out.String(), "no decision came for the note", note)
 }
 
 // A note that came too late for any decision, in the last pass, is kept and
@@ -127,7 +189,7 @@ func TestSteerNoteAfterTheLastDecisionIsKept(t *testing.T) {
 	var queued atomic.Bool
 	f.engine.Runner = runnerFunc(func(ctx context.Context, r runtime.Request) (runtime.Result, error) {
 		if strings.HasPrefix(r.Prompt, "ROLE: reviewer spec") {
-			queued.Store(f.engine.Steer(1, note))
+			queued.Store(f.engine.Steer(1, note) == nil)
 		}
 		return real.Run(ctx, r)
 	})
@@ -146,8 +208,8 @@ func TestSteerNoteAfterTheLastDecisionIsKept(t *testing.T) {
 	if f.engine.steered[1] != nil {
 		t.Errorf("the note is still queued in memory: %+v", f.engine.steered[1])
 	}
-	if f.engine.Steer(1, "later") {
-		t.Error("Steer on a ready job returned true")
+	if f.engine.Steer(1, "later") == nil {
+		t.Error("Steer took a note for a ready job")
 	}
 
 	// The rework's manager reads it.

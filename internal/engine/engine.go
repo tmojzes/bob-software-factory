@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,8 +96,11 @@ type Engine struct {
 	// has been told so.
 	usedLocal, toldLocal bool
 
-	// steerMu guards stepping and steered.
+	// steerMu guards stepping, steered and running.
 	steerMu sync.Mutex
+	// running means that a run of this engine is going, so a decision would
+	// read a note that Steer takes.
+	running bool
 	// stepping counts the steps that are running for each job, so that the
 	// viewer knows a job is busy.
 	stepping map[int]int
@@ -540,23 +544,37 @@ type steerNotes struct {
 	pending, taken []string
 }
 
-// Steer queues the owner's note for the manager's next decision of job id. It
-// reports whether the note was queued: false if the job is not working, or
-// the note is empty. Running steps are not steered: not the workers, and not
-// a decision that is being made. The note goes to the decision after it. It
-// is safe to call from any goroutine.
-func (e *Engine) Steer(id int, note string) bool {
+// ErrNoRun means that no run of this engine is going, so no decision of it
+// would read a note.
+var ErrNoRun = errors.New("no run of this process is going, so no decision would read the note")
+
+// Steer queues the owner's note for the manager's next decision of job id.
+// It takes the note only while a run of this engine is going and the job is
+// working: that run is the only one there can be, and it works on every
+// working job until the job leaves working or the run ends. Otherwise, or if
+// the note is empty, it returns why not, and ErrNoRun if no run is going.
+// Running steps are not steered: not the workers, and not a decision that is
+// being made. The note goes to the decision after it. A note that no decision
+// takes is kept in the job's notes when the job leaves working or the run
+// ends. Steer is safe to call from any goroutine.
+func (e *Engine) Steer(id int, note string) error {
 	if strings.TrimSpace(note) == "" {
-		return false
+		return errors.New("the note is empty")
 	}
 	// The stage is read under the lock, so that a job that leaves working
 	// either is seen to by this call, or has the note taken by keepSteer,
-	// which waits for the lock.
+	// which waits for the lock. So does the end of the run: see closeSteer.
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
+	if !e.running {
+		return ErrNoRun
+	}
 	j, err := e.Store.Get(id)
-	if err != nil || j.Stage != job.Working {
-		return false
+	if err != nil {
+		return err
+	}
+	if j.Stage != job.Working {
+		return fmt.Errorf("job %d is in stage %s, so no decision is coming for it", id, j.Stage)
 	}
 	if e.steered == nil {
 		e.steered = map[int]*steerNotes{}
@@ -567,14 +585,44 @@ func (e *Engine) Steer(id int, note string) bool {
 		e.steered[id] = n
 	}
 	n.pending = append(n.pending, note)
-	return true
+	return nil
 }
 
-// keepSteer is for a job that is no longer working, or is about to be
-// reworked: it keeps the notes that Steer queued and no decision took, in the
-// job's notes, so that the manager of the job's next pass, or the workers it
-// goes on with, read them. Each is said on Out, so that none is lost in
-// silence. The caller has saved the job's stage, and holds its handle.
+// openSteer is for the start of a run: Steer takes notes from now on.
+func (e *Engine) openSteer() {
+	e.steerMu.Lock()
+	e.running = true
+	e.steerMu.Unlock()
+}
+
+// closeSteer is for the end of a run, however it ends: Steer takes no more
+// notes, and those that no decision took are kept in their jobs' notes, so
+// that the next run reads them. A job that cannot be had now keeps its notes
+// in memory, for the next run of this engine, and the error says so.
+func (e *Engine) closeSteer() error {
+	e.steerMu.Lock()
+	e.running = false
+	ids := slices.Sorted(maps.Keys(e.steered))
+	e.steerMu.Unlock()
+	var failed []error
+	for _, id := range ids {
+		h, err := e.acquire(id)
+		if err != nil {
+			failed = append(failed, fmt.Errorf("job %d: the owner's notes are not kept in the job: %w", id, err))
+			continue
+		}
+		failed = append(failed, e.keepSteer(h))
+		h.Release()
+	}
+	return errors.Join(failed...)
+}
+
+// keepSteer is for a job that is no longer working, is about to be reworked,
+// or whose run has ended: it keeps the notes that Steer queued and no
+// decision took, in the job's notes, so that the manager of the job's next
+// pass, or the workers it goes on with, read them. Each is said on Out, so
+// that none is lost in silence. The caller has saved the job's stage, and
+// holds its handle. If the job cannot be saved, the notes stay queued.
 func (e *Engine) keepSteer(h *job.Handle) error {
 	e.steerMu.Lock()
 	n := e.steered[h.Job.ID]
@@ -583,12 +631,24 @@ func (e *Engine) keepSteer(h *job.Handle) error {
 	if n == nil || len(n.pending) == 0 {
 		return nil
 	}
-	h.Job.Notes = append(h.Job.Notes, n.pending...)
+	notes := h.Job.Notes
+	h.Job.Notes = append(slices.Clone(notes), n.pending...)
 	if err := h.Save(); err != nil {
+		h.Job.Notes = notes
+		e.steerMu.Lock()
+		if e.steered == nil {
+			e.steered = map[int]*steerNotes{}
+		}
+		if again := e.steered[h.Job.ID]; again != nil {
+			again.pending = append(n.pending, again.pending...)
+		} else {
+			e.steered[h.Job.ID] = &steerNotes{pending: n.pending}
+		}
+		e.steerMu.Unlock()
 		return err
 	}
 	for _, note := range n.pending {
-		e.say("job %d: no decision came for the note %q, so it is kept for the job's next rework", h.Job.ID, note)
+		e.say("job %d: no decision came for the note %q, so it is kept in the job's notes", h.Job.ID, note)
 	}
 	return nil
 }

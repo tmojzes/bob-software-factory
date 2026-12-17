@@ -305,7 +305,8 @@ func (m *model) openMemory() tea.Cmd {
 }
 
 // refreshAgent keeps the view honest: its turns come live while a step of the
-// open job runs, and the steer line shows exactly while the job is working.
+// open job runs, the steer line shows exactly while the job is working, and
+// the job's notes are as it has saved them.
 func (m *model) refreshAgent() {
 	if m.screen != jobScreen || m.agent.job == 0 {
 		m.agent.running, m.agent.steering = false, false
@@ -314,6 +315,9 @@ func (m *model) refreshAgent() {
 	m.agent.running = m.engine.Stepping(m.agent.job)
 	j, err := m.engine.Store.Get(m.agent.job)
 	m.agent.steering = err == nil && j.Stage == job.Working
+	if err == nil {
+		m.agent.notes = j.Notes
+	}
 }
 
 // start begins a run of the embedded engine. The run's own context is a child

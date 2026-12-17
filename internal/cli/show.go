@@ -56,6 +56,12 @@ func (a *app) show(ctx context.Context, args []string) error {
 		if j.PRURL != "" {
 			a.stdout.printf("PR: %s\n", j.PRURL)
 		}
+		if len(j.Notes) > 0 {
+			a.stdout.printf("notes the job reads next:\n")
+			for _, note := range j.Notes {
+				a.stdout.printf("- %s\n", plainLine(note))
+			}
+		}
 		a.printDecisions(dir, j)
 		a.stdout.printf("all files: %s\n", dir)
 		// The job was shown, so not being able to name the config is no failure.
@@ -184,11 +190,12 @@ func columns(rows [][]string, sep string) string {
 	return b.String()
 }
 
-// readable are the files of a job that are made to be read: the plan, why it
-// is stuck, and then by pass what the workers said, what was found, the
-// gates and the reviews. The logs of Bob are not.
+// readable are the files of a job that are made to be read: the plan, the
+// one before the manager changed it, why it is stuck, and then by pass what
+// the workers said, what was found, what the integrity check found, the gates
+// and the reviews. The logs of Bob are not.
 func readable(dir string) ([]string, error) {
-	files := []string{filepath.Join(dir, "plan.md"), filepath.Join(dir, "stuck.md")}
+	files := []string{filepath.Join(dir, "plan.md"), filepath.Join(dir, "plan.previous.md"), filepath.Join(dir, "stuck.md")}
 	passes, err := list(filepath.Join(dir, "passes"), "*")
 	if err != nil {
 		return nil, err
@@ -199,7 +206,7 @@ func readable(dir string) ([]string, error) {
 			return nil, err
 		}
 		files = append(files, workers...)
-		files = append(files, filepath.Join(pass, "findings.md"), filepath.Join(pass, "gates", "checks.json"))
+		files = append(files, filepath.Join(pass, "findings.md"), filepath.Join(pass, "integrity.md"), filepath.Join(pass, "gates", "checks.json"))
 		for _, in := range [][2]string{{filepath.Join(pass, "gates"), "*.log"}, {pass, "review-*.md"}} {
 			found, err := list(in[0], in[1])
 			if err != nil {

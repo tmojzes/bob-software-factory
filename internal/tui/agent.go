@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,9 +55,12 @@ type agentModel struct {
 	// what became of the last note.
 	input  []rune
 	result string
+	// notes are the notes the job has kept for its next decision or its
+	// workers, such as one that came too late for a decision.
+	notes []string
 	// steer is the engine's Steer, or nil. The model keeps the function and
 	// not the engine so that the view has no engine in it.
-	steer func(id int, note string) bool
+	steer func(id int, note string) error
 }
 
 // The kinds of a line the view shows, which decide its prefix.
@@ -86,13 +90,13 @@ func newAgent() agentModel { return agentModel{} }
 // says whether a step of the job is going now.
 func (m *agentModel) attach(store *job.Store, j job.Job, running bool) {
 	m.reset()
-	m.job, m.running, m.steering = j.ID, running, j.Stage == job.Working
+	m.job, m.running, m.steering, m.notes = j.ID, running, j.Stage == job.Working, j.Notes
 	m.loadSteps(stepTranscripts(store, j, running))
 }
 
 // reset clears the view for another job.
 func (m *agentModel) reset() {
-	m.job, m.running, m.steering = 0, false, false
+	m.job, m.running, m.steering, m.notes = 0, false, false, nil
 	m.lines = nil
 	m.input = nil
 	m.result = ""
@@ -294,13 +298,19 @@ func (m agentModel) key(msg tea.KeyMsg) (agentModel, bool) {
 		if note == "" {
 			return m, true
 		}
+		var err error
+		if m.steer == nil {
+			err = errors.New("there is no engine to steer")
+		} else {
+			err = m.steer(m.job, note)
+		}
 		switch {
-		case m.steer == nil:
-			m.result = "the note was dropped: there is no engine to steer"
-		case m.steer(m.job, note):
+		case err == nil:
 			m.result = "the note was queued for the manager's next decision"
+		case errors.Is(err, engine.ErrNoRun):
+			m.result = "the note was dropped: no run is going in this tui, so no decision would read it: press r to run the jobs, then send it again"
 		default:
-			m.result = "the note was dropped: the job is not working"
+			m.result = "the note was dropped: " + err.Error()
 		}
 		return m, true
 	case tea.KeyBackspace, tea.KeyCtrlH:
@@ -342,6 +352,12 @@ func (m agentModel) View() string {
 			fmt.Fprintf(&b, "  %s\n", text)
 		default:
 			fmt.Fprintf(&b, "%s\n", text)
+		}
+	}
+	if len(m.notes) > 0 {
+		b.WriteString("\nnotes the job reads next:\n")
+		for _, note := range m.notes {
+			fmt.Fprintf(&b, "  - %s\n", clean.String(strings.Join(strings.Fields(note), " ")))
 		}
 	}
 	if m.result != "" {
