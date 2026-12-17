@@ -151,16 +151,16 @@ func passSteps(dir string, pass int, live bool, records []decide.Record) []stepT
 
 	// The manager's decisions, in the order they were made, then any other
 	// transcript of the manager, such as one whose reply was refused.
-	var kinds []string
+	var named []string
 	var pieces []decide.Piece
 	for _, r := range records {
 		if r.Pass != pass {
 			continue
 		}
-		kinds = append(kinds, r.Kind)
+		named = append(named, r.Transcript())
 		steps = append(steps, stepTranscript{
-			Name:   fmt.Sprintf("manager %s, pass %d", r.Kind, pass),
-			Path:   path("manager-" + r.Kind),
+			Name:   managerStep(r.Transcript(), pass),
+			Path:   path(r.Transcript()),
 			Detail: "decided: " + r.Summary(),
 		})
 		if r.Kind == "next" {
@@ -171,8 +171,8 @@ func passSteps(dir string, pass int, live bool, records []decide.Record) []stepT
 		}
 	}
 	for _, name := range files {
-		if kind, ok := strings.CutPrefix(name, "manager-"); ok && !slices.Contains(kinds, kind) {
-			steps = append(steps, stepTranscript{fmt.Sprintf("manager %s, pass %d", kind, pass), path(name), ""})
+		if strings.HasPrefix(name, "manager-") && !slices.Contains(named, name) {
+			steps = append(steps, stepTranscript{managerStep(name, pass), path(name), ""})
 		}
 	}
 
@@ -195,6 +195,17 @@ func passSteps(dir string, pass int, live bool, records []decide.Record) []stepT
 		}
 	}
 	return steps
+}
+
+// managerStep is the name of a step of the manager in the view, from the name
+// of its transcript: "manager next, pass 2", and for the integrity check of a
+// head, "manager integrity of 0123456789ab, pass 2".
+func managerStep(transcript string, pass int) string {
+	what := strings.TrimPrefix(transcript, "manager-")
+	if head, ok := strings.CutPrefix(what, "integrity-"); ok {
+		what = "integrity of " + head
+	}
+	return fmt.Sprintf("manager %s, pass %d", what, pass)
 }
 
 // loadSteps replays steps from their transcripts, in order. A step with

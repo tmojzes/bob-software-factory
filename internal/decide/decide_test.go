@@ -349,3 +349,20 @@ func TestLastReplan(t *testing.T) {
 		t.Errorf("no records: %q", got)
 	}
 }
+
+// Only the integrity check has a transcript for each head.
+func TestTranscriptName(t *testing.T) {
+	for _, c := range []struct{ kind, head, want string }{
+		{"next", "", "manager-next"},
+		{"conflict-2", "", "manager-conflict-2"},
+		{"integrity", "0123456789abcdef0123", "manager-integrity-0123456789ab"},
+		{"integrity", "abc", "manager-integrity-abc"},
+	} {
+		if got := TranscriptName(c.kind, c.head); got != c.want {
+			t.Errorf("TranscriptName(%q, %q) = %q, want %q", c.kind, c.head, got, c.want)
+		}
+		if got := (Record{Kind: c.kind, Head: c.head}).Transcript(); got != c.want {
+			t.Errorf("Record.Transcript() = %q, want %q", got, c.want)
+		}
+	}
+}

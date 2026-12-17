@@ -944,6 +944,12 @@ func TestIntegrityIsAskedAgainForANewHead(t *testing.T) {
 			if len(checks) != 2 {
 				t.Fatalf("%d integrity checks", len(checks))
 			}
+			// Each check has its own transcript, named for its head.
+			for k, head := range []string{first.Head, j.Head} {
+				if want := f.path(1, "passes/1/manager-integrity-"+head[:12]+".jsonl"); checks[k].TranscriptPath != want || !exists(want) {
+					t.Errorf("check %d wrote %s, want %s", k, checks[k].TranscriptPath, want)
+				}
+			}
 			contains(t, checks[1].Prompt, "+FOUR", c.want)
 			if strings.Contains(checks[0].Prompt, c.want) {
 				t.Errorf("the first check has %q too, so this test proves nothing", c.want)

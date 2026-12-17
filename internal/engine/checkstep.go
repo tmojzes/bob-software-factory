@@ -202,9 +202,10 @@ func (e *Engine) advanceTask(ctx context.Context, h *job.Handle, task, repo *git
 // must pass from now on, and the plan with it is the approved one. If that is
 // a gate more than before, passes without progress count from now on: what was
 // left to do without it is no best to hold the job to. Only the base and the
-// config can add one, so a job cannot keep itself going with it. replan is why the plan goes
-// back to the owner instead: a gate has no choice, or the owner has edited
-// plan.md since it was read as planMD.
+// config can add one, and not the commits of the job. A worker that writes to
+// the local config outside its clone could still add one. replan is why the
+// plan goes back to the owner instead: a gate has no choice, or the owner has
+// edited plan.md since it was read as planMD.
 func (e *Engine) holdToBase(ctx context.Context, h *job.Handle, cfg config.Config, base, planMD string) (approved plan.Plan, replan string, err error) {
 	was := h.Job
 	defer func() {

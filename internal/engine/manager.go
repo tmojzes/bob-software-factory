@@ -66,7 +66,7 @@ func (e *Engine) decide(ctx context.Context, h *job.Handle, cfg config.Config, k
 			Model:          cfg.Models.Manager,
 			Dir:            dir,
 			Prompt:         asked,
-			TranscriptPath: filepath.Join(passDir, "manager-"+kind+".jsonl"),
+			TranscriptPath: filepath.Join(passDir, decide.TranscriptName(kind, head)+".jsonl"),
 			ReadOnly:       true,
 		}), cfg)
 		if errors.Is(err, runtime.ErrFailed) {

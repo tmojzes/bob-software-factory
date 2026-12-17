@@ -23,6 +23,24 @@ type Record struct {
 	Decision json.RawMessage `json:"decision"`
 }
 
+// headChars is how many characters of a head the name of a transcript has.
+const headChars = 12
+
+// TranscriptName is the name, without its extension, of the transcript of the
+// manager's ask for a decision of this kind and head. A pass can have an
+// integrity check for each of its heads, so the head is in the name of that
+// one. The engine, which writes the transcript, and the viewers, which find
+// it, both take the name from here.
+func TranscriptName(kind, head string) string {
+	if kind == "integrity" && head != "" {
+		return "manager-integrity-" + head[:min(len(head), headChars)]
+	}
+	return "manager-" + kind
+}
+
+// Transcript is TranscriptName of the record's kind and head.
+func (r Record) Transcript() string { return TranscriptName(r.Kind, r.Head) }
+
 // Append writes r as one line at the end of the log at path and syncs it. A
 // torn last line, which a crash in the middle of an earlier write leaves, is
 // cut off first, so the new line does not join it. It assumes one writer at a

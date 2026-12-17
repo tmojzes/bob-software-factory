@@ -263,3 +263,63 @@ func TestAgentViewDoesNotTouchATranscript(t *testing.T) {
 		t.Errorf("the viewer changed the transcript:\nbefore %q\nafter  %q", before, after)
 	}
 }
+
+// One pass can have an integrity check for each of its heads. The job view
+// shows each decision with the conversation of its own check, and lists the
+// conversation of a check that has no decision, such as one that was stopped.
+func TestAgentViewShowsEachIntegrityCheckWithItsOwnConversation(t *testing.T) {
+	store, err := job.Open(t.TempDir(), "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.Add("retry downloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Stage, j.Pass = job.Working, 1
+	dir := store.PassDir(j.ID, 1)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const first, second, third = "aaaaaaaaaaaa1111", "bbbbbbbbbbbb2222", "cccccccccccc3333"
+	for _, c := range [][2]string{{first, `[{"file":"a.txt","problem":"p"}]`}, {second, `[]`}} {
+		r := decide.Record{Pass: 1, Kind: "integrity", Head: c[0], Decision: json.RawMessage(`{"findings":` + c[1] + `}`)}
+		if err := decide.Append(filepath.Join(store.Dir(j.ID), "decisions.jsonl"), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say := func(head, text string) {
+		tr, err := runtime.OpenTranscript(filepath.Join(dir, "manager-integrity-"+head[:12]+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tr.AppendEvent(runtime.Event{Kind: "final", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(first, "The first head has a problem.")
+	say(second, "The second head is fine.")
+	say(third, "This check was stopped.")
+
+	var m agentModel
+	m.attach(store, j, false)
+	view := m.View()
+	at := 0
+	for _, want := range []string{
+		"manager integrity of aaaaaaaaaaaa, pass 1", "decided: 1 finding", "The first head has a problem.",
+		"manager integrity of bbbbbbbbbbbb, pass 1", "decided: clean", "The second head is fine.",
+		"manager integrity of cccccccccccc, pass 1", "This check was stopped.",
+	} {
+		i := strings.Index(view[at:], want)
+		if i < 0 {
+			t.Fatalf("no %q after the first %d bytes of:\n%s", want, at, view)
+		}
+		at += i + len(want)
+	}
+	if n := strings.Count(view, "The first head has a problem."); n != 1 {
+		t.Errorf("the first check is shown %d times:\n%s", n, view)
+	}
+	if n := strings.Count(view, "The second head is fine."); n != 1 {
+		t.Errorf("the second check is shown %d times:\n%s", n, view)
+	}
+}
